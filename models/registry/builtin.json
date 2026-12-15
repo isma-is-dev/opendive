@@ -1,0 +1,451 @@
+{
+  "version": 1,
+  "providers": [
+    {
+      "id": "ollama",
+      "kind": "ollama",
+      "name": "Ollama",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "local": true,
+      "requiresApiKey": false,
+      "notes": "Local model runner serving an OpenAI-compatible /v1 API on loopback. Local requests normally need no API key."
+    },
+    {
+      "id": "llama_cpp",
+      "kind": "llama_cpp",
+      "name": "llama.cpp (llama-server)",
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "local": true,
+      "requiresApiKey": false,
+      "notes": "llama-server exposes GET /v1/models and POST /v1/chat/completions on loopback by default."
+    },
+    {
+      "id": "lm_studio",
+      "kind": "lm_studio",
+      "name": "LM Studio",
+      "baseUrl": "http://127.0.0.1:1234/v1",
+      "local": true,
+      "requiresApiKey": false,
+      "notes": "Local desktop runner with an OpenAI-compatible API on loopback. Model identifiers are whatever the user loaded; none are baked into this catalog."
+    },
+    {
+      "id": "vllm",
+      "kind": "vllm",
+      "name": "vLLM",
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "local": true,
+      "requiresApiKey": false,
+      "notes": "vLLM serving an OpenAI-compatible API. Default base URL assumes a local server; point baseUrl at a remote deployment when used as one."
+    },
+    {
+      "id": "opencode",
+      "kind": "open_code",
+      "name": "OpenCode",
+      "baseUrl": "http://127.0.0.1:4096/v1",
+      "local": true,
+      "requiresApiKey": false,
+      "notes": "Local OpenCode server endpoint. The free-tier models listed in this catalog are served through OpenCode and are marked local=false at the model level because inference may leave the machine."
+    },
+    {
+      "id": "opencode_zen",
+      "kind": "open_code_zen",
+      "name": "OpenCode Zen",
+      "baseUrl": "https://opencode.ai/zen/v1",
+      "local": false,
+      "requiresApiKey": true,
+      "notes": "Hosted OpenCode model gateway. Requires an API key."
+    },
+    {
+      "id": "openai",
+      "kind": "open_ai",
+      "name": "OpenAI",
+      "baseUrl": "https://api.openai.com/v1",
+      "local": false,
+      "requiresApiKey": true,
+      "notes": "OpenAI API. Requires an API key."
+    },
+    {
+      "id": "anthropic",
+      "kind": "anthropic",
+      "name": "Anthropic",
+      "baseUrl": "https://api.anthropic.com",
+      "local": false,
+      "requiresApiKey": true,
+      "notes": "Anthropic Messages API (base has no /v1 suffix; this crate appends /v1/messages). Requires an API key."
+    },
+    {
+      "id": "google",
+      "kind": "google",
+      "name": "Google (Gemini, OpenAI-compatible)",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "local": false,
+      "requiresApiKey": true,
+      "notes": "Gemini models through Google's OpenAI-compatible endpoint. Requires an API key."
+    },
+    {
+      "id": "openrouter",
+      "kind": "open_router",
+      "name": "OpenRouter",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "local": false,
+      "requiresApiKey": true,
+      "notes": "Multi-provider gateway with an OpenAI-compatible API. Requires an API key."
+    },
+    {
+      "id": "deepseek",
+      "kind": "deep_seek",
+      "name": "DeepSeek",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "local": false,
+      "requiresApiKey": true,
+      "notes": "DeepSeek API with an OpenAI-compatible chat endpoint. Requires an API key."
+    },
+    {
+      "id": "openai_compatible",
+      "kind": "open_ai_compatible",
+      "name": "Custom OpenAI-compatible endpoint",
+      "baseUrl": null,
+      "local": false,
+      "requiresApiKey": false,
+      "notes": "User-configured endpoint. baseUrl and whether an API key is required depend on the deployment; set them in the provider configuration."
+    }
+  ],
+  "models": [
+    {
+      "reference": "ollama/qwen2.5-vl:7b",
+      "name": "Qwen2.5-VL 7B via Ollama",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": true,
+        "vision": true,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": true,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Vision-language model served locally by Ollama through its OpenAI-compatible /v1 API; accepts base64 images on chat requests. Exact quantization, memory use and context window depend on the variant/runtime the user pulled or loaded; this catalog does not guarantee them.",
+      "source": "builtin"
+    },
+    {
+      "reference": "ollama/qwen3-vl:8b",
+      "name": "Qwen3-VL 8B via Ollama",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": true,
+        "vision": true,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": true,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Vision-language model served locally by Ollama through its OpenAI-compatible /v1 API. Exact quantization, memory use and context window depend on the variant/runtime the user pulled or loaded; this catalog does not guarantee them.",
+      "source": "builtin"
+    },
+    {
+      "reference": "ollama/llama3.2:3b",
+      "name": "Llama 3.2 3B via Ollama",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": true,
+        "vision": false,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": true,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Small local text model via Ollama; text only (no vision). Exact quantization, memory use and context window depend on the variant/runtime the user pulled or loaded; this catalog does not guarantee them.",
+      "source": "builtin"
+    },
+    {
+      "reference": "ollama/llama3.1:8b",
+      "name": "Llama 3.1 8B via Ollama",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": true,
+        "vision": false,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": true,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Local text model via Ollama; text only (no vision). Exact quantization, memory use and context window depend on the variant/runtime the user pulled or loaded; this catalog does not guarantee them.",
+      "source": "builtin"
+    },
+    {
+      "reference": "ollama/gemma3:4b",
+      "name": "Gemma 3 4B via Ollama",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": false,
+        "vision": true,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": true,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Multimodal Gemma 3 variant via Ollama. Tool calling is not claimed here because support varies by runtime and template. Exact quantization, memory use and context window depend on the variant/runtime the user pulled or loaded; this catalog does not guarantee them.",
+      "source": "builtin"
+    },
+    {
+      "reference": "ollama/gemma3:12b",
+      "name": "Gemma 3 12B via Ollama",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": false,
+        "vision": true,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": true,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Multimodal Gemma 3 variant via Ollama. Tool calling is not claimed here because support varies by runtime and template. Exact quantization, memory use and context window depend on the variant/runtime the user pulled or loaded; this catalog does not guarantee them.",
+      "source": "builtin"
+    },
+    {
+      "reference": "ollama/deepseek-r1:7b",
+      "name": "DeepSeek R1 (distilled) 7B via Ollama",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": false,
+        "vision": false,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": true
+      },
+      "local": true,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Local reasoning-oriented text model via Ollama; no vision or tool calling is claimed here. Exact quantization, memory use and context window depend on the variant/runtime the user pulled or loaded; this catalog does not guarantee them.",
+      "source": "builtin"
+    },
+    {
+      "reference": "llama_cpp/qwen2.5-vl-7b",
+      "name": "Qwen2.5-VL 7B via llama.cpp",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": true,
+        "vision": true,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": true,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Vision-language model served by llama-server; requires a GGUF build plus its mmproj projector sidecar. Exact quantization, memory use and context window depend on the variant/runtime the user pulled or loaded; this catalog does not guarantee them.",
+      "source": "builtin"
+    },
+    {
+      "reference": "llama_cpp/qwen3-vl-8b",
+      "name": "Qwen3-VL 8B via llama.cpp",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": true,
+        "vision": true,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": true,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Vision-language model served by llama-server; requires a GGUF build plus its mmproj projector sidecar. Exact quantization, memory use and context window depend on the variant/runtime the user pulled or loaded; this catalog does not guarantee them.",
+      "source": "builtin"
+    },
+    {
+      "reference": "llama_cpp/llama-3.2-3b",
+      "name": "Llama 3.2 3B via llama.cpp",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": true,
+        "vision": false,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": true,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Small local text model served by llama-server; text only (no vision). Exact quantization, memory use and context window depend on the variant/runtime the user pulled or loaded; this catalog does not guarantee them.",
+      "source": "builtin"
+    },
+    {
+      "reference": "opencode/deepseek-v4.1-flash-free",
+      "name": "DeepSeek V4.1 Flash (free, OpenCode)",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": true,
+        "vision": false,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": false,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Free-tier OpenCode model observed in this environment on 2026-12-15; availability, limits, routing and capabilities may change without notice. Verify in OpenCode before relying on it. Capabilities here are conservative defaults, not a vendor guarantee.",
+      "source": "builtin"
+    },
+    {
+      "reference": "opencode/muse-ember-1.1-free",
+      "name": "Muse Ember 1.1 (free, OpenCode)",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": false,
+        "vision": false,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": false,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Free-tier OpenCode model observed in this environment on 2026-12-15; availability, limits, routing and capabilities may change without notice. Verify in OpenCode before relying on it. Capabilities here are conservative defaults, not a vendor guarantee.",
+      "source": "builtin"
+    },
+    {
+      "reference": "opencode/nemotron-3.5-super-vl-free",
+      "name": "Nemotron 3.5 Super VL (free, OpenCode)",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": false,
+        "vision": true,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": false,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Free-tier OpenCode model observed in this environment on 2026-12-15; availability, limits, routing and capabilities may change without notice. Verify in OpenCode before relying on it. Capabilities here are conservative defaults, not a vendor guarantee.",
+      "source": "builtin"
+    },
+    {
+      "reference": "opencode/tidepool-alpha-free",
+      "name": "Tidepool Alpha (free, OpenCode)",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": false,
+        "vision": false,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": false,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Free-tier OpenCode model observed in this environment on 2026-12-15; availability, limits, routing and capabilities may change without notice. Verify in OpenCode before relying on it. Capabilities here are conservative defaults, not a vendor guarantee.",
+      "source": "builtin"
+    },
+    {
+      "reference": "opencode/subq-savant-1.4-free",
+      "name": "SubQ Savant 1.4 (free, OpenCode)",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": false,
+        "vision": false,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": false,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Free-tier OpenCode model observed in this environment on 2026-12-15; availability, limits, routing and capabilities may change without notice. Verify in OpenCode before relying on it. Capabilities here are conservative defaults, not a vendor guarantee.",
+      "source": "builtin"
+    },
+    {
+      "reference": "opencode/hy4-flash-free",
+      "name": "HY4 Flash (free, OpenCode)",
+      "contextWindow": null,
+      "capabilities": {
+        "text": true,
+        "streaming": true,
+        "toolCalling": false,
+        "vision": false,
+        "audioInput": false,
+        "audioOutput": false,
+        "structuredOutput": false,
+        "reasoning": false
+      },
+      "local": false,
+      "free": true,
+      "quantization": null,
+      "memoryGb": null,
+      "notes": "Free-tier OpenCode model observed in this environment on 2026-12-15; availability, limits, routing and capabilities may change without notice. Verify in OpenCode before relying on it. Capabilities here are conservative defaults, not a vendor guarantee.",
+      "source": "builtin"
+    }
+  ]
+}
