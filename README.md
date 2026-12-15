@@ -65,6 +65,24 @@ see what your platform/backend can actually do.
 
 ## Quick start (Windows)
 
+When a [Release workflow run](https://github.com/isma-is-dev/opendive/actions/workflows/release.yml)
+for your chosen revision includes **OpenDive-Windows-unsigned**, sign in to
+GitHub and download that artifact. Extract it and compare the installer's
+SHA-256 with the bundled checksum. This checks file integrity only. The
+development installer is unsigned. Only install builds whose source you trust.
+
+Open OpenDive, press **Alt+Space** and select **List open windows**. This
+command requires no account, model download or API key. The welcome screen
+shows the active shortcut if Windows reserved the default. For browser
+navigation, bring a browser to the foreground, open the overlay and enter
+**next tab** or **siguiente pestaña**. Review any permission request.
+
+See [Getting Started](docs/user-guide/GETTING_STARTED.md) for optional
+speech recognition, hands-free pause settings and local visual planning.
+The new shortcuts, voice changes and installer packaging await Windows verification.
+
+### Build from source
+
 1. Install [Rust](https://rustup.rs), Node.js 20+ (Node 24 recommended for
    `npm test`), npm and (for the UI) MSVC build tools + WebView2.
 2. Clone and test:

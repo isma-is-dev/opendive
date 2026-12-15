@@ -19,6 +19,10 @@ cd apps/desktop && npm install --no-audit --no-fund --legacy-peer-deps && npm ru
 Build outputs are unsigned unless you provide your own signing certificates.
 Never treat an unsigned build as verified.
 
+For an unsigned Windows development installer, see the
+[Windows quick start](../../README.md#quick-start-windows). You can skip model
+setup and go straight to step 4 for local commands.
+
 ## 2. Choose a profile
 
 Open Settings → General → Execution profile (or edit the config file; run
@@ -56,9 +60,10 @@ Anthropic), set its API key in the environment variable named in the config
 
 ## 4. Use the overlay
 
-Press **Alt+Space** (configurable in Settings → Hotkeys; on macOS the default
-is ⌥Space-style local equivalent) to open the floating overlay over the active
-application. The following controls are new and awaiting Windows verification.
+Press **Alt+Space** to open the floating overlay. If registration fails,
+OpenDive tries **Ctrl+Alt+Space**, then **Ctrl+Shift+Space** for the session.
+Check the welcome screen or Settings → General for the active combination.
+The tray menu also opens the overlay. These changes await Windows verification.
 
 1. For a first run without a model, select **List open windows**. This and
    the system and process shortcuts use the local executor and its normal
@@ -66,7 +71,9 @@ application. The following controls are new and awaiting Windows verification.
 2. Type a request, or press **Ctrl+M** in the overlay to dictate via Hex.
    Press it again to finish. Review the transcript before sending. Pressing
    Enter during dictation finishes capture and leaves the text editable.
-3. **Enter** sends with the overlay open. **Ctrl+Enter** hides the overlay
+3. **Enter** normally keeps the overlay open. Field and browser navigation,
+   active window commands, screen reading and /vision automatically hide it.
+   **Ctrl+Enter** explicitly hides the overlay
    before requesting a Live action. This allows Windows to return focus to
    the previous application. It does not lock the target window. Check the
    target before approving an action. If the overlay retains focus, the
@@ -90,6 +97,41 @@ which may use a local or remote model depending on your settings.
   pointer with the HUD cursor and ripple)
 - "Maximiza esta ventana" / "Cambia el tamaño de esta ventana a 800x600"
 - "Cuánta memoria tengo" / "Lee el portapapeles"
+
+- "Campo anterior" / "Next field" sends Shift+Tab or Tab to the active app.
+- "Nueva pestaña", "Siguiente pestaña", "Pestaña anterior", "Barra de direcciones"
+  and "Buscar en la página" map to browser shortcuts. English examples include
+  "new tab", "next tab", "previous tab", "address bar" and "find on page".
+  The browser must be Chrome, Edge, Firefox, Brave, Chromium, Opera, Vivaldi or Zen.
+  OpenDive checks the foreground window before sending the keys.
+
+### Voice input
+
+With a text field focused, **Win+H** opens Windows online voice typing where
+available. This uses Microsoft's speech service outside OpenDive. Review the
+text and send it manually. For local dictation use **Ctrl+M** with Hex.
+
+For hands-free commands, configure speech recognition in Settings → Voice
+and use **Ctrl+Shift+V** in the main window or overlay. Set the pause before
+sending to 0.6 s for short commands, 1.1 s for conversation or 1.8 s for longer
+pauses. Restart listening after changing it. The pause is only the silence
+threshold. Recognition and task execution add time. While listening, OpenDive
+keeps up to 320 ms of recent input to retain the start of the phrase. With
+auto-discovered Hex it can preview transcripts while you speak. Only final
+transcripts start tasks. Emergency phrases can stop a task during a preview.
+
+### Visual tasks (experimental)
+
+Select a local model with vision and tool calling as the default in Settings.
+Use Ollama, llama.cpp, LM Studio or vLLM on loopback. In the overlay select
+**/vision** or type `/vision What error does the dialog show?`. The overlay
+hides for capture and returns for the result. Each planning step can send a
+fresh image of the **entire foreground monitor**, including other visible
+apps, to this model. Hide sensitive content first. The image is attached to
+that step only. Session history can still contain the request and textual
+answer. A local endpoint must actually run local inference. Do not configure
+a forwarding proxy. OpenDive disables redirects and automatic chat fallback
+for visual tasks. Images above 16 megapixels or 12 MiB encoded PNG are rejected.
 
 ## 6. Live Mode (computer use)
 

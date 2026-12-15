@@ -125,9 +125,10 @@ What you should see:
   action kind, caption, coordinates and target. The HUD glides the cursor to
   the action, shows a ripple on clicks/arrivals, draws a dashed trail for drags,
   shows an action caption (`OpenDive  move  Move pointer to (780,420)  Live`)
-  and appends ✓/✗ when the action result arrives. Actions without coordinates
-  (typing, observing, opening apps) keep the cursor on the last active monitor
-  or the primary monitor.
+  and appends ✓/✗ when the action result arrives. After focus changes the HUD requests updated
+  bounds from the OS. With no target it shows the caption alone. The final
+  destination remains visible briefly after completion. This is a per-action
+  indication and does not continuously track the mouse.
 - **Screen analysis:** the planner always receives active window metadata, the
   UI Automation tree summary and the open-window list. `ocr_screen` uses
   Tesseract if installed, otherwise the built-in Windows OCR
@@ -177,7 +178,9 @@ microphone is also shown in Settings -> Voice with its live status
   values; error messages are scrubbed of API keys/tokens (including echoed
   Authorization headers, query keys and JWTs).
 
-## 6. Verified in this milestone (Windows 11)
+## 6. Earlier Windows 11 verification
+
+The following results predate the current launcher, voice and visual changes.
 
 - Full Rust workspace tests pass (`cargo test --workspace`), including new
   tests for OpenCode V2 model binding + denied tools, JSON tool bridging,
