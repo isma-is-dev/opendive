@@ -61,19 +61,21 @@ impl FreshnessProvider for PlatformFreshnessProvider {
             .backend
             .active_window()
             .await
-            .map_err(|e| ExecutorError::Platform(e.to_string()))?
-            .map(|w| w.id);
+            .map_err(|e| ExecutorError::Platform(e.to_string()))?;
         let mut frame_hash = None;
         if include_frame_hash {
             let frame = self
                 .backend
-                .capture_screen(&CaptureRequest::default())
+                .capture_screen(&CaptureRequest {
+                    monitor: active.as_ref().and_then(|w| w.monitor_id),
+                    ..Default::default()
+                })
                 .await
                 .map_err(|e| ExecutorError::Platform(format!("cannot verify screen state: {e}")))?;
             frame_hash = Some(frame.content_hash);
         }
         Ok(CurrentContext {
-            active_window_id: active,
+            active_window_id: active.map(|w| w.id),
             frame_hash,
             captured_at_unix_ms: now_unix_ms(),
         })

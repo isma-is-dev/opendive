@@ -91,10 +91,13 @@ impl ObservationProvider for RuntimeObservations {
         if !self.visual {
             return Err("visual input is disabled".into());
         }
-        let mut bundle = self.companion.semantic_context().await;
-        let (snapshot, frame) = self.companion.perception.observe_with_frame().await
+        let (mut bundle, monitor) = self.companion.semantic_context().await;
+        let (snapshot, frame) = self.companion.perception.observe_with_frame(monitor).await
             .map_err(|_| "Could not capture the desktop for /vision".to_string())?;
-        if snapshot.active_window_id != bundle.active_window_id || frame.content_hash.is_empty() {
+        if snapshot.active_window_id != bundle.active_window_id
+            || monitor.is_some() && monitor != frame.monitor_id
+            || frame.content_hash.is_empty()
+        {
             return Err("Desktop context changed during capture. Retry /vision.".into());
         }
         if u64::from(frame.width) * u64::from(frame.height) > 16_777_216 {
@@ -137,8 +140,8 @@ impl ObservationProvider for RuntimeObservations {
 
 impl Companion {
     pub(crate) async fn observe_for_planning(&self) -> ObservationBundle {
-        let mut bundle = self.semantic_context().await;
-        if let Ok((snapshot, frame)) = self.perception.observe_with_frame().await {
+        let (mut bundle, monitor) = self.semantic_context().await;
+        if let Ok((snapshot, frame)) = self.perception.observe_with_frame(monitor).await {
             // The executor compares the platform content hash, not the
             // perception engine's tile signature (used for change detection).
             let mut token = snapshot.token;
@@ -148,7 +151,7 @@ impl Companion {
         bundle
     }
 
-    async fn semantic_context(&self) -> ObservationBundle {
+    async fn semantic_context(&self) -> (ObservationBundle, Option<u32>) {
         let active = self.backend.active_window().await.ok().flatten();
         let mut items: Vec<UntrustedContent> = Vec::new();
         let caps = self.capabilities();
@@ -191,12 +194,14 @@ impl Companion {
             }
             items.push(UntrustedContent::new(UntrustedSource::Screen, text));
         }
-        ObservationBundle {
+        let monitor = active.as_ref().and_then(|w| w.monitor_id);
+        let bundle = ObservationBundle {
             token: None,
             active_window_id: active.as_ref().map(|w| w.id),
             active_window_title: active.map(|w| w.title),
             items,
-        }
+        };
+        (bundle, monitor)
     }
 
     pub(crate) fn visual_request(text: &str) -> bool {
