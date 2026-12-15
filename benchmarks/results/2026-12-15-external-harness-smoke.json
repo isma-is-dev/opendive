@@ -1,0 +1,206 @@
+{
+  "adapter": "OSWorld computer_13 JSON actions -> OpenDive typed Action -> Executor (fresh observation per input step, PermissionEngine default policy)",
+  "arch": "x86_64",
+  "backend": "mock (in-memory deterministic platform; no real desktop/VM actions)",
+  "limitations": [
+    "Protocol adapter and smoke harness only; not an official OSWorld or WindowsAgentArena score.",
+    "Task config commands, evaluator code and raw PyAutoGUI strings are never executed.",
+    "Tasks without scripted agent_actions are reported as blocked (need the VM controller and a live agent/planner).",
+    "MOUSE_DOWN/MOUSE_UP/KEY_DOWN/KEY_UP are not representable as one atomic OpenDive Action and are rejected."
+  ],
+  "os": "windows",
+  "suite": "osworld",
+  "summary": {
+    "blocked": 1,
+    "fail": 0,
+    "pass": 2,
+    "total": 3
+  },
+  "tasks": [
+    {
+      "control": "DONE",
+      "details": "11 step(s) lowered and run through Executor; control=DONE; input_events=9",
+      "durationMs": 144,
+      "id": "osworld-smoke-pointer-keyboard",
+      "inputLog": [
+        "move_pointer 320,240",
+        "click Left x1 at 320,240",
+        "type hello from OpenDive",
+        "keys enter",
+        "keys ctrl+s",
+        "click Left x2 at 200,180",
+        "click Right x1 at 200,180",
+        "scroll 0,-3",
+        "drag 200,180->420,300"
+      ],
+      "instruction": "Synthetic smoke: move, click, type, press keys, scroll, drag and finish on the mock desktop.",
+      "status": "pass",
+      "steps": [
+        {
+          "durationMs": 15,
+          "index": 0,
+          "mapped": "move_pointer",
+          "message": "pointer moved to (320,240) (mock)",
+          "ok": true,
+          "source": "MOVE_TO",
+          "status": "completed"
+        },
+        {
+          "durationMs": 17,
+          "index": 1,
+          "mapped": "click",
+          "message": "clicked at (320,240) (mock)",
+          "ok": true,
+          "source": "CLICK",
+          "status": "completed"
+        },
+        {
+          "durationMs": 15,
+          "index": 2,
+          "mapped": "type_text",
+          "message": "typed 19 chars (mock)",
+          "ok": true,
+          "source": "TYPING",
+          "status": "completed"
+        },
+        {
+          "durationMs": 17,
+          "index": 3,
+          "mapped": "press_keys",
+          "message": "pressed enter (mock)",
+          "ok": true,
+          "source": "PRESS",
+          "status": "completed"
+        },
+        {
+          "durationMs": 16,
+          "index": 4,
+          "mapped": "press_keys",
+          "message": "pressed ctrl+s (mock)",
+          "ok": true,
+          "source": "HOTKEY",
+          "status": "completed"
+        },
+        {
+          "durationMs": 15,
+          "index": 5,
+          "mapped": "click",
+          "message": "clicked at (200,180) (mock)",
+          "ok": true,
+          "source": "DOUBLE_CLICK",
+          "status": "completed"
+        },
+        {
+          "durationMs": 16,
+          "index": 6,
+          "mapped": "click",
+          "message": "clicked at (200,180) (mock)",
+          "ok": true,
+          "source": "RIGHT_CLICK",
+          "status": "completed"
+        },
+        {
+          "durationMs": 15,
+          "index": 7,
+          "mapped": "scroll",
+          "message": "scrolled (0,-3) (mock)",
+          "ok": true,
+          "source": "SCROLL",
+          "status": "completed"
+        },
+        {
+          "durationMs": 15,
+          "index": 8,
+          "mapped": "drag",
+          "message": "dragged from (200,180) to (420,300) (mock)",
+          "ok": true,
+          "source": "DRAG_TO",
+          "status": "completed"
+        },
+        {
+          "durationMs": 0,
+          "index": 9,
+          "mapped": "wait",
+          "message": "WAIT is a benchmark control step (no desktop action)",
+          "ok": true,
+          "source": "WAIT",
+          "status": "control"
+        },
+        {
+          "durationMs": 0,
+          "index": 10,
+          "mapped": "control",
+          "message": "DONE benchmark control step",
+          "ok": true,
+          "source": "DONE",
+          "status": "control"
+        }
+      ]
+    },
+    {
+      "control": "DONE",
+      "details": "4 step(s) lowered and run through Executor; control=DONE; input_events=3",
+      "durationMs": 46,
+      "id": "osworld-smoke-current-pointer",
+      "inputLog": [
+        "move_pointer 640,360",
+        "click Left x1 at 640,360",
+        "type note"
+      ],
+      "instruction": "Synthetic smoke: click at the tracked pointer position without x/y and type a note.",
+      "status": "pass",
+      "steps": [
+        {
+          "durationMs": 15,
+          "index": 0,
+          "mapped": "move_pointer",
+          "message": "pointer moved to (640,360) (mock)",
+          "ok": true,
+          "source": "MOVE_TO",
+          "status": "completed"
+        },
+        {
+          "durationMs": 15,
+          "index": 1,
+          "mapped": "click",
+          "message": "clicked at (640,360) (mock)",
+          "ok": true,
+          "source": "CLICK",
+          "status": "completed"
+        },
+        {
+          "durationMs": 15,
+          "index": 2,
+          "mapped": "type_text",
+          "message": "typed 4 chars (mock)",
+          "ok": true,
+          "source": "TYPING",
+          "status": "completed"
+        },
+        {
+          "durationMs": 0,
+          "index": 3,
+          "mapped": "control",
+          "message": "DONE benchmark control step",
+          "ok": true,
+          "source": "DONE",
+          "status": "control"
+        }
+      ]
+    },
+    {
+      "control": null,
+      "details": "no agent_actions trace in the task file: official OSWorld/WAA tasks need the VM desktop controller and a live agent/planner; task config commands and evaluator code are never executed by this harness",
+      "durationMs": 0,
+      "id": "osworld-style-blocked-no-trace",
+      "inputLog": [],
+      "instruction": "Official-style task without scripted agent_actions: reported blocked until a VM controller and live agent are wired.",
+      "status": "blocked",
+      "steps": []
+    }
+  ],
+  "tasksSource": "built-in benchmarks/external/smoke-tasks.json",
+  "timestampUnixMs": 1797350259221,
+  "tool": "opendive bench external",
+  "version": "0.1.0"
+}

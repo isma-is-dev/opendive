@@ -22,6 +22,20 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
   OpenDive captures a short voice answer with Hex (6 s window, partials when
   available), or accepts a typed answer through `answer_live_question`, then
   continues the same task with the answer.
+- **External benchmark harness (`opendive bench external`)**: minimal
+  OSWorld / WindowsAgentArena action bridge. Parses OSWorld/WAA-shaped task
+  JSON (array, single task or `{"tasks": [...]}`) and lowers OSWorld
+  `computer_13` JSON actions (`MOVE_TO`, `CLICK`, `RIGHT_CLICK`,
+  `DOUBLE_CLICK`, `DRAG_TO`, `SCROLL`, `TYPING`, `PRESS`, `HOTKEY`, plus
+  `WAIT`/`DONE`/`FAIL` controls) into OpenDive typed `Action`s, tracking the
+  current pointer for omitted x/y and pointer-relative drags. Scripted
+  `agent_actions` traces run through the `Executor` with the `MockPlatform`
+  (fresh observation per input step, default permission policy); unsupported
+  press/release primitives and raw PyAutoGUI strings are rejected, and task
+  `config`/`evaluator` code is never executed. Tasks without a trace report
+  `blocked`. Adds `benchmarks/external/` (README + synthetic smoke tasks),
+  recorded smoke run (2 pass, 0 fail, 1 blocked), 7 CLI unit tests and a CI
+  step. Protocol smoke only — not an official OSWorld/WindowsAgentArena score.
 - **Hex dictation in the composer/overlay** (partials into the composer,
   auto-start of an installed but closed Hex, scoped dictation events, status
   card in Settings -> Voice).

@@ -35,6 +35,8 @@ jobs:
         run: cargo build --release -p opendive-cli
       - name: Daily tasks benchmark (deterministic mock suite)
         run: cargo run -q -p opendive-cli -- bench daily
+      - name: External benchmark action bridge smoke (synthetic mock tasks)
+        run: cargo run -q -p opendive-cli -- bench external
 
   desktop:
     name: Desktop UI (${{ matrix.os }})

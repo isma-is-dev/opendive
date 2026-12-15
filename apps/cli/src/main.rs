@@ -1,4 +1,5 @@
 mod bench_daily;
+mod bench_external;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -219,6 +220,15 @@ enum BenchCommand {
     },
     /// Run the everyday-tasks benchmark suite (deterministic scenarios on the mock backend)
     Daily,
+    /// Run the external-benchmark action bridge smoke harness (OSWorld / WindowsAgentArena task shape)
+    External {
+        /// Benchmark suite label: osworld or windowsagentarena
+        #[arg(long, default_value = "osworld")]
+        suite: String,
+        /// Path to an OSWorld/WAA-style task JSON file with optional scripted agent_actions
+        #[arg(long)]
+        tasks: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -332,6 +342,9 @@ async fn run(cli: &Cli) -> Result<(), String> {
         Command::Bench { command } => match command {
             BenchCommand::Latency { iterations } => cmd_bench_latency(cli, *iterations).await,
             BenchCommand::Daily => bench_daily::run(cli.json).await,
+            BenchCommand::External { suite, tasks } => {
+                bench_external::run(cli.json, suite, tasks.as_deref()).await
+            }
         },
         Command::Opencode { command } => cmd_opencode(cli, command).await,
     }

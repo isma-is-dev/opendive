@@ -43,13 +43,37 @@ planner tasks (D6, D7, live Guide) as blocked when no planner model/quota is
 available. It exits non-zero if any automated scenario fails. Recorded run:
 `benchmarks/results/2026-12-15-daily-tasks-windows-mock.md`.
 
-## External benchmarks (planned / not yet run)
+## External benchmarks (action bridge ready, real VM runs not yet done)
 
-- **OSWorld / OSWorld 2.0** — real desktop tasks in VMs; requires adapting
-  OpenDive's action API to the benchmark harness (pending).
-- **WindowsAgentArena** — Windows VM benchmark; pending.
-- **Grounding benchmarks** (ScreenSpot-Pro etc.) — apply to the chosen local
+- **OSWorld / OSWorld 2.0** and **WindowsAgentArena** task files use the same
+  task shape (id, instruction, config, evaluator); their OSWorld-derived
+  `computer_13` action space is now consumed by the minimal harness:
+
+  ```bash
+  opendive bench external
+  opendive bench external --json
+  opendive bench external --suite windowsagentarena --tasks path/to/tasks.json
+  ```
+
+  It lowers OSWorld `computer_13` actions (`MOVE_TO`, `CLICK`,
+  `RIGHT_CLICK`, `DOUBLE_CLICK`, `DRAG_TO`, `SCROLL`, `TYPING`, `PRESS`,
+  `HOTKEY`, plus `WAIT`/`DONE`/`FAIL` controls) into OpenDive's typed
+  `Action` values and runs scripted `agent_actions` traces through the
+  `Executor` with the `MockPlatform` (fresh observation per input step,
+  `PermissionEngine` default policy). `MOUSE_DOWN`/`MOUSE_UP`/`KEY_DOWN`/
+  `KEY_UP` and raw PyAutoGUI strings are rejected; task `config` commands and
+  `evaluator` code are never executed. Tasks without a scripted trace are
+  reported as `blocked`. Details: `benchmarks/external/README.md`.
+
+  Recorded smoke run (synthetic smoke tasks only, **not an official score**):
+  `benchmarks/results/2026-12-15-external-harness-windows-mock.md`
+  (2 pass, 0 fail, 1 blocked; 7 CLI unit tests).
+
+- **Still pending:** real OSWorld/WindowsAgentArena runs in their VMs (their
+  controller/platform backend, live agent/planner traces and official
+  evaluators). No score is claimed.
+- **Grounding benchmarks** (ScreenSpot-Pro etc.) apply to the chosen local
   VLM grounder, not to OpenDive itself.
 
-We do not claim parity with any proprietary product and have not run
-comparable external benchmarks yet.
+We do not claim parity with any proprietary product and have not run an
+official external benchmark yet.

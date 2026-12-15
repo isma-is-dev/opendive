@@ -1,0 +1,68 @@
+{
+  "schema": "opendive-external-smoke-v1",
+  "note": "Synthetic smoke tasks in OSWorld/WAA task JSON shape with scripted OSWorld computer_13 agent_actions traces. Not official benchmark tasks and not a benchmark score.",
+  "tasks": [
+    {
+      "id": "osworld-smoke-pointer-keyboard",
+      "snapshot": "synthetic-mock",
+      "instruction": "Synthetic smoke: move, click, type, press keys, scroll, drag and finish on the mock desktop.",
+      "config": [],
+      "evaluator": { "func": "synthetic_smoke" },
+      "agent_actions": [
+        { "action_type": "MOVE_TO", "parameters": { "x": 320, "y": 240 } },
+        { "action_type": "CLICK", "parameters": { "x": 320, "y": 240, "button": "left", "num_clicks": 1 } },
+        { "action_type": "TYPING", "parameters": { "text": "hello from OpenDive" } },
+        { "action_type": "PRESS", "parameters": { "key": "enter" } },
+        { "action_type": "HOTKEY", "parameters": { "keys": ["ctrl", "s"] } },
+        { "action_type": "DOUBLE_CLICK", "parameters": { "x": 200, "y": 180 } },
+        { "action_type": "RIGHT_CLICK", "parameters": { "x": 200, "y": 180 } },
+        { "action_type": "SCROLL", "parameters": { "dx": 0, "dy": -3 } },
+        { "action_type": "DRAG_TO", "parameters": { "x": 420, "y": 300 } },
+        { "action_type": "WAIT" },
+        { "action_type": "DONE" }
+      ],
+      "expected": {
+        "final_control": "DONE",
+        "min_input_events": 9,
+        "input_contains": [
+          "move_pointer 320,240",
+          "click Left x1 at 320,240",
+          "type hello from OpenDive",
+          "keys enter",
+          "keys ctrl+s",
+          "click Left x2 at 200,180",
+          "click Right x1 at 200,180",
+          "scroll 0,-3",
+          "drag 200,180->420,300"
+        ]
+      }
+    },
+    {
+      "id": "osworld-smoke-current-pointer",
+      "snapshot": "synthetic-mock",
+      "instruction": "Synthetic smoke: click at the tracked pointer position without x/y and type a note.",
+      "config": [],
+      "evaluator": { "func": "synthetic_smoke" },
+      "agent_actions": [
+        { "action_type": "MOVE_TO", "parameters": { "x": 640, "y": 360 } },
+        { "action_type": "CLICK", "parameters": {} },
+        { "action_type": "TYPING", "parameters": { "text": "note" } },
+        { "action_type": "DONE" }
+      ],
+      "expected": {
+        "final_control": "DONE",
+        "min_input_events": 3,
+        "input_contains": ["click Left x1 at 640,360", "type note"]
+      }
+    },
+    {
+      "id": "osworld-style-blocked-no-trace",
+      "snapshot": "win11-placeholder",
+      "instruction": "Official-style task without scripted agent_actions: reported blocked until a VM controller and live agent are wired.",
+      "config": [
+        { "type": "execute", "parameters": { "command": ["echo", "never executed by the harness"] } }
+      ],
+      "evaluator": { "func": "placeholder", "expected": { "type": "rule", "rules": {} } }
+    }
+  ]
+}

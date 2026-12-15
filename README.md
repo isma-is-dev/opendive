@@ -179,8 +179,11 @@ See [SECURITY.md](SECURITY.md), [PRIVACY.md](PRIVACY.md) and
 
 - Windows is the only platform verified end-to-end in this milestone.
 - Full Live/Guide end-to-end validation against real third-party apps and
-  virtual machines (OSWorld / WindowsAgentArena) is pending; the executor,
-  planner, policy engine and Windows backend have automated tests.
+  official OSWorld / WindowsAgentArena runs in their VMs is pending; the
+  executor, planner, policy engine and Windows backend have automated tests.
+  The external harness (`opendive bench external`) only adapts OSWorld
+  `computer_13` actions to OpenDive and smoke-tests scripted traces on the mock
+  backend — it is not an official benchmark score.
 - OCR uses Tesseract when installed, otherwise the built-in Windows OCR
   (`Windows.Media.Ocr`), verified on Windows 11; recognition quality depends on
   the installed OCR language packs and no per-word confidence is reported.
