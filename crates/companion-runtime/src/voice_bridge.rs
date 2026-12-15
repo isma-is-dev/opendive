@@ -9,7 +9,7 @@ use companion_security::match_emergency;
 use companion_voice::{
     start_capture, AsrEngine, CaptureConfig, CaptureHandle, EnergyVad, EspeakTts, HexServiceAsr,
     MacSayTts, OpenAiCompatibleAsr, OpenAiCompatibleTts, PiperTts, Playback, PlaybackOutcome,
-    StreamingTranscriber, TtsEngine, TurnOutcome, VadConfig, VadEvent, VoiceController,
+    TtsEngine, TurnOutcome, VadConfig, VadEvent, VoiceController,
     WakeWordMatcher, WhisperCliAsr, WindowsSapiTts,
 };
 use serde::{Deserialize, Serialize};
@@ -725,7 +725,28 @@ async fn voice_capture_loop(
     gate: Arc<AtomicBool>,
     settings: VoiceSettings,
 ) {
-    let mut vad = EnergyVad::new(VadConfig::default());
+    let config = VadConfig {
+        speech_start_ms: 80,
+        hangover_ms: settings.end_silence_ms.clamp(500, 2200),
+        max_speech_ms: 60_000,
+        ..VadConfig::default()
+    };
+    let mut vad = EnergyVad::new(config);
+    // Keep 320 ms of mono PCM, including the frames used to confirm onset.
+    const PRE_ROLL: usize = 16_000 * 320 / 1000;
+    let mut lead = std::collections::VecDeque::with_capacity(PRE_ROLL);
+    let mut partial: Option<tokio::task::JoinHandle<()>> = None;
+    let mut next_preview = 0;
+    let mut overflow = false;
+    let preview_interval = settings.partial_interval_ms.clamp(1000, 5000) as usize * 16;
+    let preview_asr = if settings.asr_engine == "hex" && settings.asr_base_url.is_none() {
+        match &companion {
+            Some(owner) => owner.voice.lock().await.asr.clone(),
+            None => None,
+        }
+    } else {
+        None
+    };
     let mut segment: Vec<f32> = Vec::new();
     let mut speech_active = false;
     let mut level_counter: u32 = 0;
@@ -746,6 +767,10 @@ async fn voice_capture_loop(
                     events.publish_voice(VoiceEvent::AudioLevel { rms: level, peak: level.min(1.0) });
                 }
                 if !gate.load(Ordering::SeqCst) {
+                    lead.clear();
+                    vad = EnergyVad::new(config);
+                    overflow = false;
+                    if let Some(job) = partial.take() { job.abort(); }
                     if speech_active {
                         speech_active = false;
                         let finished = std::mem::take(&mut segment);
@@ -757,6 +782,10 @@ async fn voice_capture_loop(
                     }
                     continue;
                 }
+                if !speech_active && !overflow {
+                    lead.extend(frame.iter().copied());
+                    lead.drain(..lead.len().saturating_sub(PRE_ROLL));
+                }
                 let frame_events = vad.push_frame(&frame);
                 let mut started = false;
                 let mut ended = false;
@@ -766,10 +795,29 @@ async fn voice_capture_loop(
                         VadEvent::SpeechEnd { .. } => ended = true,
                     }
                 }
+                // SpeechEnd + SpeechStart in one frame is the VAD length
+                // limit. Never dispatch a clipped command or its trailing half.
+                if (started && ended) || segment.len() > 16_000 * 90 {
+                    if let Some(job) = partial.take() { job.abort(); }
+                    overflow = true;
+                    speech_active = false;
+                    segment.clear();
+                    events.publish_voice(VoiceEvent::Error {
+                        message: "Voice command too long. Please repeat a shorter command.".into(),
+                    });
+                }
+                if overflow {
+                    if ended && !started {
+                        overflow = false;
+                        events.publish_voice(VoiceEvent::StateChanged { state: VoiceState::Listening, mode });
+                    }
+                    continue;
+                }
                 if started {
                     speech_active = true;
                     segment.clear();
-                    segment.extend_from_slice(&frame);
+                    segment.extend(lead.drain(..));
+                    next_preview = segment.len() + 16_000 * 550 / 1000;
                     // The user started speaking: take control immediately.
                     // Cancel any previous voice turn and, if the assistant is
                     // thinking/transcribing/speaking, cancel it (barge-in) and
@@ -818,7 +866,44 @@ async fn voice_capture_loop(
                 } else if speech_active {
                     segment.extend_from_slice(&frame);
                 }
+                // Preview on the local service while speaking. Never queue
+                // partials behind a slow decoder or execute an interim command.
+                if speech_active && !ended && segment.len() >= next_preview
+                    && segment.len() <= 16_000 * 12 && vad.silence_ms() < 150
+                    && partial.as_ref().is_none_or(|job| job.is_finished())
+                {
+                    if let Some(asr) = preview_asr.clone() {
+                        next_preview = segment.len() + preview_interval;
+                        let audio = segment.clone();
+                        let bus = events.clone();
+                        let stop = emergency.clone();
+                        let cancelled = cancel.clone();
+                        let opts = AsrOptions { language: Some(settings.language.clone()), partial: true };
+                        partial = Some(tokio::spawn(async move {
+                            let start = std::time::Instant::now();
+                            if let Ok(result) = asr.transcribe(&audio, 16000, &opts).await {
+                                if cancelled.is_cancelled() { return; }
+                                let text = result.text.trim();
+                                if let Some(phrase) = match_emergency(text) {
+                                    stop.trigger(format!("voice: {phrase}"));
+                                    bus.publish_voice(VoiceEvent::EmergencyCommand {
+                                        phrase: phrase.into(), raw_text: text.into(),
+                                    });
+                                } else if !text.is_empty() {
+                                    bus.publish_voice(VoiceEvent::PartialTranscript {
+                                        text: text.into(), latency_ms: start.elapsed().as_millis() as u64,
+                                    });
+                                }
+                            }
+                        }));
+                    }
+                }
                 if ended && speech_active {
+                    if let Some(job) = partial.take() { job.abort(); }
+                    // Keep a short tail for unvoiced consonants, not the
+                    // entire end-of-turn wait, in the final ASR request.
+                    let trim = config.hangover_ms.saturating_sub(300) as usize * 16;
+                    segment.truncate(segment.len().saturating_sub(trim));
                     speech_active = false;
                     let finished = std::mem::take(&mut segment);
                     if finished.len() >= 1600 {
@@ -831,8 +916,7 @@ async fn voice_capture_loop(
             }
         }
     }
-    let _ = mode;
-    let _ = companion;
+    if let Some(job) = partial { job.abort(); }
 }
 
 /// Run transcription + reply for one speech segment in the background so the
@@ -898,37 +982,16 @@ async fn handle_voice_segment(
     }
     let options = AsrOptions {
         language: Some(settings.language.clone()).filter(|s| !s.trim().is_empty()),
-        partial: true,
+        partial: false,
     };
-    let chunk_size = (sample_rate as usize / 10).max(160); // 100 ms chunks for partials
-    let chunks: Vec<Vec<f32>> = segment.chunks(chunk_size).map(|c| c.to_vec()).collect();
-    let chunk_count = chunks.len();
-
-    // Use the controller for a clean single-shot path when there is only one
-    // chunk, otherwise stream partials through the transcriber.
-    let outcome = if chunk_count <= 1 || cancel.is_cancelled() {
-        let controller = VoiceController::new(asr.clone(), None);
-        controller
-            .transcribe_segment(&segment, sample_rate, &options, emergency)
-            .await
-    } else {
-        let transcriber =
-            StreamingTranscriber::new(asr.clone(), settings.partial_interval_ms.max(100));
-        let events_partial = events.clone();
-        transcriber
-            .transcribe_streaming(
-                chunks,
-                sample_rate,
-                &options,
-                move |partial| {
-                    events_partial.publish_voice(VoiceEvent::PartialTranscript {
-                        text: partial.to_string(),
-                        latency_ms: 0,
-                    });
-                },
-                emergency,
-            )
-            .await
+    // Capture has ended. Decode once, without replaying every 100 ms
+    // chunk through the batch recognizer as a sequence of prefixes.
+    let controller = VoiceController::new(asr, None);
+    let outcome = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return,
+        _ = turn_cancel.cancelled() => return,
+        result = controller.transcribe_segment(&segment, sample_rate, &options, emergency) => result,
     };
 
     if cancel.is_cancelled() || turn_cancel.is_cancelled() {

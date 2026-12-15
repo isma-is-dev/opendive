@@ -62,7 +62,7 @@ export interface VoiceSettings {
   mode: "push_to_talk" | "hands_free"; language: string; wakeWordEnabled: boolean;
   asrEngine: string; asrBaseUrl?: string | null; asrModel?: string | null;
   ttsEngine: string; ttsBaseUrl?: string | null; ttsModel?: string | null; ttsVoice?: string | null;
-  speechRate: number; microphone?: string | null; speakResponses: boolean;
+  endSilenceMs: number; speechRate: number; microphone?: string | null; speakResponses: boolean;
 }
 export interface ExecutionSettings {
   profile: "offline" | "free" | "private_cloud" | "hybrid";

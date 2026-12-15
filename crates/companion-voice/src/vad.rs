@@ -106,6 +106,11 @@ impl EnergyVad {
         self.in_speech
     }
 
+    /// Consecutive quiet time within the current turn.
+    pub fn silence_ms(&self) -> u32 {
+        self.pending_silence_ms
+    }
+
     /// Current adapted noise floor in dBFS.
     pub fn noise_floor_db(&self) -> f32 {
         self.noise_floor_db
@@ -148,7 +153,9 @@ impl EnergyVad {
         } else {
             self.config.speech_threshold_db
         };
-        let is_speech = db > threshold;
+        // Softer trailing syllables can sustain an open turn without
+        // making background noise more likely to start a new one.
+        let is_speech = db > threshold - if self.in_speech { 4.0 } else { 0.0 };
 
         if self.config.adaptive_noise_floor {
             let alpha = if is_speech {
@@ -156,7 +163,10 @@ impl EnergyVad {
             } else {
                 FLOOR_ALPHA
             };
-            self.noise_floor_db = floor + alpha * (db - floor);
+            // CPAL packet sizes vary by device. Keep the same adaptation
+            // time constant for 5 ms callbacks as for reference 20 ms frames.
+            let weight = 1.0 - (1.0 - alpha).powf(duration_ms as f32 / 20.0);
+            self.noise_floor_db = floor + weight * (db - floor);
         }
 
         if is_speech {

@@ -2130,13 +2130,16 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
   micSel.append(h("option", { value: "" }, t("defaultMic")));
   for (const d of state.devices?.inputs ?? []) micSel.append(h("option", { value: d.name, selected: d.name === voice.microphone }, d.name + (d.isDefault ? " (default)" : "")));
   const speakChk = h("input", { type: "checkbox", checked: voice.speakResponses }) as HTMLInputElement;
+  const pause = selectOf([
+    ["600", t("pauseQuick")], ["1100", t("pauseNormal")], ["1800", t("pauseLong")],
+  ], String(voice.endSilenceMs ?? 1100), () => undefined);
   const wakeChk = h("input", { type: "checkbox", checked: voice.wakeWordEnabled }) as HTMLInputElement;
   const save = h("button", { class: "btn btn-primary", onclick: async () => {
     const ok = await saveVoice({
       mode: modeSel.value as T.VoiceSettings["mode"], language: langInput.value.trim() || "en-US",
       asrEngine: asrEngine.value, asrBaseUrl: asrUrl.value.trim(), asrModel: asrModel.value.trim(),
       ttsEngine: ttsEngine.value, ttsBaseUrl: ttsUrl.value.trim(), ttsModel: ttsModel.value.trim(), ttsVoice: ttsVoice.value.trim(),
-      speechRate: Number(rate.value), microphone: micSel.value, speakResponses: speakChk.checked, wakeWordEnabled: wakeChk.checked,
+      endSilenceMs: Number(pause.value), speechRate: Number(rate.value), microphone: micSel.value, speakResponses: speakChk.checked, wakeWordEnabled: wakeChk.checked,
     });
     if (ok) renderView();
   } }, t("save"));
@@ -2167,6 +2170,7 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
         field(t("mode") || "Mode", modeSel),
         field(t("languageVoice"), langInput),
         field(t("microphone"), micSel),
+        field(t("pauseLabel"), pause, t("pauseHint")),
       ),
       h("hr", { class: "divider" }),
       h("div", { class: "eyebrow" }, t("asrEngine")),

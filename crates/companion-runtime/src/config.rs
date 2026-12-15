@@ -65,6 +65,7 @@ pub struct VoiceSettings {
     pub microphone: Option<String>,
     pub speak_responses: bool,
     pub partial_interval_ms: u64,
+    pub end_silence_ms: u32,
 }
 
 fn default_tts_engine() -> String {
@@ -98,6 +99,7 @@ impl Default for VoiceSettings {
             microphone: None,
             speak_responses: true,
             partial_interval_ms: 300,
+            end_silence_ms: 1100,
         }
     }
 }
@@ -146,6 +148,7 @@ pub struct VoiceSettingsPatch {
     pub microphone: Option<Option<String>>,
     pub speak_responses: Option<bool>,
     pub partial_interval_ms: Option<u64>,
+    pub end_silence_ms: Option<u32>,
 }
 
 fn legacy_settings_version() -> u32 {
@@ -421,6 +424,9 @@ impl CompanionConfig {
             }
             if let Some(x) = p.speak_responses {
                 v.speak_responses = x;
+            }
+            if let Some(x) = p.end_silence_ms {
+                v.end_silence_ms = x.clamp(500, 2200);
             }
             if let Some(x) = p.partial_interval_ms {
                 v.partial_interval_ms = x.clamp(100, 5000);
