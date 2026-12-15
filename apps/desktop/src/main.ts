@@ -2,7 +2,6 @@ import "./styles.css";
 import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
-import { looksLikeDesktopAction } from "./desktopIntent";
 import {
   clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
   isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
@@ -1172,11 +1171,11 @@ function renderChatView(): HTMLElement {
     sending = true;
     updateChrome();
     try {
-      // One surface: action requests go straight to the desktop agent (dedicated
-      // deterministic intents or the tool-calling planner); questions stay in
-      // streaming chat. If Live cannot run (no tool-capable model), fall back
-      // to chat instead of refusing.
-      if (!attachments.length && looksLikeDesktopAction(text)) {
+      // One surface: every text message goes through the desktop agent
+      // (deterministic intents or the tool-calling planner) so it can both
+      // answer and act; if no tool-capable model is available, fall back to
+      // plain streaming chat instead of refusing.
+      if (!attachments.length) {
         try {
           const started = await api.startLive(text, snap.session?.id ?? null);
           state.liveSessionId = started.task.sessionId;
@@ -2406,18 +2405,16 @@ async function initOverlay(): Promise<void> {
     if (!text) return;
     sendBtn.disabled = true;
     try {
-      if (looksLikeDesktopAction(text)) {
-        try {
-          const started = await api.startLive(text, state.overlay.sessionId);
-          overlayLiveTaskId = started.task.id;
-          state.overlay.sessionId = started.task.sessionId;
-          state.overlay.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
-          textarea.value = "";
-          renderOverlayMessages();
-          return;
-        } catch (liveErr) {
-          console.warn("Desktop agent unavailable, falling back to chat:", liveErr);
-        }
+      try {
+        const started = await api.startLive(text, state.overlay.sessionId);
+        overlayLiveTaskId = started.task.id;
+        state.overlay.sessionId = started.task.sessionId;
+        state.overlay.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
+        textarea.value = "";
+        renderOverlayMessages();
+        return;
+      } catch (liveErr) {
+        console.warn("Desktop agent unavailable, falling back to chat:", liveErr);
       }
       const res = await api.sendChat({ sessionId: state.overlay.sessionId, content: text, model: modelSel.value || null, ephemeral: false });
       state.overlay.sessionId = res.sessionId;

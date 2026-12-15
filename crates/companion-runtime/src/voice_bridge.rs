@@ -629,7 +629,11 @@ impl Companion {
         // Spoken action requests ("abre infojobs", "metete en infojobs",
         // "lee la pantalla"...) run through the same desktop agent as the main
         // assistant instead of producing a chat reply that refuses to act.
-        if companion_planner::is_desktop_action_request(text) {
+        {
+            // Unified voice path: every utterance is offered to the desktop
+            // agent first (deterministic intents or the tool-calling planner),
+            // so questions and actions both work; if no tool-capable model is
+            // available we fall back to plain streaming chat below.
             if let Ok(info) = self
                 .start_live(Some(session_id.clone()), text.to_string())
                 .await

@@ -216,7 +216,20 @@ fn opt_u64(args: &Value, key: &str) -> Result<Option<u64>, String> {
 /// `ToolCallOutcome::Invalid` and are never executed.
 pub fn parse_tool_call(name: &str, args: &Value) -> ToolCallOutcome {
     let object = match args {
-        Value::Object(_) => args.clone(),
+        Value::Object(map) => {
+            // Some models wrap the real arguments in a single "arguments"
+            // object (e.g. DSML parameter name="arguments"). No built-in tool
+            // uses an "arguments" field, so unwrap it when it is the only key.
+            if map.len() == 1 {
+                if let Some(Value::Object(inner)) = map.get("arguments") {
+                    Value::Object(inner.clone())
+                } else {
+                    Value::Object(map.clone())
+                }
+            } else {
+                Value::Object(map.clone())
+            }
+        }
         Value::Null => json!({}),
         other => {
             return ToolCallOutcome::Invalid {
@@ -496,6 +509,18 @@ mod tests {
             }) => {}
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn unwraps_single_nested_arguments_object() {
+        assert_eq!(
+            parse_tool_call("capture_screen", &json!({"arguments": {"window_id": 42}})),
+            ToolCallOutcome::Action(Action::CaptureScreen {
+                monitor: None,
+                window_id: Some(42),
+                region: None,
+            })
+        );
     }
 
     #[test]

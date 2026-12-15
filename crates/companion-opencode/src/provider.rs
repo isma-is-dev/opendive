@@ -257,7 +257,25 @@ fn call_arguments_from(value: &Value) -> Value {
         .or_else(|| value.get("parameters"))
         .or_else(|| value.get("function").and_then(|f| f.get("arguments")));
     match raw {
-        None | Some(Value::Null) => serde_json::json!({}),
+        None | Some(Value::Null) => {
+            // Models sometimes flatten the arguments into the same object as
+            // the tool name, e.g. {"tool":"finish_task","summary":"...","success":true}.
+            if let Value::Object(map) = value {
+                let mut args = serde_json::Map::new();
+                for (key, val) in map {
+                    if !matches!(
+                        key.as_str(),
+                        "tool" | "name" | "tool_name" | "type" | "id" | "function"
+                    ) {
+                        args.insert(key.clone(), val.clone());
+                    }
+                }
+                if !args.is_empty() {
+                    return Value::Object(args);
+                }
+            }
+            serde_json::json!({})
+        }
         Some(Value::Object(map)) => Value::Object(map.clone()),
         Some(Value::String(text)) => serde_json::from_str::<Value>(text)
             .ok()
@@ -373,10 +391,64 @@ fn remove_markup_block(out: &mut String, open: &str, close: &str) {
     }
 }
 
+/// Canonicalize DeepSeek/DSML markers: real models may put whitespace around
+/// the keyword and between the closing bar and the tag name, e.g.
+/// `</｜DSML｜ invoke>` or `<｜DSML｜ parameter ...>`. Returns the input unchanged
+/// (only marker spacing is normalized) so offsets stay stable.
+fn normalize_dsml_markers(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '<' {
+            let mut j = i + 1;
+            let closing = j < chars.len() && chars[j] == '/';
+            if closing {
+                j += 1;
+            }
+            if j < chars.len() && (chars[j] == '｜' || chars[j] == '|') {
+                j += 1;
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                let keyword_start = j;
+                while j < chars.len() && chars[j].is_ascii_alphabetic() {
+                    j += 1;
+                }
+                let keyword: String = chars[keyword_start..j].iter().collect();
+                if keyword.eq_ignore_ascii_case("DSML") {
+                    while j < chars.len() && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if j < chars.len() && (chars[j] == '｜' || chars[j] == '|') {
+                        j += 1;
+                        while j < chars.len() && chars[j].is_whitespace() {
+                            j += 1;
+                        }
+                        out.push('<');
+                        if closing {
+                            out.push('/');
+                        }
+                        out.push('｜');
+                        out.push_str("DSML");
+                        out.push('｜');
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 /// Remove all DSML / XML tool-call markup from model prose so raw tags never
 /// reach the user or the planner summary.
 fn strip_tool_markup(text: &str) -> String {
-    let mut out = strip_tool_results(text);
+    let normalized = normalize_dsml_markers(text);
+    let mut out = strip_tool_results(&normalized);
     for (open, close) in [
         ("<tool_call>", "</tool_call>"),
         ("<function=", "</function>"),
@@ -587,6 +659,8 @@ fn parse_dsml_marker_tool_calls(text: &str) -> Vec<ParsedToolCall> {
 /// `<tool_call><function=open_path><parameter=path>https://...</parameter></function></tool_call>`
 /// and the full-width DSML `<｜DSML｜invoke name="...">` format.
 fn parse_dsml_tool_calls(text: &str) -> Vec<ParsedToolCall> {
+    let normalized = normalize_dsml_markers(text);
+    let text = normalized.as_str();
     let mut calls = parse_dsml_marker_tool_calls(text);
     let mut rest = text;
     while let Some(pos) = rest.find("<function") {
@@ -683,6 +757,7 @@ struct MarkupFilter {
 impl MarkupFilter {
     fn push(&mut self, delta: &str) -> String {
         self.pending.push_str(delta);
+        self.pending = normalize_dsml_markers(&self.pending);
         let mut out = String::new();
         loop {
             let Some(idx) = self.pending.match_indices('<').map(|(i, _)| i).find(|&i| {
@@ -1184,6 +1259,24 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].arguments["x"], 42);
         assert_eq!(calls[0].arguments["y"], 7);
+    }
+
+    #[test]
+    fn parses_spaced_dsml_invoke_and_flattened_json_arguments() {
+        let raw = "\n\n<\u{FF5C}DSML\u{FF5C} calls>\n<\u{FF5C}DSML\u{FF5C} invoke name=\"read_accessibility_tree\">\n<\u{FF5C}DSML\u{FF5C} parameter name=\"window_id\" string=\"false\">200</\u{FF5C}DSML\u{FF5C} parameter>\n</\u{FF5C}DSML\u{FF5C} invoke>\n</\u{FF5C}DSML\u{FF5C} calls>";
+        let calls = parse_tool_calls(raw);
+        assert_eq!(calls.len(), 1, "spaced DSML must parse: {calls:?}");
+        assert_eq!(calls[0].name, "read_accessibility_tree");
+        assert_eq!(calls[0].arguments, serde_json::json!({"window_id": 200}));
+        assert_eq!(strip_tool_markup(raw), "");
+
+        let flat = parse_tool_calls(
+            r#"{"tool":"finish_task","success":false,"summary":"No encontre el boton"}"#,
+        );
+        assert_eq!(flat.len(), 1);
+        assert_eq!(flat[0].name, "finish_task");
+        assert_eq!(flat[0].arguments["success"], false);
+        assert_eq!(flat[0].arguments["summary"], "No encontre el boton");
     }
 
     #[test]

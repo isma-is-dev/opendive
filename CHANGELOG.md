@@ -16,10 +16,11 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
   for DSML/XML `<function=...><parameter=...>` tool calls and strips leaked
   `<tool_result>` markup so raw tool syntax never reaches users or planner
   summaries.
-- **Single assistant surface:** the sidebar exposes only Chat; action requests
-  typed or spoken ("abre infojobs", "metete en infojobs", "¿Qué ventanas tengo
-  abiertas?") are routed to the desktop agent (deterministic intents first,
-  then the tool-calling planner) while questions stay in streaming chat. Guide
+- **Single assistant surface:** the sidebar exposes only Chat; every text or
+  voice message (with no attachments) is routed to the desktop agent
+  (deterministic intents first, then the tool-calling planner) so the same
+  surface can answer and act; plain streaming chat is the fallback when no
+  tool-capable model is available. Guide
   Mode and Code Mode panels remain under Settings → General → Tools. Website
   aliases (infojobs, google, youtube, github, linkedin, ...) and explicit
   URLs map to `DirectIntent::OpenWebsite` → `OpenPath` instead of launching a
@@ -229,6 +230,30 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
 
 ### Fixed
 
+- **Unified assistant routing (no more "I can't control the browser"):**
+  every non-attachment message in the chat, overlay and voice paths is now
+  offered to the desktop agent first (`start_live`: deterministic intents or
+  the tool-calling planner) instead of only messages that matched a narrow
+  frontend/backend action heuristic; plain streaming chat is only the fallback
+  when no tool-capable model is available. The planner system prompt now
+  states explicitly that it has desktop tools and must operate the browser
+  (inspect windows/accessibility, focus the address or search field, type,
+  press keys, verify) instead of refusing, and old assistant refusal messages
+  are filtered out of the recent-session context fed back to the planner.
+- **Spaced DSML markers / flattened JSON tool args:** DeepSeek on the live
+  OpenCode service emits `<｜DSML｜ calls>`, `<｜DSML｜ invoke name="...">`,
+  `<｜DSML｜ parameter ...>` and `</｜DSML｜ invoke>` with whitespace between
+  the marker and the keyword, which the previous parser and markup filter did
+  not recognize, so raw tool markup leaked into the task summary and no tool
+  ran. DSML markers are now canonicalized (whitespace/case/bar-width
+  tolerant) before parsing, stripping and streaming filtering; parameter
+  objects nested under a single `arguments` key are unwrapped; and flattened
+  JSON calls such as `{"tool":"finish_task","success":false,"summary":"..."}`
+  keep their top-level arguments. Verified with a real
+  `opendive --mock live "y búscame el personal de Mido Dev."` run against the
+  local OpenCode Go DeepSeek model: it parsed both JSON and spaced DSML tool
+  calls, executed `read_accessibility_tree`, `capture_screen`, `open_path`
+  and `list_windows`, and finished with a clean prose summary (no DSML).
 - **Voice phrase cutoff fix:** the energy VAD hangover was 400 ms, so
   natural pauses split a single sentence into several tiny segments ("Genial.",
   "was coming.", "Mido Dev.") and triggered the planner immediately. The

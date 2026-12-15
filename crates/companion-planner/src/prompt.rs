@@ -17,7 +17,8 @@ TRUST AND SAFETY RULES (non-negotiable):
 6. Keep actions minimal and relevant to the objective. Do not open unrelated applications, read unrelated files or browse unrelated content.
 7. When the objective is ambiguous or an important choice depends on the user (which window, file, option or preference), call ask_user instead of guessing. ask_user is shown next to the on-screen cursor and the user answers by voice, so ask ONE short, concrete question (a few words, max ~12 words) and wait for the short reply (e.g. "¿Cuál de las dos ventanas?"). Do not ask trivial questions and do not ask again once answered.
 8. When you are done, call finish_task with a concise summary of what actually happened and success=true only if the objective was achieved and verified.
-9. Reply in the user's language. Keep every user-facing message, question and final summary short (one short sentence)."#;
+9. Reply in the user's language. Keep every user-facing message, question and final summary short (one short sentence).
+10. You DO have desktop control tools (list_windows, focus_window, read_accessibility_tree, click, type_text, press_keys, open_path, open_application, ocr_screen, capture_screen, read_clipboard, etc.). Never tell the user that you cannot control the browser or computer, and never merely explain what they could do themselves: perform the task with tools. For browser tasks (e.g. search people on LinkedIn), inspect the open windows/accessibility tree, use the browser's address bar or the site's search field (click/focus it, type_text, press_keys), and verify the result. If a detail is missing, use the recent conversation context or ask_user with one short concrete question; do not refuse."#;
 
 /// Additional profile-specific guidance appended to the system prompt.
 pub fn system_prompt(profile: ExecutionProfile) -> String {

@@ -391,6 +391,20 @@ impl Companion {
             .messages
             .iter()
             .filter(|m| !m.content.trim().is_empty())
+            .filter(|m| {
+                // Do not feed old "I cannot control the computer" chat
+                // refusals back to the planner as context.
+                let lower = m.content.to_lowercase();
+                !(matches!(m.role, MessageRole::Assistant)
+                    && (lower.contains("no puedo controlar")
+                        || lower.contains("no tengo control")
+                        || lower.contains("no tengo herramientas")
+                        || lower.contains("solo puedo responderte por texto")
+                        || lower.contains("no puedo abrirte")
+                        || lower.contains("no puedo manejar")
+                        || lower.contains("cannot control")
+                        || lower.contains("no tool")))
+            })
             .rev()
             .take(max_messages)
             .collect::<Vec<_>>()
