@@ -362,7 +362,7 @@ impl Companion {
         if visual && objective.split_whitespace().nth(1).is_none() {
             return Err("Add a task after /vision".into());
         }
-        let intent = if visual { None } else { IntentRouter::parse(&objective) };
+        let intent = if visual { None } else { IntentRouter::parse_plan(&objective) };
         // Resolve the planner before persisting a turn. Chat fallback must
         // not create a second session or add the same user message twice.
         if direct_only && intent.is_none() {
@@ -575,7 +575,7 @@ impl Companion {
     /// Reuse the same parser for overlay focus handoff and execution.
     pub fn needs_desktop_focus(objective: &str) -> bool {
         matches!(
-            IntentRouter::parse(objective),
+            IntentRouter::parse_plan(objective).as_deref().and_then(|plan| plan.first()),
             Some(
                 DirectIntent::Navigate { .. }
                     | DirectIntent::MaximizeActiveWindow
@@ -780,242 +780,181 @@ impl Companion {
         self: Arc<Self>,
         session_id: String,
         task: Arc<companion_task::TaskHandle>,
-        intent: DirectIntent,
+        intents: Vec<DirectIntent>,
     ) {
         let task_id = task.id().await;
-        let _ = task.transition(TaskTransition::BeginObservation).await;
-        let _ = task.transition(TaskTransition::BeginPlanning).await;
-        let (action, expected_window_id, description) =
-            match self.resolve_direct_action(&intent).await {
-                Ok(v) => v,
-                Err(reason) => {
-                    let _ = task
-                        .transition(TaskTransition::Fail {
-                            reason: reason.clone(),
-                        })
-                        .await;
-                    self.finish_direct(
-                        &session_id,
-                        &task_id,
-                        false,
-                        format!("Could not complete the request: {reason}"),
-                        None,
-                    )
-                    .await;
-                    return;
-                }
-            };
         let ctx = AuthContext::session(&session_id).with_task(&task_id);
-        match self.permissions.authorize(&ctx, &action) {
-            companion_protocol::Authorization::Allow { .. } => {
-                let _ = task.transition(TaskTransition::BeginExecution).await;
-            }
-            companion_protocol::Authorization::Deny { reason } => {
-                let _ = task
-                    .transition(TaskTransition::Fail {
-                        reason: reason.clone(),
-                    })
-                    .await;
-                self.finish_direct(
-                    &session_id,
-                    &task_id,
-                    false,
-                    format!("Denied by security policy: {reason}"),
-                    Some(&action),
-                )
-                .await;
-                return;
-            }
-            companion_protocol::Authorization::Confirm { .. } => {
-                let _ = task.transition(TaskTransition::RequestPermission).await;
-                let request = match self.permissions.create_confirmation(&ctx, &action) {
-                    Ok(req) => req,
-                    Err(err) => {
-                        let _ = task
-                            .transition(TaskTransition::Fail {
-                                reason: err.to_string(),
-                            })
-                            .await;
-                        self.finish_direct(
-                            &session_id,
-                            &task_id,
-                            false,
-                            format!("Could not create confirmation: {err}"),
-                            Some(&action),
-                        )
-                        .await;
-                        return;
+        let mut results = Vec::new();
+        let total = intents.len();
+        let run = async {
+            task.transition(TaskTransition::BeginObservation).await.map_err(|e| e.to_string())?;
+            // Resolve every step before the first keypress. In particular,
+            // don't tab across fields before discovering a browser is required.
+            let mut steps = Vec::with_capacity(total);
+            let mut target = None;
+            for intent in &intents {
+                if task.is_cancelled() || self.emergency.is_triggered() {
+                    return Err("Cancelled".to_string());
+                }
+                let step = self.resolve_direct_action(intent).await?;
+                if total > 1 {
+                    if !matches!(intent, DirectIntent::Navigate { .. }) || step.1.is_none() {
+                        return Err("Only foreground navigation can be chained".into());
                     }
+                    if target.is_some() && target != step.1 {
+                        return Err("Foreground window changed during planning".into());
+                    }
+                    target = step.1;
+                }
+                steps.push(step);
+            }
+
+            for (action, expected_window_id, description) in steps {
+                if task.is_cancelled() || self.emergency.is_triggered() {
+                    return Err("Cancelled".to_string());
+                }
+                let step = task.record_step().await.map_err(|e| e.to_string())?;
+                task.transition(TaskTransition::BeginPlanning).await.map_err(|e| e.to_string())?;
+                if total > 1 {
+                    let foreground = self.backend.active_window().await.map_err(|e| e.to_string())?;
+                    if foreground.map(|w| w.id) != target {
+                        return Err("Foreground window changed before the next step".into());
+                    }
+                    if let Action::PressKeys { keys } = &action {
+                        self.events.publish(CompanionEvent::TaskProgress {
+                            task_id: task_id.clone(),
+                            step,
+                            note: format!("{step}/{total} · {}", keys.join(" + ").to_uppercase()),
+                        });
+                    }
+                }
+                self.authorize_direct(&ctx, &task, &action).await?;
+                let envelope = ActionEnvelope {
+                    action_id: new_id("act"),
+                    task_id: task_id.clone(),
+                    generation: task.generation().await,
+                    issued_at_unix_ms: now_unix_ms(),
+                    action: action.clone(),
+                    observation: None,
+                    expected_window_id,
                 };
+                let outcome = self.executor.execute(
+                    &ctx,
+                    &envelope,
+                    ExecuteOptions {
+                        timeout_ms: 15_000,
+                        cancel: Some(task.cancellation()),
+                        pacing_ms: 120,
+                    },
+                ).await;
+                if outcome.executed {
+                    let _ = task.record_action().await;
+                }
+                if task.is_cancelled() || matches!(outcome.status, ExecutionStatus::Cancelled { .. }) {
+                    return Err("Cancelled".into());
+                }
+                task.transition(TaskTransition::BeginVerification).await.map_err(|e| e.to_string())?;
+                if !outcome.ok {
+                    let _ = task.transition(TaskTransition::VerificationFailed {
+                        reason: outcome.message.clone(),
+                    }).await;
+                    return Err(outcome.message);
+                }
+                task.transition(TaskTransition::VerificationPassed).await.map_err(|e| e.to_string())?;
+                results.push(summarize_action_result(
+                    &action, &description, &outcome.data, &outcome.message,
+                ));
+            }
+            let summary = results.join(" → ");
+            task.transition(TaskTransition::Complete { summary: summary.clone() })
+                .await.map_err(|e| e.to_string())?;
+            Ok(summary)
+        }.await;
+
+        let summary = match run {
+            Ok(summary) => summary,
+            Err(error) => {
+                let stopped = task.is_cancelled() || self.emergency.is_triggered();
+                let mut reason = if stopped {
+                    "Cancelled".to_string()
+                } else {
+                    format!("Could not complete the request: {error}")
+                };
+                if total > 1 {
+                    reason = format!("{}/{total} · {reason}", results.len());
+                }
+                if !task.is_cancelled() {
+                    let transition = if stopped {
+                        TaskTransition::Cancel { reason: reason.clone() }
+                    } else {
+                        TaskTransition::Fail { reason: reason.clone() }
+                    };
+                    let _ = task.transition(transition).await;
+                }
+                reason
+            }
+        };
+        let _ = self.add_message_internal(
+            &session_id, MessageRole::Assistant, &summary, None, Some(&task_id),
+        );
+        self.events.publish(CompanionEvent::TaskFinished {
+            task_id,
+            state: task.state().await,
+            summary,
+        });
+    }
+
+    /// The executor rechecks permission and foreground focus before input.
+    /// Each step gets its own request and can be declined independently.
+    async fn authorize_direct(
+        &self,
+        ctx: &AuthContext,
+        task: &companion_task::TaskHandle,
+        action: &Action,
+    ) -> Result<(), String> {
+        use companion_protocol::Authorization;
+        let transition = match self.permissions.authorize(ctx, action) {
+            Authorization::Allow { .. } => TaskTransition::BeginExecution,
+            Authorization::Deny { reason } => return Err(format!("Denied by security policy: {reason}")),
+            Authorization::Confirm { .. } => {
+                task.transition(TaskTransition::RequestPermission).await.map_err(|e| e.to_string())?;
+                let request = self.permissions.create_confirmation(ctx, action).map_err(|e| e.to_string())?;
                 self.events.publish(CompanionEvent::ConfirmationRequested {
                     request: request.clone(),
                 });
-                let task_cancel = task.cancellation();
+                let cancel = task.cancellation();
                 let decision = tokio::select! {
                     biased;
-                    _ = task_cancel.cancelled() => {
-                        let _ = self.permissions.resolve_confirmation(&request.id, false, None, None);
-                        let _ = task.transition(TaskTransition::PermissionDenied).await;
-                        let _ = task.transition(TaskTransition::Cancel { reason: "cancelled while waiting for permission".into() }).await;
-                        self.finish_direct(&session_id, &task_id, false, "Cancelled while waiting for permission.".into(), Some(&action)).await;
-                        return;
+                    _ = cancel.cancelled() => {
+                        self.broker.pending.lock().await.remove(&request.id);
+                        Err("cancelled while waiting for permission".into())
                     }
-                    res = self.broker.request_confirmation(request.clone()) => res,
+                    result = self.broker.request_confirmation(request.clone()) => result,
                 };
-                match decision {
-                    Ok(companion_planner::ConfirmationDecision::Approved { scope }) => {
-                        if let Err(err) = self.permissions.resolve_confirmation(
-                            &request.id,
-                            true,
-                            Some(scope.clone()),
-                            None,
-                        ) {
-                            let _ = task.transition(TaskTransition::PermissionDenied).await;
-                            let _ = task
-                                .transition(TaskTransition::Fail {
-                                    reason: err.to_string(),
-                                })
-                                .await;
-                            self.finish_direct(
-                                &session_id,
-                                &task_id,
-                                false,
-                                format!("Confirmation could not be applied: {err}"),
-                                Some(&action),
-                            )
-                            .await;
-                            return;
-                        }
-                        self.events.publish(CompanionEvent::ConfirmationResolved {
-                            id: request.id.clone(),
-                            approved: true,
-                            scope: Some(scope),
-                        });
-                        let _ = task.transition(TaskTransition::PermissionGranted).await;
-                    }
-                    _ => {
-                        let _ =
-                            self.permissions
-                                .resolve_confirmation(&request.id, false, None, None);
-                        let _ = task.transition(TaskTransition::PermissionDenied).await;
-                        let _ = task
-                            .transition(TaskTransition::Fail {
-                                reason: "permission denied by user".into(),
-                            })
-                            .await;
-                        self.events.publish(CompanionEvent::ConfirmationResolved {
-                            id: request.id.clone(),
-                            approved: false,
-                            scope: None,
-                        });
-                        self.finish_direct(
-                            &session_id,
-                            &task_id,
-                            false,
-                            format!("Permission denied: {}", request.summary),
-                            Some(&action),
-                        )
-                        .await;
-                        return;
-                    }
+                let scope = match decision {
+                    Ok(companion_planner::ConfirmationDecision::Approved { scope })
+                        if !task.is_cancelled() && !self.emergency.is_triggered() => Some(scope),
+                    _ => None,
+                };
+                let resolved = self.permissions.resolve_confirmation(
+                    &request.id, scope.is_some(), scope.clone(), None,
+                );
+                let approved = scope.is_some() && resolved.is_ok();
+                self.events.publish(CompanionEvent::ConfirmationResolved {
+                    id: request.id,
+                    approved,
+                    scope: if approved { scope } else { None },
+                });
+                resolved.map_err(|e| e.to_string())?;
+                if !approved {
+                    let _ = task.transition(TaskTransition::PermissionDenied).await;
+                    return Err(format!("Permission denied: {}", request.summary));
                 }
-            }
-        }
-
-        let generation = task.generation().await;
-        let envelope = ActionEnvelope {
-            action_id: new_id("act"),
-            task_id: task_id.clone(),
-            generation,
-            issued_at_unix_ms: now_unix_ms(),
-            action: action.clone(),
-            observation: None,
-            expected_window_id,
-        };
-        let outcome = self
-            .executor
-            .execute(
-                &ctx,
-                &envelope,
-                ExecuteOptions {
-                    timeout_ms: 15_000,
-                    cancel: Some(task.cancellation()),
-                    pacing_ms: 120,
-                },
-            )
-            .await;
-        if task.state().await == TaskState::Executing {
-            let _ = task.transition(TaskTransition::BeginVerification).await;
-            if outcome.ok {
-                let _ = task.transition(TaskTransition::VerificationPassed).await;
-            } else {
-                let _ = task
-                    .transition(TaskTransition::VerificationFailed {
-                        reason: outcome.message.clone(),
-                    })
-                    .await;
-            }
-        }
-        if outcome.ok {
-            let summary =
-                summarize_action_result(&action, &description, &outcome.data, &outcome.message);
-            let _ = task
-                .transition(TaskTransition::Complete {
-                    summary: summary.clone(),
-                })
-                .await;
-            self.finish_direct(&session_id, &task_id, true, summary, Some(&action))
-                .await;
-        } else {
-            let reason = if matches!(outcome.status, ExecutionStatus::Cancelled { .. }) {
-                format!("Cancelled: {}", outcome.message)
-            } else {
-                format!("Could not complete the request: {}", outcome.message)
-            };
-            if !task.state().await.is_terminal() {
-                let _ = task
-                    .transition(TaskTransition::Fail {
-                        reason: reason.clone(),
-                    })
-                    .await;
-            }
-            self.finish_direct(&session_id, &task_id, false, reason, Some(&action))
-                .await;
-        }
-    }
-
-    async fn finish_direct(
-        &self,
-        session_id: &str,
-        task_id: &str,
-        ok: bool,
-        summary: String,
-        action: Option<&Action>,
-    ) {
-        let _ = self.add_message_internal(
-            session_id,
-            MessageRole::Assistant,
-            &summary,
-            None,
-            Some(task_id),
-        );
-        let _ = action;
-        let _ = ok;
-        let task_state = match self.tasks.get(task_id) {
-            Some(handle) => handle.state().await,
-            None => {
-                if ok {
-                    TaskState::Completed
-                } else {
-                    TaskState::Failed
-                }
+                TaskTransition::PermissionGranted
             }
         };
-        self.events.publish(CompanionEvent::TaskFinished {
-            task_id: task_id.to_string(),
-            state: task_state,
-            summary,
-        });
+        task.transition(transition).await.map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     // ------------------------------------------------------------------

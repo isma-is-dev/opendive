@@ -127,7 +127,7 @@ impl DirectIntent {
 /// chat. Deterministic intents always count; otherwise common imperative verbs
 /// or screen-state questions do.
 pub fn is_desktop_action_request(text: &str) -> bool {
-    if IntentRouter::parse(text).is_some() {
+    if IntentRouter::parse_plan(text).is_some() {
         return true;
     }
     let folded = normalize_utterance(text);
@@ -245,15 +245,32 @@ pub fn is_desktop_action_request(text: &str) -> bool {
 pub struct IntentRouter;
 
 impl IntentRouter {
-    /// Try to resolve an utterance deterministically. Returns `None` when the
-    /// command is complex, ambiguous or not a direct command.
-    pub fn parse(text: &str) -> Option<DirectIntent> {
-        let clean = clean_utterance(text);
-        if clean.is_empty() {
-            return None;
+    /// Only chain exact navigation phrases. Never split URLs, search terms,
+    /// arbitrary application names or model output into executable commands.
+    pub fn parse_plan(text: &str) -> Option<Vec<DirectIntent>> {
+        static JOIN: OnceLock<Regex> = OnceLock::new();
+        let join = JOIN.get_or_init(|| {
+            Regex::new(r" (?:y luego|y despues|y|luego|despues|and then|and|then) ")
+                .expect("valid navigation separator")
+        });
+        let folded = normalize_utterance(text);
+        if let Some(first) = join.find(&folded) {
+            if Self::navigation(&folded[..first.start()]).is_some() {
+                let mut plan = Vec::with_capacity(4);
+                for phrase in join.split(&folded) {
+                    if plan.len() == 4 {
+                        return None;
+                    }
+                    plan.push(Self::navigation(phrase)?);
+                }
+                return Some(plan);
+            }
         }
-        let folded = normalize_utterance(&clean);
-        let navigation: Option<(&[&str], bool)> = match folded.as_str() {
+        Self::parse(text).map(|intent| vec![intent])
+    }
+
+    fn navigation(folded: &str) -> Option<DirectIntent> {
+        let navigation: Option<(&[&str], bool)> = match strip_politeness(folded) {
             "siguiente campo" | "ve al siguiente campo" | "next field" => Some((&["tab"], false)),
             "campo anterior" | "ve al campo anterior" | "previous field" => {
                 Some((&["shift", "tab"], false))
@@ -270,11 +287,22 @@ impl IntentRouter {
             | "find in page" => Some((&["ctrl", "f"], true)),
             _ => None,
         };
-        if let Some((keys, browser_only)) = navigation {
-            return Some(DirectIntent::Navigate {
-                keys: keys.iter().map(|key| (*key).to_string()).collect(),
-                browser_only,
-            });
+        navigation.map(|(keys, browser_only)| DirectIntent::Navigate {
+            keys: keys.iter().map(|key| (*key).to_string()).collect(),
+            browser_only,
+        })
+    }
+
+    /// Try to resolve an utterance deterministically. Returns `None` when the
+    /// command is complex, ambiguous or not a direct command.
+    pub fn parse(text: &str) -> Option<DirectIntent> {
+        let clean = clean_utterance(text);
+        if clean.is_empty() {
+            return None;
+        }
+        let folded = normalize_utterance(&clean);
+        if let Some(navigation) = Self::navigation(&folded) {
+            return Some(navigation);
         }
         // A bare known website name or URL ("LinkedIn", "infojobs.net",
         // "https://...") is an open-website request in this assistant.

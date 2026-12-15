@@ -882,6 +882,15 @@ impl Executor {
     }
 
     async fn observe_after(&self, envelope: &ActionEnvelope) -> Option<ObservationToken> {
+        // Locally routed navigation is bound to the foreground window, not
+        // a screenshot. The next chord rechecks focus and never uses pixels
+        // from the previous keypress. Do not capture a whole display here.
+        if envelope.observation.is_none()
+            && envelope.expected_window_id.is_some()
+            && matches!(&envelope.action, Action::PressKeys { .. })
+        {
+            return None;
+        }
         if !requires_fresh_context(&envelope.action) {
             // For other actions, only compute a token cheaply when there is a
             // task registry/event consumer that needs state; active window is

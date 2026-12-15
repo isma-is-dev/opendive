@@ -675,6 +675,13 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
       if (state.view === "chat") state.composerCtl?.update();
       break;
     }
+    case "task_progress": {
+      const task = state.tasks[ev.taskId];
+      if (task) task.steps = ev.step;
+      pushLiveLog({ id: `step-${ev.taskId}-${ev.step}`, kind: "state", text: ev.note, time: Date.now() });
+      if (state.view === "live") renderView();
+      break;
+    }
     case "task_action_proposed": {
       pushLiveLog({ id: `prop-${ev.actionId}`, kind: "proposed", text: `${ev.summary} [${riskLabel(ev.risk)}]`, risk: ev.risk, time: Date.now() });
       if (state.view === "live") renderView();
@@ -2388,6 +2395,7 @@ async function initOverlay(): Promise<void> {
   let starting = false;
   let sentInBackground = false;
   let visualTask = false;
+  let stepNote = "";
   let hexChecked = false;
   let running: T.TaskInfo | null = null;
   let cancelling = false;
@@ -2534,7 +2542,7 @@ async function initOverlay(): Promise<void> {
     const windowsTyping = hexChecked && snap.platform.platform.toLowerCase().startsWith("win")
       && !snap.hex.installed && !snap.hex.available;
     visionHint.textContent = t(visual ? "visionHint" : windowsTyping ? "windowsVoiceKeys" : "overlayKeys");
-    const status = cancelling ? t("stoppingTask") : starting ? t("startingTask") : running ? route + " · " + stateLabel(running.state) : "";
+    const status = cancelling ? t("stoppingTask") : starting ? t("startingTask") : running ? route + " · " + (stepNote || stateLabel(running.state)) : "";
     activity.classList.toggle("hidden", !status);
     if (activity.textContent !== status) activity.textContent = status;
     for (const btn of messages.querySelectorAll<HTMLButtonElement>(".quick-action")) {
@@ -2574,6 +2582,7 @@ async function initOverlay(): Promise<void> {
     early = [];
     const draft = textarea.value;
     startedAt = performance.now();
+    stepNote = "";
     sentInBackground = background;
     updateOverlayChrome();
     try {
@@ -2651,7 +2660,7 @@ async function initOverlay(): Promise<void> {
   }).catch(() => {});
   function receive(envelope: T.CompanionEventEnvelope): void {
     const ev = envelope.event as any;
-    if (starting && ["task_state_changed", "task_finished", "message_started", "message_delta", "message_completed", "message_failed", "generation_cancelled"].includes(ev.type)) {
+    if (starting && ["task_state_changed", "task_progress", "task_finished", "message_started", "message_delta", "message_completed", "message_failed", "generation_cancelled"].includes(ev.type)) {
       if (ev.sessionId && state.overlay.sessionId && ev.sessionId !== state.overlay.sessionId) return;
       const previous = early[early.length - 1]?.event;
       if (ev.type === "message_delta" && previous?.type === "message_delta" && previous.messageId === ev.messageId) {
@@ -2699,6 +2708,9 @@ async function initOverlay(): Promise<void> {
       openConfirmation(ev.request as T.ConfirmationRequest, restore);
     } else if (ev.type === "confirmation_resolved") {
       if (state.confirmation?.id === ev.id) { closeModal(); state.confirmation = null; }
+    } else if (running && ev.taskId === running.id && ev.type === "task_progress") {
+      stepNote = String(ev.note || "");
+      updateOverlayChrome();
     } else if (running && ev.taskId === running.id && (ev.type === "task_state_changed" || ev.type === "task_finished")) {
       running.state = ev.state;
       if (ev.type === "task_finished" || ev.state === "cancelled" || ev.state === "interrupted") {
@@ -2946,6 +2958,8 @@ async function initLiveHud(): Promise<void> {
     );
     caption.className = "hud-caption visible";
   }
+  let hudTask: string | null = null;
+  let navigationStep = "";
   let lastKind = "action";
   let lastLabel = "";
 
@@ -3157,7 +3171,7 @@ async function initLiveHud(): Promise<void> {
     if (questionHideTimer === null) hideQuestion();
     clearTimers();
     lastKind = String(ev.kind ?? "action");
-    lastLabel = String(ev.label ?? "");
+    lastLabel = navigationStep && lastKind === "keys" ? navigationStep : String(ev.label ?? "");
     currentActionId = ev.actionId ?? null;
     renderCaption(lastKind, lastLabel);
     const to = hasTarget ? toLocal(ev.toX, ev.toY) : null;
@@ -3192,7 +3206,11 @@ async function initLiveHud(): Promise<void> {
   await onEvent((envelope) => {
     const ev = envelope.event as any;
     if (!ev) return;
-    if (ev.type === "agent_cursor") {
+    // A previous task can finish after the next task has already begun.
+    if (hudTask && ev.taskId && ev.taskId !== hudTask) return;
+    if (ev.type === "task_progress") {
+      navigationStep = String(ev.note ?? "");
+    } else if (ev.type === "agent_cursor") {
       applyCursor(ev);
     } else if (ev.type === "agent_question") {
       applyQuestion(ev);
@@ -3203,7 +3221,8 @@ async function initLiveHud(): Promise<void> {
     } else if (ev.type === "task_action_result") {
       applyResult(ev);
     } else if (ev.type === "task_created") {
-      // A new task starts with a clean overlay; previous drawings were transient.
+      hudTask = ev.task?.id ?? null;
+      navigationStep = "";
       hideAll();
       clearAnnotations();
     } else if ((ev.type === "task_finished" || ev.type === "task_state_changed")
