@@ -42,6 +42,30 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
   highlighted border/ring on focus (`:focus-within` highlight removed and
   `.composer textarea:focus-visible` outline cleared; focus rings remain on
   other inputs/controls).
+- **Minimal Companion orb (Skydive-style extreme minimalism):** a new
+  transparent, always-on-top primary-monitor window at bottom center shows
+  only a circular orb with the pointer-cursor mark and one badge control (red
+  square to pause, green play to resume); no chat UI. Enter from the sidebar
+  button, tray menu `Companion mode (minimal)` or `Ctrl+Shift+M`. On entry the
+  main window and top status pill hide, the orb auto-starts continuous
+  always-listening voice (`VoiceMode::HandsFree`) and every spoken
+  instruction becomes a Live Mode desktop task (sees the screen, clicks,
+  types, opens apps) instead of a chat reply. Right-click the orb or click the
+  tray icon to exit back to the main window. The orb has no shadow, an
+  animated listening/working ring, cursor mark in accessible button with
+  localized title/aria-label, and respects reduced motion. New Tauri commands
+  `companion_enter` / `companion_resume` / `companion_pause` /
+  `companion_exit`; capability window `orb`.
+- **Always-listening voice (continuous mode) and barge-in:** new accessible
+  toggle in the chat composer and overlay (`Ctrl+Shift+V`) starts/stops
+  `VoiceMode::HandsFree`. The capture loop no longer blocks on ASR/chat: a new
+  speech start immediately cancels TTS and any in-flight chat reply, cancels
+  the previous turn, and keeps listening; a newer final utterance cancels the
+  previous reply and supersedes it. Partial and final transcripts show in the
+  voice strip and the top-center pill, which stays in Listening while the
+  continuous session is active until Stop/idle. Added runtime unit test with
+  `ScriptedAsr`: in companion mode a spoken "Abre notepad" routes to Live Mode
+  and opens Notepad on the mock platform without any chat model call.
 - **Live Go-model validation (D6, D7, Guide, Code Mode):** with the linked
   OpenCode Go account and `opencode/opencode-go/muse-ember-1.1-free`:
   D6 (move a sandboxed file with a specific confirmation, approved once, file

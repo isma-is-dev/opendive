@@ -61,6 +61,39 @@ when work finishes. The overlay bar and the pill use the same pointer-cursor
 mark. The chat composer text box itself shows no highlighted focus border/ring;
 other inputs keep their accessibility focus ring.
 
+## 2c. Minimal Companion orb (no chat, just a ball with a cursor)
+
+Open **Companion mode (minimal)** with the waveform button next to the
+OpenDive brand, the tray menu item, or `Ctrl+Shift+M`. The chat window and
+top status pill hide; only a circular orb with a pointer cursor sits at the
+bottom center of the primary screen (transparent, always on top, no shadow).
+
+- The orb **starts listening continuously** on entry. Spoken instructions are
+  routed to **Live Mode** (it sees the screen and can click, type, open apps
+  and run deterministic commands) instead of going to a chat.
+- Click the orb to **pause** listening and cancel running actions (red square
+  badge → green play badge); click again to **resume**. Partial/final
+  transcripts and working state are reflected by the orb ring (blue listening,
+  amber working, dim paused, red error).
+- Exit with **right-click on the orb**, the tray icon/menu ("Companion mode"),
+  or choose Show OpenDive.
+- **Requirement:** continuous voice needs a speech-recognition engine
+  configured in Settings → Voice (Hex, whisper.cpp or an OpenAI-compatible
+  ASR). If none is configured the orb shows an error state and its tooltip
+  explains what to do; click to retry after configuring it.
+
+## 2d. Continuous voice (always listening) in chat/overlay
+
+The waveform button in the chat composer (and overlay) or `Ctrl+Shift+V`
+toggles `VoiceMode::HandsFree`. It keeps listening without push-to-talk,
+shows partial transcripts in the voice strip and the top pill (which stays in
+"Listening" while active), and supports **barge-in**: start speaking at any
+time to cancel the current spoken reply (TTS) and any in-flight reply; a newer
+utterance supersedes the previous one. Stop with the red Stop button, the
+toggle, or an emergency phrase ("para", "detente", "cancela", "stop"). This
+uses VAD-segmented capture + an ASR engine; it is not a duplex realtime audio
+model like Skydive's raw audio/video streaming.
+
 ## 3. Live Mode: floating cursor, screen analysis and spoken questions
 
 Start a task in **Live**. Example short objectives:
@@ -118,7 +151,8 @@ microphone is also shown in Settings -> Voice with its live status
 - `Enter` send message (composer and overlay), `Shift+Enter` new line.
 - `Alt+Space` toggle overlay.
 - `Ctrl+K` search chats, `Ctrl+N` new chat.
-- `Ctrl+Shift+E` Stop, `Ctrl+Shift+L` Live view.
+- `Ctrl+Shift+E` Stop, `Ctrl+Shift+L` Live view, `Ctrl+Shift+V` toggle
+  continuous always-listening voice, `Ctrl+Shift+M` enter minimal Companion orb mode.
 - **Esc twice within one second** (main or overlay window focused) triggers
   Stop and cancels Live/Guide/voice/dictation. A single Esc keeps its normal
   behaviour (close modal, leave a view, hide overlay).

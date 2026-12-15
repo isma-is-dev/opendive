@@ -754,3 +754,38 @@ body.status-body #app {
 .status-stop:focus-visible { outline: 2px solid #9dbefe; outline-offset: 1px; }
 :root[data-motion="reduce"] .status-dot { animation: none; }
 @media (prefers-reduced-motion: reduce) { .status-dot { animation: none; } }
+
+/* ---------- Minimal companion orb (no chat, just cursor ball + pause/resume) ---------- */
+body.orb-body { background: transparent; overflow: hidden; user-select: none; }
+body.orb-body #app { display: flex; align-items: center; justify-content: center; height: 100%; background: transparent; }
+.brand-mini { width: 26px; height: 26px; margin-left: auto; }
+.orb {
+  position: relative; width: 66px; height: 66px; padding: 0; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: #141821; color: #9dbefe; cursor: pointer;
+  box-shadow: none; transition: transform 0.16s ease, border-color 0.2s ease, background 0.2s ease;
+}
+.orb:hover { transform: scale(1.05); border-color: rgba(157, 190, 254, 0.6); }
+.orb:active { transform: scale(0.96); }
+.orb:focus-visible { outline: 2px solid #9dbefe; outline-offset: 3px; }
+.orb-mark { width: 32px; height: 32px; color: #9dbefe; }
+.orb-ring { position: absolute; inset: -7px; border-radius: 50%; border: 2px solid rgba(157, 190, 254, 0.6); opacity: 0; pointer-events: none; }
+.orb[data-state="listening"] .orb-ring { opacity: 1; animation: orb-pulse 1.7s ease-out infinite; }
+.orb[data-state="working"] { color: #e0a273; border-color: rgba(224, 162, 115, 0.5); }
+.orb[data-state="working"] .orb-mark { color: #e0a273; }
+.orb[data-state="working"] .orb-ring { opacity: 1; border-color: rgba(224, 162, 115, 0.6); animation: orb-pulse 1.2s ease-out infinite; }
+.orb[data-state="paused"] { color: #b9b9b9; border-color: rgba(255, 255, 255, 0.12); background: #111318; }
+.orb[data-state="paused"] .orb-mark { color: #b9b9b9; }
+.orb[data-state="error"] { color: #f17471; border-color: rgba(241, 116, 113, 0.6); }
+.orb[data-state="error"] .orb-mark { color: #f17471; }
+.orb-badge {
+  position: absolute; right: -5px; bottom: -5px; width: 25px; height: 25px; border-radius: 50%;
+  background: #161616; border: 1px solid rgba(255, 255, 255, 0.22);
+  display: flex; align-items: center; justify-content: center;
+}
+.orb-stop-square { width: 10px; height: 10px; border-radius: 2px; background: #e5484d; }
+.orb-play { width: 0; height: 0; border-left: 9px solid #6bd586; border-top: 5.5px solid transparent; border-bottom: 5.5px solid transparent; margin-left: 2px; }
+@keyframes orb-pulse { 0% { transform: scale(0.92); opacity: 0.75; } 100% { transform: scale(1.18); opacity: 0; } }
+:root[data-motion="reduce"] .orb-ring { animation: none; opacity: 0.5; }
+@media (prefers-reduced-motion: reduce) { .orb-ring { animation: none !important; opacity: 0.5; } }

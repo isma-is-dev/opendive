@@ -93,7 +93,7 @@ export const api = {
   stopGuide: () => call<void>("stop_guide"),
   advanceGuide: () => call<boolean>("advance_guide"),
   // Voice
-  voiceStart: (request: VoiceStartRequest) => call<PlatformCapabilities>("voice_start", { request }).catch(() => undefined),
+  voiceStart: (request: VoiceStartRequest) => call<void>("voice_start", { request }),
   voiceStop: () => call<void>("voice_stop"),
   voicePush: (pressed: boolean) => call<void>("voice_push", { pressed }),
   speak: (text: string) => call<void>("speak", { text }),
@@ -133,6 +133,11 @@ export const api = {
   // Top-center minimal status pill
   statusBarVisible: (visible: boolean) => call<void>("status_bar_visible", { visible }),
   statusStop: () => call<void>("status_stop"),
+  // Minimal companion mode (orb)
+  companionEnter: () => call<void>("companion_enter"),
+  companionResume: () => call<void>("companion_resume"),
+  companionPause: () => call<void>("companion_pause"),
+  companionExit: () => call<void>("companion_exit"),
   // Windows / system
   toggleOverlay: () => call<WindowMode>("toggle_overlay"),
   setOverlayPinned: (pinned: boolean) => call<WindowMode>("set_overlay_pinned", { pinned }),

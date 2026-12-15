@@ -42,6 +42,7 @@ struct AppState {
     hud_windows: Mutex<Vec<String>>,
     last_cursor: Mutex<Option<serde_json::Value>>,
     last_question: Mutex<Option<serde_json::Value>>,
+    minimal_mode: AtomicBool,
     shutting_down: AtomicBool,
 }
 
@@ -1113,6 +1114,132 @@ async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
     labels.clone()
 }
 
+const ORB_LABEL: &str = "orb";
+const ORB_WINDOW_WIDTH: f64 = 124.0;
+const ORB_WINDOW_HEIGHT: f64 = 124.0;
+const ORB_BOTTOM_MARGIN: f64 = 18.0;
+
+/// Create the minimal companion orb window on the primary monitor, bottom
+/// center. The orb is the only UI in minimal mode: a pointer-cursor ball with
+/// one pause/resume button (no chat).
+async fn ensure_orb_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(w) = app.get_webview_window(ORB_LABEL) {
+        return Some(w);
+    }
+    let state = app.state::<AppState>();
+    let companion = state.companion.clone();
+    let monitors = companion.backend().monitors().await.unwrap_or_default();
+    let monitor = monitors
+        .iter()
+        .find(|m| m.is_primary)
+        .or_else(|| monitors.first());
+    let (mx, my, mh, scale) = monitor
+        .map(|m| (m.bounds.x, m.bounds.y, m.bounds.height, m.scale_factor.max(0.1)))
+        .unwrap_or((0, 0, 1080, 1.0));
+    let builder = WebviewWindowBuilder::new(
+        app,
+        ORB_LABEL,
+        WebviewUrl::App("index.html?view=orb".into()),
+    )
+    .title("OpenDive Companion")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .focused(false)
+    .visible(false);
+    match builder.build() {
+        Ok(w) => {
+            let phys_w = (ORB_WINDOW_WIDTH * scale).round() as i32;
+            let phys_h = (ORB_WINDOW_HEIGHT * scale).round() as i32;
+            let mon_width = monitor.map(|m| m.bounds.width).unwrap_or(1920);
+            let x = mx + ((mon_width - phys_w) / 2).max(0);
+            let y = my + (mh - phys_h - (ORB_BOTTOM_MARGIN * scale).round() as i32).max(0);
+            let _ = w.set_size(PhysicalSize::new(phys_w.max(1) as u32, phys_h.max(1) as u32));
+            let _ = w.set_position(PhysicalPosition::new(x, y));
+            Some(w)
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "could not create companion orb window");
+            None
+        }
+    }
+}
+
+async fn pause_companion(companion: &Arc<Companion>) {
+    companion.voice_set_live_commands(false).await;
+    let _ = companion.voice_stop().await;
+    let _ = companion.cancel_live().await;
+    let _ = companion.stop_guide().await;
+    let _ = companion.dictation_cancel().await;
+    companion.cancel_all_chat_generations().await;
+}
+
+async fn enter_companion_mode(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    state.minimal_mode.store(true, Ordering::SeqCst);
+    let orb = ensure_orb_window(app)
+        .await
+        .ok_or_else(|| "could not create companion orb window".to_string())?;
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
+    if let Some(sb) = app.get_webview_window(STATUS_BAR_LABEL) {
+        let _ = sb.set_ignore_cursor_events(true);
+        let _ = sb.hide();
+    }
+    orb.show().map_err(err_str)?;
+    Ok(())
+}
+
+async fn exit_companion_mode(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    state.minimal_mode.store(false, Ordering::SeqCst);
+    pause_companion(&state.companion).await;
+    if let Some(orb) = app.get_webview_window(ORB_LABEL) {
+        // Recreate on next entry so the orb starts fresh and auto-listens.
+        let _ = orb.close();
+    }
+    if let Some(sb) = app.get_webview_window(STATUS_BAR_LABEL) {
+        let _ = sb.show();
+        let _ = sb.set_ignore_cursor_events(true);
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn companion_enter(app: AppHandle) -> Result<(), String> {
+    enter_companion_mode(&app).await
+}
+
+#[tauri::command]
+async fn companion_resume(state: State<'_, AppState>) -> Result<(), String> {
+    state.companion.voice_set_live_commands(true).await;
+    let language = state.companion.config().voice.language;
+    state
+        .companion
+        .voice_start(VoiceMode::HandsFree, Some(language))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn companion_pause(state: State<'_, AppState>) -> Result<(), String> {
+    pause_companion(&state.companion).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn companion_exit(app: AppHandle) -> Result<(), String> {
+    exit_companion_mode(&app).await
+}
+
 const STATUS_BAR_LABEL: &str = "statusbar";
 const STATUS_BAR_WIDTH: f64 = 460.0;
 const STATUS_BAR_HEIGHT: f64 = 52.0;
@@ -1178,6 +1305,16 @@ async fn ensure_status_bar_window(app: &AppHandle) -> Option<tauri::WebviewWindo
 #[tauri::command]
 async fn status_bar_visible(app: AppHandle, visible: bool) -> Result<(), String> {
     if let Some(w) = ensure_status_bar_window(&app).await {
+        let minimal = app.state::<AppState>().minimal_mode.load(Ordering::SeqCst);
+        if minimal {
+            // Minimal companion mode shows only the orb (and the HUD cursor).
+            let _ = w.set_ignore_cursor_events(true);
+            let _ = w.hide();
+            return Ok(());
+        }
+        if !w.is_visible().unwrap_or(false) {
+            let _ = w.show();
+        }
         // Interactive only while the pill is visible; click-through when idle.
         w.set_ignore_cursor_events(!visible)
             .map_err(err_str)?;
@@ -1292,6 +1429,7 @@ pub fn run() {
                 hud_windows: Mutex::new(Vec::new()),
                 last_cursor: Mutex::new(None),
                 last_question: Mutex::new(None),
+                minimal_mode: AtomicBool::new(false),
                 shutting_down: AtomicBool::new(false),
             };
             app.manage(state);
@@ -1313,6 +1451,8 @@ pub fn run() {
 
             // Tray icon & menu
             let show_item = MenuItem::with_id(app, "show", "Show OpenDive", true, None::<&str>)?;
+            let companion_item =
+                MenuItem::with_id(app, "companion", "Companion mode (minimal)", true, None::<&str>)?;
             let overlay_item =
                 MenuItem::with_id(app, "overlay", "Toggle Overlay", true, None::<&str>)?;
             let emergency_item =
@@ -1322,6 +1462,7 @@ pub fn run() {
                 app,
                 &[
                     &show_item,
+                    &companion_item,
                     &overlay_item,
                     &PredefinedMenuItem::separator(app)?,
                     &emergency_item,
@@ -1338,6 +1479,20 @@ pub fn run() {
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
+                    }
+                    "companion" => {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let minimal = app
+                                .state::<AppState>()
+                                .minimal_mode
+                                .load(Ordering::SeqCst);
+                            if minimal {
+                                let _ = exit_companion_mode(&app).await;
+                            } else {
+                                let _ = enter_companion_mode(&app).await;
+                            }
+                        });
                     }
                     "overlay" => {
                         let _ = toggle_overlay_window(app);
@@ -1361,7 +1516,17 @@ pub fn run() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        if let Some(w) = app.get_webview_window("main") {
+                        if app
+                            .state::<AppState>()
+                            .minimal_mode
+                            .load(Ordering::SeqCst)
+                        {
+                            // Leaving the minimal orb returns to the main window.
+                            let app = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = exit_companion_mode(&app).await;
+                            });
+                        } else if let Some(w) = app.get_webview_window("main") {
                             if w.is_visible().unwrap_or(false) {
                                 let _ = w.hide();
                             } else {
@@ -1510,6 +1675,10 @@ pub fn run() {
             opencode_cancel_oauth,
             status_bar_visible,
             status_stop,
+            companion_enter,
+            companion_resume,
+            companion_pause,
+            companion_exit,
             opencode_sessions,
             opencode_create_session,
             opencode_messages,
@@ -1645,5 +1814,6 @@ mod tests {
         assert!(capability.contains("\"main\""));
         assert!(capability.contains("\"overlay\""));
         assert!(capability.contains("\"statusbar\""));
+        assert!(capability.contains("\"orb\""));
     }
 }

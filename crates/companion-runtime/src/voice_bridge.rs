@@ -68,6 +68,9 @@ pub(crate) struct VoiceRuntime {
     pub speak_cancel: Option<CancellationToken>,
     pub voice_session_id: Option<String>,
     pub wake: Option<WakeWordMatcher>,
+    /// Companion/minimal mode: final voice transcripts become Live Mode
+    /// desktop tasks (see the screen, click, type, open apps) instead of chat.
+    pub live_commands: bool,
 }
 
 impl Default for VoiceRuntime {
@@ -88,6 +91,7 @@ impl Default for VoiceRuntime {
             speak_cancel: None,
             voice_session_id: None,
             wake: None,
+            live_commands: false,
         }
     }
 }
@@ -290,6 +294,12 @@ impl Companion {
             mode,
         });
         Ok(())
+    }
+
+    /// Route final voice transcripts to Live Mode desktop tasks instead of
+    /// chat replies (used by the minimal orb companion).
+    pub async fn voice_set_live_commands(&self, enabled: bool) {
+        self.voice.lock().await.live_commands = enabled;
     }
 
     pub async fn voice_push(&self, pressed: bool) -> RuntimeResult<()> {
@@ -564,6 +574,9 @@ async fn voice_capture_loop(
     let mut segment: Vec<f32> = Vec::new();
     let mut speech_active = false;
     let mut level_counter: u32 = 0;
+    // Cancellation token of the turn currently being transcribed/answered.
+    // A new user utterance cancels it so continuous mode stays interruptible.
+    let mut current_turn: Option<CancellationToken> = None;
 
     loop {
         tokio::select! {
@@ -583,7 +596,7 @@ async fn voice_capture_loop(
                         let finished = std::mem::take(&mut segment);
                         if finished.len() >= 1600 {
                             if let Some(companion) = &companion {
-                                handle_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel).await;
+                                spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn);
                             }
                         }
                     }
@@ -602,15 +615,48 @@ async fn voice_capture_loop(
                     speech_active = true;
                     segment.clear();
                     segment.extend_from_slice(&frame);
+                    // The user started speaking: take control immediately.
+                    // Cancel any previous voice turn and, if the assistant is
+                    // thinking/transcribing/speaking, cancel it (barge-in) and
+                    // steer to the new utterance. Capture keeps running so the
+                    // always-listening mode never blocks on a reply.
+                    if let Some(turn) = current_turn.take() {
+                        turn.cancel();
+                    }
                     if let Some(companion) = &companion {
-                        let speaking_token = {
+                        let (was_speaking, was_thinking, speaking_token) = {
                             let mut v = companion.voice.lock().await;
+                            let was_speaking = v.speaking;
+                            let was_thinking = matches!(v.state, VoiceState::Transcribing | VoiceState::Thinking);
                             v.state = VoiceState::Capturing;
-                            if v.speaking { v.speak_cancel.take() } else { None }
+                            let token = if v.speaking { v.speak_cancel.take() } else { None };
+                            (was_speaking, was_thinking, token)
                         };
                         if let Some(token) = speaking_token {
                             token.cancel();
-                            events.publish_voice(VoiceEvent::SpeechInterrupted { reason: "barge-in: user started speaking".into() });
+                        }
+                        if was_thinking {
+                            // A new spoken instruction supersedes the in-flight reply.
+                            companion.cancel_all_chat_generations().await;
+                        }
+                        if was_speaking || was_thinking {
+                            events.publish_voice(VoiceEvent::SpeechInterrupted {
+                                reason: if was_speaking {
+                                    "barge-in: user started speaking".into()
+                                } else {
+                                    "interrupted by user speech".into()
+                                },
+                            });
+                        }
+                        let (mode_current, state_owner) = {
+                            let v = companion.voice.lock().await;
+                            (v.mode.unwrap_or(mode), v.active)
+                        };
+                        if state_owner {
+                            events.publish_voice(VoiceEvent::StateChanged {
+                                state: VoiceState::Capturing,
+                                mode: mode_current,
+                            });
                         }
                     }
                     events.publish_voice(VoiceEvent::SpeechStarted);
@@ -623,7 +669,7 @@ async fn voice_capture_loop(
                     if finished.len() >= 1600 {
                         events.publish_voice(VoiceEvent::EndOfTurn);
                         if let Some(companion) = &companion {
-                            handle_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel).await;
+                            spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn);
                         }
                     }
                 }
@@ -634,6 +680,42 @@ async fn voice_capture_loop(
     let _ = companion;
 }
 
+/// Run transcription + reply for one speech segment in the background so the
+/// capture loop keeps listening (continuous mode, barge-in and steering).
+#[allow(clippy::too_many_arguments)]
+fn spawn_voice_segment(
+    companion: &Arc<Companion>,
+    events: &companion_events::EventBus,
+    emergency: &companion_security::EmergencyStop,
+    settings: &VoiceSettings,
+    segment: Vec<f32>,
+    sample_rate: u32,
+    cancel: &CancellationToken,
+    current_turn: &mut Option<CancellationToken>,
+) {
+    let turn_cancel = CancellationToken::new();
+    *current_turn = Some(turn_cancel.clone());
+    let companion = companion.clone();
+    let events = events.clone();
+    let emergency = emergency.clone();
+    let settings = settings.clone();
+    let cancel = cancel.clone();
+    tokio::spawn(async move {
+        handle_voice_segment(
+            &companion,
+            &events,
+            &emergency,
+            &settings,
+            segment,
+            sample_rate,
+            &cancel,
+            &turn_cancel,
+        )
+        .await;
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn handle_voice_segment(
     companion: &Arc<Companion>,
     events: &companion_events::EventBus,
@@ -642,7 +724,11 @@ async fn handle_voice_segment(
     segment: Vec<f32>,
     sample_rate: u32,
     cancel: &CancellationToken,
+    turn_cancel: &CancellationToken,
 ) {
+    if cancel.is_cancelled() || turn_cancel.is_cancelled() {
+        return;
+    }
     let asr = { companion.voice.lock().await.asr.clone() };
     let Some(asr) = asr else {
         events.publish_voice(VoiceEvent::Error {
@@ -690,6 +776,10 @@ async fn handle_voice_segment(
             .await
     };
 
+    if cancel.is_cancelled() || turn_cancel.is_cancelled() {
+        // A newer utterance (or stop) superseded this turn while transcribing.
+        return;
+    }
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(err) => {
@@ -733,6 +823,9 @@ async fn handle_voice_segment(
             }
         }
         TurnOutcome::UserUtterance { text, language } => {
+            if cancel.is_cancelled() || turn_cancel.is_cancelled() {
+                return;
+            }
             events.publish_voice(VoiceEvent::FinalTranscript {
                 text: text.clone(),
                 language,
@@ -771,7 +864,18 @@ async fn handle_voice_segment(
                     let _ = companion.voice_stop().await;
                     return;
                 }
-                if let Err(err) = companion.run_voice_chat(&utterance).await {
+                // A newer spoken instruction supersedes any still-running work.
+                companion.cancel_all_chat_generations().await;
+                let live_commands = companion.voice.lock().await.live_commands;
+                if live_commands {
+                    // Minimal companion mode: talk to the desktop, not a chat.
+                    let _ = companion.cancel_live().await;
+                    if let Err(err) = companion.start_live(None, utterance).await {
+                        events.publish_voice(VoiceEvent::Error {
+                            message: err.to_string(),
+                        });
+                    }
+                } else if let Err(err) = companion.run_voice_chat(&utterance).await {
                     events.publish_voice(VoiceEvent::Error {
                         message: err.to_string(),
                     });
@@ -788,5 +892,78 @@ async fn handle_voice_segment(
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use companion_computer::testing::MockPlatform;
+    use companion_platform::PlatformBackend;
+    use companion_voice::ScriptedAsr;
+
+    #[tokio::test]
+    async fn companion_live_commands_route_voice_utterance_to_live_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let platform = Arc::new(MockPlatform::new());
+        let companion = Companion::open_with_backend(
+            Some(dir.path().to_path_buf()),
+            Some(platform.clone() as Arc<dyn PlatformBackend>),
+        )
+        .unwrap();
+        let settings = companion.config().voice;
+        {
+            let mut v = companion.voice.lock().await;
+            v.active = true;
+            v.mode = Some(VoiceMode::HandsFree);
+            v.live_commands = true;
+            v.wake = None;
+            v.asr = Some(Arc::new(ScriptedAsr::from_texts(vec![
+                "Abre notepad".to_string()
+            ])));
+        }
+        let mut rx = companion.events().subscribe();
+        let turn_cancel = CancellationToken::new();
+        handle_voice_segment(
+            &companion,
+            companion.events(),
+            &companion.emergency,
+            &settings,
+            vec![0.1_f32; 1600],
+            16000,
+            &CancellationToken::new(),
+            &turn_cancel,
+        )
+        .await;
+        // The deterministic Live intent opens Notepad; no chat model is used.
+        let mut opened = false;
+        for _ in 0..40 {
+            if platform
+                .opened_apps()
+                .iter()
+                .any(|app| app.to_lowercase().contains("notepad"))
+            {
+                opened = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            opened,
+            "voice utterance should start a Live task (open notepad)"
+        );
+        let mut finished = false;
+        while let Ok(item) = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+            if let Ok(envelope) = item {
+                if matches!(envelope.event, CompanionEvent::TaskFinished { .. }) {
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        assert!(finished, "Live task started from voice should finish");
+        assert!(companion.voice.lock().await.live_commands);
+        companion.voice_set_live_commands(false).await;
+        assert!(!companion.voice.lock().await.live_commands);
     }
 }

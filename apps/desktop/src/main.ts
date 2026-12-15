@@ -58,6 +58,7 @@ const ICONS: Record<string, string> = {
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/>',
+  listen: '<path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/>',
 };
 function icon(name: string, cls = "icon"): HTMLElement {
   const span = document.createElement("span");
@@ -237,6 +238,7 @@ async function bootstrap(): Promise<void> {
   if (WINDOW_VIEW === "guide") { await initGuideOverlay(); return; }
   if (WINDOW_VIEW === "livehud") { await initLiveHud(); return; }
   if (WINDOW_VIEW === "statusbar") { await initStatusBar(); return; }
+  if (WINDOW_VIEW === "orb") { await initOrb(); return; }
   try {
     const snapshot = await snapshotWithRetry();
     state.snapshot = snapshot;
@@ -483,6 +485,49 @@ async function toggleHexDictation(): Promise<void> {
   }
 }
 
+function continuousVoiceActive(): boolean {
+  const v = state.snapshot?.voice;
+  if (!v) return false;
+  return Boolean(v.listening) || ["listening", "capturing", "transcribing", "thinking", "speaking"].includes(String(v.state || "").toLowerCase());
+}
+function updateVoiceButtons(): void {
+  const active = continuousVoiceActive();
+  const label = active ? t("voiceAlwaysStop") : t("voiceAlwaysStart");
+  document.querySelectorAll<HTMLButtonElement>(".voice-toggle").forEach((btn) => {
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+  });
+}
+function makeVoiceToggleButton(): HTMLButtonElement {
+  return h("button", {
+    class: "btn btn-ghost btn-icon voice-toggle", type: "button",
+    title: t("voiceAlwaysStart"), "aria-label": t("voiceAlwaysStart"), "aria-pressed": "false",
+    onclick: () => void toggleContinuousVoice(),
+  }, icon("listen")) as HTMLButtonElement;
+}
+async function toggleContinuousVoice(): Promise<void> {
+  if (continuousVoiceActive()) {
+    try { await api.voiceStop(); } catch (err) { toast(errorMessage(err), "error"); }
+    if (state.snapshot) { state.snapshot.voice.listening = false; state.snapshot.voice.state = "idle"; }
+    updateVoiceStrip();
+    updateVoiceButtons();
+    return;
+  }
+  try {
+    const language = state.snapshot?.settings.voice.language || (getLang() === "es" ? "es-ES" : "en-US");
+    await api.voiceStart({ mode: "hands_free", language });
+    if (state.snapshot) { state.snapshot.voice.listening = true; state.snapshot.voice.state = "listening"; }
+    updateVoiceStrip();
+    updateVoiceButtons();
+    toast(t("voiceAlwaysOn"), "ok");
+  } catch (err) {
+    const msg = errorMessage(err).toLowerCase();
+    toast(msg.includes("speech recognition") || msg.includes("asr") ? t("voiceAlwaysNeedsAsr") : errorMessage(err), "error");
+  }
+}
+
 async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
   const ev = envelope.event as any;
   switch (ev.type) {
@@ -652,6 +697,7 @@ async function handleVoiceEvent(ev: any): Promise<void> {
   if (ev.type === "speech_started") state.snapshot.voice.partial = "";
   if (ev.type === "error") toast(ev.message, "error");
   if (ev.type === "emergency_command") toast(`Emergency command: ${ev.phrase}`, "error");
+  if (ev.type === "error" || ev.type === "state_changed") updateVoiceButtons();
   updateVoiceStrip();
 }
 
@@ -711,7 +757,9 @@ async function renderSidebar(): Promise<void> {
   const providerModel = modelLabelForFooter();
   container.replaceChildren(
     h("div", { class: "sidebar-top" },
-      h("div", { class: "brand" }, brandMarkSvg(), h("span", { class: "brand-name" }, "OpenDive")),
+      h("div", { class: "brand" }, brandMarkSvg(), h("span", { class: "brand-name" }, "OpenDive"),
+        h("span", { class: "spacer" }),
+        h("button", { class: "btn btn-ghost btn-icon brand-mini", type: "button", title: t("companionMinimal"), "aria-label": t("companionMinimal"), onclick: () => void api.companionEnter().catch((err) => toast(errorMessage(err), "error")) }, icon("listen"))),
       h("button", { class: "btn new-chat-btn", onclick: () => newChat() }, icon("plus"), h("span", {}, t("newChat"))),
       h("div", { class: "sidebar-search" }, icon("search", "icon icon-sm"), searchInput),
     ),
@@ -902,7 +950,7 @@ function updateVoiceStrip(): void {
   const strip = $("#voice-strip");
   if (!strip || !state.snapshot) return;
   const v = state.snapshot.voice;
-  const show = v.listening || Boolean(v.partial);
+  const show = v.listening || continuousVoiceActive() || Boolean(v.partial);
   strip.classList.toggle("hidden", !show);
   strip.className = "voice-strip" + (v.listening ? " listening" : "") + (show ? "" : " hidden");
   strip.replaceChildren(
@@ -953,6 +1001,7 @@ function renderChatView(): HTMLElement {
   }
   function updateChrome(): void {
     if (!micBtn || !sendBtn) return;
+    updateVoiceButtons();
     const d = state.dictation;
     micBtn.classList.toggle("active", d.active);
     micBtn.setAttribute("aria-pressed", String(d.active));
@@ -1000,13 +1049,14 @@ function renderChatView(): HTMLElement {
   const attachmentsBox = h("div", { class: "composer-attachments" });
   const attachBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("attach"), "aria-label": t("attach"), onclick: () => fileInput.click() }, icon("attach")) as HTMLButtonElement;
   micBtn = h("button", { class: "btn btn-ghost btn-icon", type: "button", title: t("dictationTitle"), "aria-label": t("dictationTitle"), onclick: () => void toggleHexDictation() }, icon("mic")) as HTMLButtonElement;
+  const listenBtn = makeVoiceToggleButton();
   dictationEl = h("span", { class: "dictation-status hidden", "aria-live": "polite" });
   sendBtn = h("button", { class: "send-btn", type: "button", title: t("send"), "aria-label": t("send"), onclick: () => void onSendClick() }, icon("send")) as HTMLButtonElement;
   const composer = h("div", { class: "composer" },
     attachmentsBox,
     textarea,
     h("div", { class: "composer-bar" },
-      attachBtn, micBtn, modelSel, dictationEl,
+      attachBtn, micBtn, listenBtn, modelSel, dictationEl,
       h("span", { class: "spacer" }),
       sendBtn,
     ),
@@ -2181,6 +2231,7 @@ async function initOverlay(): Promise<void> {
   const expandBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("expand"), "aria-label": t("expand"), onclick: () => void api.expandOverlay() }, icon("expand"));
   const closeBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("close"), "aria-label": t("close"), onclick: () => void api.hideOverlay() }, icon("close"));
   const micBtn = h("button", { class: "btn btn-ghost btn-icon", type: "button", title: t("dictationTitle"), "aria-label": t("dictationTitle"), onclick: () => void toggleHexDictation() }, icon("mic")) as HTMLButtonElement;
+  const listenBtn = makeVoiceToggleButton();
   const dictationEl = h("span", { class: "dictation-status hidden", "aria-live": "polite" });
   const strip = h("div", { class: "voice-strip hidden", id: "voice-strip", style: "margin:6px 8px 0" });
   const shell = h("div", { class: "overlay-shell" },
@@ -2195,7 +2246,7 @@ async function initOverlay(): Promise<void> {
     h("div", { class: "overlay-composer" },
       textarea,
       h("div", { class: "row" },
-        micBtn, modelSel, dictationEl,
+        micBtn, listenBtn, modelSel, dictationEl,
         h("span", { class: "spacer" }),
         sendBtn),
       h("div", { class: "overlay-hint" }, h("span", {}, t("enterHint")), h("span", {}, snap.settings.execution.profile)),
@@ -2206,6 +2257,7 @@ async function initOverlay(): Promise<void> {
   renderOverlayMessages();
 
   function updateOverlayChrome(): void {
+    updateVoiceButtons();
     const d = state.dictation;
     micBtn.classList.toggle("active", d.active);
     micBtn.setAttribute("aria-pressed", String(d.active));
@@ -2614,6 +2666,120 @@ async function initLiveHud(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Minimal companion mode: a single orb with a pointer cursor and one
+// pause/resume control. No chat UI. It hears you continuously and routes
+// spoken instructions to Live Mode (which sees the screen and acts).
+// ---------------------------------------------------------------------------
+async function initOrb(): Promise<void> {
+  document.documentElement.dataset.theme = "dark";
+  document.documentElement.dataset.motion = "full";
+  document.body.classList.add("orb-body");
+  let lang: "en" | "es" = "en";
+  try {
+    const snap = await snapshotWithRetry();
+    lang = snap.settings.execution.language === "es" ? "es" : "en";
+    setLang(lang);
+  } catch { /* keep default */ }
+  const labels = () => lang === "es"
+    ? {
+        start: "Companion: empezar a escuchar",
+        pause: "Companion: pausar escucha y acciones",
+        resume: "Companion: reanudar escucha",
+        error: "No se pudo iniciar la voz continua. Configura un motor ASR en Ajustes → Voz, o pulsa para reintentar.",
+        exit: "Clic derecho: salir del modo Companion",
+      }
+    : {
+        start: "Companion: start listening",
+        pause: "Companion: pause listening and actions",
+        resume: "Companion: resume listening",
+        error: "Could not start continuous voice. Configure an ASR engine in Settings → Voice, or click to retry.",
+        exit: "Right-click: exit Companion mode",
+      };
+  const orb = h("button", {
+    class: "orb", id: "orb", type: "button",
+    title: labels().start, "aria-label": labels().start, "aria-pressed": "false",
+  }, cursorMarkSvg("orb-mark cursor-mark"), h("span", { class: "orb-ring", "aria-hidden": "true" }), h("span", { class: "orb-badge", "aria-hidden": "true" })) as HTMLButtonElement;
+  $("#app")!.replaceChildren(orb);
+
+  let active = false;
+  let busy = false;
+  let taskActive = false;
+  let lastError = "";
+  function render(): void {
+    const st = lastError ? "error" : taskActive ? "working" : active ? "listening" : "paused";
+    orb.dataset.state = st;
+    orb.classList.toggle("paused", !active);
+    orb.classList.toggle("error", Boolean(lastError));
+    orb.setAttribute("aria-pressed", String(active));
+    const label = lastError ? labels().error : active ? labels().pause : labels().resume;
+    orb.title = lastError ? label + " · " + labels().exit : label + " · " + labels().exit;
+    orb.setAttribute("aria-label", label);
+    const badge = orb.querySelector(".orb-badge");
+    if (badge) badge.replaceChildren(h("span", { class: active ? "orb-stop-square" : "orb-play" }));
+  }
+  async function resume(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    try {
+      await api.companionResume();
+      active = true;
+      lastError = "";
+    } catch (err) {
+      active = false;
+      lastError = errorMessage(err);
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+  async function pause(): Promise<void> {
+    if (busy) return;
+    busy = true;
+    try { await api.companionPause(); } catch { /* ignore */ }
+    active = false;
+    taskActive = false;
+    busy = false;
+    render();
+  }
+  orb.onclick = () => { if (active) void pause(); else void resume(); };
+  orb.oncontextmenu = (ev: MouseEvent) => { ev.preventDefault(); void api.companionExit().catch(() => {}); };
+  await onEvent((envelope) => {
+    const ev = envelope.event as any;
+    if (!ev) return;
+    if (ev.type === "voice") {
+      const inner = ev.event ?? {};
+      if (inner.type === "state_changed") {
+        const vst = String(inner.state ?? "");
+        if (["listening", "capturing", "transcribing", "thinking", "speaking"].includes(vst)) {
+          active = true;
+          lastError = "";
+        } else if (vst === "idle") {
+          active = false;
+        }
+      } else if (inner.type === "error") {
+        active = false;
+        lastError = String(inner.message || labels().error);
+      }
+    } else if (ev.type === "task_created" || ev.type === "task_progress" || ev.type === "task_action_proposed" || ev.type === "agent_cursor") {
+      if (ev.type !== "agent_cursor" || ev.active) taskActive = true;
+    } else if (ev.type === "task_state_changed") {
+      if (["completed", "failed", "cancelled"].includes(String(ev.state))) taskActive = false;
+      else taskActive = true;
+    } else if (ev.type === "task_finished") {
+      taskActive = false;
+    } else if (ev.type === "emergency_stop") {
+      if (ev.active) { active = false; taskActive = false; }
+    } else if (ev.type === "notice" && ev.level === "error") {
+      lastError = String(ev.message || labels().error);
+    }
+    render();
+  });
+  render();
+  // Opened fresh: start listening right away; no chat, just the orb.
+  await resume();
+}
+
+// ---------------------------------------------------------------------------
 // Minimal top-center working pill (Listening / current reasoning / stop)
 // ---------------------------------------------------------------------------
 async function initStatusBar(): Promise<void> {
@@ -2823,6 +2989,14 @@ window.addEventListener("keydown", (ev) => {
   if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "l") {
     ev.preventDefault();
     switchView("live");
+  }
+  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "v") {
+    ev.preventDefault();
+    void toggleContinuousVoice();
+  }
+  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "m") {
+    ev.preventDefault();
+    void api.companionEnter().catch((err) => toast(errorMessage(err), "error"));
   }
 });
 let lastEscapeAt: number | null = null;

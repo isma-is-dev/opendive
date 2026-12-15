@@ -243,16 +243,21 @@ export function reduceStatusEvent(prev: StatusTracker, ev: any): StatusTracker {
     case "voice": {
       const inner = ev.event ?? {};
       if (inner.type === "state_changed") {
-        const listening = inner.state === "listening" || inner.state === "capturing";
-        next.listening = listening;
-        if (!listening) next.listeningDetail = "";
+        const state = String(inner.state ?? "");
+        // Continuous voice mode stays "active" through transcribing/thinking/
+        // speaking so the pill keeps Listening visible until Stop/idle.
+        const active = ["listening", "capturing", "transcribing", "thinking", "speaking"].includes(state);
+        next.listening = active;
+        if (!active) next.listeningDetail = "";
       } else if (inner.type === "partial_transcript") {
         next.listening = true;
         next.listeningDetail = String(inner.text ?? "");
       } else if (inner.type === "final_transcript") {
-        next.listening = false;
-        next.listeningDetail = "";
+        next.listening = true;
+        next.listeningDetail = String(inner.text ?? "");
       } else if (inner.type === "speech_started") {
+        next.listeningDetail = "";
+      } else if (inner.type === "speech_interrupted") {
         next.listeningDetail = "";
       }
       break;

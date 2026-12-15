@@ -227,3 +227,23 @@ test("status detail collapses whitespace and keeps the latest tail", () => {
   assert.ok(clamped.startsWith("…"));
   assert.ok(clamped.endsWith("9"));
 });
+
+test("status tracker keeps Listening during continuous voice turns and shows partial/final transcript", () => {
+  let s = initialStatusTracker();
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "state_changed", state: "listening", mode: "hands_free" } });
+  assert.equal(deriveStatus(s).mode, "listening");
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "state_changed", state: "capturing", mode: "hands_free" } });
+  assert.equal(deriveStatus(s).mode, "listening");
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "partial_transcript", text: "abre note" } });
+  assert.equal(deriveStatus(s).detail, "abre note");
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "state_changed", state: "thinking", mode: "hands_free" } });
+  assert.equal(deriveStatus(s).active, true, "thinking stays active in continuous mode");
+  assert.equal(deriveStatus(s).mode, "listening");
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "final_transcript", text: "abre notepad" } });
+  assert.equal(deriveStatus(s).detail, "abre notepad");
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "speech_interrupted", reason: "barge-in: user started speaking" } });
+  assert.equal(deriveStatus(s).detail, "");
+  assert.equal(deriveStatus(s).active, true);
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "state_changed", state: "idle", mode: "hands_free" } });
+  assert.equal(deriveStatus(s).active, false);
+});
