@@ -891,6 +891,13 @@ function renderBanner(): void {
   const root = $("#banner-root");
   if (!root || !state.snapshot) return;
   root.replaceChildren();
+  if (state.snapshot.hotkeyError) {
+    const key = state.snapshot.activeHotkey;
+    root.append(h("div", { class: "row shortcut-warning", role: "status" },
+      h("span", { class: "spacer" }, key ? t("shortcutFallback", { key }) : t("shortcutMissing")),
+      h("button", { class: "btn btn-sm", onclick: () => { state.settingsTab = "general"; switchView("settings"); } }, t("settings")),
+    ));
+  }
   if (state.snapshot.emergencyActive) {
     root.append(h("div", { class: "emergency-banner", role: "alert" },
       h("strong", {}, "● " + t("emergencyActive")),
@@ -1276,6 +1283,8 @@ async function renderMessages(): Promise<void> {
       brandMarkSvg("welcome-mark"),
       h("h1", {}, t("emptyChatTitle")),
       h("p", {}, t("emptyChatBody")),
+      h("button", { class: "launch-overlay", type: "button", onclick: () => void api.toggleOverlay().catch(err => toast(errorMessage(err), "error")) },
+        icon("window"), t("tryOverlay"), snap.activeHotkey ? h("kbd", {}, snap.activeHotkey) : null),
       h("div", { class: "hints" }, ...hints.map(([iconName, text]) => h("button", {
         class: "hint-card", type: "button",
         onclick: () => { state.composerCtl?.set(text); state.composerCtl?.focus(); state.composerCtl?.update(); },
@@ -1721,7 +1730,7 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
       h("div", { class: "form-grid" },
         field(t("profile"), profileSel),
         field(t("defaultModel"), defaultModelSel),
-        field(t("hotkey"), hotkey, t("hotkeyHint")),
+        field(t("hotkey"), hotkey, state.snapshot?.activeHotkey ? t("shortcutActive", { key: state.snapshot.activeHotkey }) : t("hotkeyHint")),
       ),
       checkboxRow(t("ephemeralDefault"), exec.ephemeralByDefault, (v) => void saveExecution({ ephemeralByDefault: v }), t("ephemeralHint")),
       checkboxRow(t("memory"), exec.memoryEnabled, (v) => void saveExecution({ memoryEnabled: v }), t("memoryHint")),

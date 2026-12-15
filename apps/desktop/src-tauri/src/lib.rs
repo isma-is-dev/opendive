@@ -74,6 +74,7 @@ struct AppSnapshot {
     emergency_active: bool,
     voice: VoiceSnapshot,
     version: String,
+    active_hotkey: Option<String>,
     hotkey_registered: bool,
     hotkey_error: Option<String>,
 }
@@ -195,47 +196,31 @@ fn toggle_overlay_window(app: &AppHandle) -> WindowMode {
     overlay_mode(app)
 }
 
-fn register_hotkey(app: &AppHandle, hotkey: &str) -> (bool, Option<String>) {
+// Keep the working binding until Windows accepts its replacement.
+fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let old = {
-        state
-            .hotkey
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .current
-            .clone()
+    let (old, registered) = {
+        let hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+        (hk.current.clone(), hk.registered)
     };
-    if !old.is_empty() {
-        if let Ok(shortcut) = old.parse::<Shortcut>() {
-            let _ = app.global_shortcut().unregister(shortcut);
+    let parsed = hotkey.parse::<Shortcut>()
+        .map_err(|err| format!("Invalid shortcut '{hotkey}': {err}"))?;
+    let previous = old.parse::<Shortcut>().ok().filter(|_| registered);
+    if previous.as_ref() != Some(&parsed) {
+        app.global_shortcut().register(parsed)
+            .map_err(|err| format!("Shortcut '{hotkey}' unavailable: {err}"))?;
+        if let Some(shortcut) = previous {
+            if let Err(err) = app.global_shortcut().unregister(shortcut) {
+                let _ = app.global_shortcut().unregister(parsed);
+                return Err(format!("Could not replace '{old}': {err}"));
+            }
         }
     }
-    let parsed = match hotkey.parse::<Shortcut>() {
-        Ok(shortcut) => shortcut,
-        Err(err) => {
-            let message = format!("invalid shortcut '{hotkey}': {err}");
-            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-            hk.registered = false;
-            hk.error = Some(message.clone());
-            return (false, Some(message));
-        }
-    };
-    match app.global_shortcut().register(parsed) {
-        Ok(()) => {
-            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-            hk.current = hotkey.to_string();
-            hk.registered = true;
-            hk.error = None;
-            (true, None)
-        }
-        Err(err) => {
-            let message = format!("shortcut '{hotkey}' could not be registered (it may be reserved by the system or another app): {err}");
-            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-            hk.registered = false;
-            hk.error = Some(message.clone());
-            (false, Some(message))
-        }
-    }
+    let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+    hk.current = hotkey.to_string();
+    hk.registered = true;
+    hk.error = None;
+    Ok(())
 }
 
 fn apply_autostart(enabled: bool) {
@@ -386,10 +371,10 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         speaking,
     };
     let hex = companion.hex_status().await;
-    let (hotkey_registered, hotkey_error) = {
+    let (active_hotkey, hotkey_registered, hotkey_error) = {
         let state = app.state::<AppState>();
         let hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-        (hk.registered, hk.error.clone())
+        (hk.registered.then(|| hk.current.clone()), hk.registered, hk.error.clone())
     };
     AppSnapshot {
         settings,
@@ -407,6 +392,7 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         emergency_active: companion.emergency().is_triggered(),
         voice,
         version: companion_runtime::VERSION.to_string(),
+        active_hotkey,
         hotkey_registered,
         hotkey_error,
     }
@@ -576,26 +562,23 @@ async fn update_settings(
     patch: SettingsPatch,
 ) -> Result<SettingsUpdateResult, String> {
     let old = state.companion.config();
-    let settings = state.companion.update_settings(patch).map_err(err_str)?;
-    if old.execution.hotkey != settings.execution.hotkey {
-        let (registered, error) = register_hotkey(&app, &settings.execution.hotkey);
-        if registered {
-            let _ = app
-                .notification()
-                .builder()
-                .title("OpenDive")
-                .body(format!(
-                    "Overlay shortcut set to {}",
-                    settings.execution.hotkey
-                ))
-                .show();
-        }
-        return Ok(SettingsUpdateResult {
-            settings,
-            hotkey_registered: registered,
-            hotkey_error: error,
-        });
+    let requested = patch.execution.as_ref().and_then(|e| e.hotkey.as_deref()).map(str::trim);
+    let previous = {
+        let hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+        hk.registered.then(|| hk.current.clone())
+    };
+    if let Some(key) = requested {
+        register_hotkey(&app, key)?;
     }
+    let settings = match state.companion.update_settings(patch) {
+        Ok(settings) => settings,
+        Err(err) => {
+            if let Some(key) = previous {
+                let _ = register_hotkey(&app, &key);
+            }
+            return Err(err_str(err));
+        }
+    };
     if old.execution.autostart != settings.execution.autostart {
         apply_autostart(settings.execution.autostart);
     }
@@ -1430,8 +1413,13 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
+                    static DOWN: AtomicBool = AtomicBool::new(false);
                     if event.state() == ShortcutState::Pressed {
-                        let _ = toggle_overlay_window(app);
+                        if !DOWN.swap(true, Ordering::SeqCst) {
+                            let _ = toggle_overlay_window(app);
+                        }
+                    } else {
+                        DOWN.store(false, Ordering::SeqCst);
                     }
                 })
                 .build(),
@@ -1462,12 +1450,16 @@ pub fn run() {
             };
             app.manage(state);
             let handle = app.handle().clone();
-            let (registered, error) = register_hotkey(&handle, &initial_hotkey);
-            {
+            if let Err(error) = register_hotkey(&handle, &initial_hotkey) {
+                // A fallback is valid for this run only. Keep the saved preference.
+                for fallback in ["Ctrl+Alt+Space", "Ctrl+Shift+Space"] {
+                    if register_hotkey(&handle, fallback).is_ok() {
+                        break;
+                    }
+                }
                 let st = handle.state::<AppState>();
                 let mut hk = st.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-                hk.registered = registered;
-                hk.error = error;
+                hk.error = Some(error);
             }
             if companion.config().execution.autostart {
                 apply_autostart(true);
