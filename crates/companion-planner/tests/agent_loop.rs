@@ -13,8 +13,8 @@ use companion_planner::{
 };
 use companion_platform::PlatformBackend;
 use companion_protocol::{
-    now_unix_ms, CaptureRequest, ConfirmationRequest, FinishReason, GrantScope, ObservationToken,
-    TaskBudget, TaskState, ToolCall,
+    now_unix_ms, CaptureRequest, CompanionEvent, ConfirmationRequest, FinishReason, GrantScope,
+    ObservationToken, TaskBudget, TaskState, ToolCall,
 };
 use companion_security::{
     EmergencyStop, PermissionEngine, PolicyConfig, UntrustedContent, UntrustedSource,
@@ -639,4 +639,64 @@ async fn ask_user_waits_for_spoken_answer_and_continues_task() {
         h.tasks.get(&id).unwrap().state().await,
         TaskState::Completed
     );
+}
+
+#[tokio::test]
+async fn annotate_tool_publishes_screen_overlay_events_with_resolved_coordinates() {
+    let h = Harness::new(
+        vec![
+            Ok(tool_script(vec![
+                (
+                    "annotate",
+                    json!({"shape": "highlight", "window_id": 100, "runtime_id": "42,11", "label": "Guardar"}),
+                ),
+                (
+                    "annotate",
+                    json!({"shape": "pen", "relative": true, "points": [[500, 500], [520, 480], [540, 520]]}),
+                ),
+            ])),
+            Ok(finish_script("Dibujado", true)),
+        ],
+        vec![],
+        |_| {},
+    );
+    let mut rx = h.events.subscribe();
+    let planner = h.planner(0);
+    let (outcome, _) = h.run(&planner, "Dibuja y señala el botón").await;
+    assert!(matches!(
+        outcome,
+        TaskRunOutcome::Completed { success: true, .. }
+    ));
+
+    let mut annotations = Vec::new();
+    while let Ok(envelope) = rx.try_recv() {
+        if let CompanionEvent::ScreenAnnotation {
+            annotation: Some(a),
+            ..
+        } = envelope.event
+        {
+            annotations.push(a);
+        }
+    }
+    assert_eq!(
+        annotations.len(),
+        2,
+        "expected two overlay annotations: {annotations:?}"
+    );
+    let highlight = annotations.iter().find(|a| a.shape == "highlight").unwrap();
+    assert_eq!(
+        (highlight.points[0].x, highlight.points[0].y),
+        (820.0, 110.0)
+    );
+    assert_eq!(
+        (highlight.points[1].x, highlight.points[1].y),
+        (880.0, 138.0)
+    );
+    assert_eq!(highlight.label.as_deref(), Some("Guardar"));
+    let pen = annotations.iter().find(|a| a.shape == "pen").unwrap();
+    assert_eq!(pen.points.len(), 3);
+    assert!((pen.points[0].x - 960.0).abs() < 0.001);
+    assert!((pen.points[0].y - 540.0).abs() < 0.001);
+    assert!((pen.points[1].x - 998.4).abs() < 0.001);
+    assert!((pen.points[1].y - 518.4).abs() < 0.001);
 }

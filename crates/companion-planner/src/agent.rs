@@ -481,6 +481,17 @@ impl AgentPlanner {
                             content,
                         });
                     }
+                    ToolCallOutcome::Annotate(spec) => {
+                        let content = match self.apply_annotation(&spec).await {
+                            Ok(message) => message,
+                            Err(err) => format!("ERROR: {err}"),
+                        };
+                        turns.push(ChatTurn::Tool {
+                            tool_call_id: call.id.clone(),
+                            name: "annotate".into(),
+                            content,
+                        });
+                    }
                     ToolCallOutcome::Finish { summary, success } => {
                         let last_failed = last_attempt_ok == Some(false);
                         let honest = success && !last_failed;
@@ -1033,6 +1044,91 @@ impl AgentPlanner {
         Err(ModelCallError::Provider(last_error))
     }
 
+    /// Publish a non-destructive screen annotation on the HUD overlay.
+    async fn apply_annotation(
+        &self,
+        spec: &crate::tools::AnnotationSpec,
+    ) -> Result<String, String> {
+        use crate::annotation::{resolve_annotation, AnnotationCommand};
+        use companion_protocol::{new_id, CompanionEvent};
+        let target_rect = if let Some((window_id, runtime_id)) = &spec.target {
+            match self
+                .executor
+                .backend()
+                .element_bounds(*window_id, runtime_id)
+                .await
+            {
+                Ok(Some(rect)) => Some(rect),
+                Ok(None) => {
+                    return Err(format!(
+                        "could not locate element {runtime_id} in window {window_id} to annotate; re-read the accessibility tree and use a current runtime_id"
+                    ));
+                }
+                Err(err) => {
+                    return Err(format!(
+                        "could not read element bounds for annotation: {err}"
+                    ));
+                }
+            }
+        } else {
+            None
+        };
+        let relative_bounds = if spec.relative {
+            let monitors = self
+                .executor
+                .backend()
+                .monitors()
+                .await
+                .map_err(|e| format!("could not read monitor bounds: {e}"))?;
+            monitors
+                .iter()
+                .find(|m| m.is_primary)
+                .or_else(|| monitors.first())
+                .map(|m| m.bounds)
+        } else {
+            None
+        };
+        let id = new_id("ann");
+        let command = resolve_annotation(
+            spec,
+            id.clone(),
+            now_unix_ms(),
+            target_rect,
+            relative_bounds,
+        )?;
+        let Some(bus) = &self.events else {
+            return Err("screen overlay events are not available".into());
+        };
+        match command {
+            AnnotationCommand::Draw(annotation) => {
+                let shape = annotation.shape.clone();
+                bus.publish(CompanionEvent::ScreenAnnotation {
+                    annotation: Some(annotation),
+                    remove_id: None,
+                    clear: false,
+                });
+                Ok(format!(
+                    "Showed '{shape}' on the screen overlay (id={id}). It is visible now; do not open a drawing app."
+                ))
+            }
+            AnnotationCommand::Erase(target_id) => {
+                bus.publish(CompanionEvent::ScreenAnnotation {
+                    annotation: None,
+                    remove_id: Some(target_id.clone()),
+                    clear: false,
+                });
+                Ok(format!("Erased screen annotation {target_id}."))
+            }
+            AnnotationCommand::ClearAll => {
+                bus.publish(CompanionEvent::ScreenAnnotation {
+                    annotation: None,
+                    remove_id: None,
+                    clear: true,
+                });
+                Ok("Cleared all screen annotations.".into())
+            }
+        }
+    }
     async fn check_stop(
         &self,
         task: &Arc<TaskHandle>,

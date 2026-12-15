@@ -12,6 +12,8 @@ import {
   isSendEnter,
   mergeDictation,
   monitorCssSize,
+  annotationColor,
+  annotationVisibleOnMonitor,
   normalizeHudKind,
   normalizeMicLevel,
   questionStatusFromDictation,
@@ -256,4 +258,28 @@ test("microphone level normalization maps silence and speech sensibly", () => {
   assert.ok(normalizeMicLevel(0.02) > 0.15 && normalizeMicLevel(0.02) < 0.75);
   assert.equal(normalizeMicLevel(0.5), 1);
   assert.equal(normalizeMicLevel(2), 1);
+});
+
+
+test("annotation colours validate names and hex and fall back to blue", () => {
+  assert.equal(annotationColor("red"), "#ff5a52");
+  assert.equal(annotationColor("#00ff00"), "#00ff00");
+  assert.equal(annotationColor("#abc"), "#aabbcc");
+  assert.equal(annotationColor("#11223344"), "#11223344");
+  assert.equal(annotationColor("#11223305"), "#9dbefe");
+  assert.equal(annotationColor("bogus"), "#9dbefe");
+  assert.equal(annotationColor(null), "#9dbefe");
+});
+
+test("annotations render on the monitor that contains them, or primary when unpacked", () => {
+  const primary = { id: 1, x: 0, y: 0, width: 2000, height: 1000, scale: 1, primary: true };
+  const secondary = { id: 2, x: 2000, y: 0, width: 2000, height: 1000, scale: 1, primary: false };
+  const right = { id: "a", shape: "box", points: [{ x: 2400, y: 200 }, { x: 2600, y: 300 }] };
+  assert.equal(annotationVisibleOnMonitor(primary, right), false);
+  assert.equal(annotationVisibleOnMonitor(secondary, right), true);
+  const packed = { id: "b", shape: "card", points: [], text: "Hola" };
+  assert.equal(annotationVisibleOnMonitor(primary, packed), true);
+  assert.equal(annotationVisibleOnMonitor(secondary, packed), false);
+  const large = { id: "c", shape: "box", points: [{ x: -20, y: 100 }, { x: 2010, y: 300 }] };
+  assert.equal(annotationVisibleOnMonitor(primary, large), true);
 });

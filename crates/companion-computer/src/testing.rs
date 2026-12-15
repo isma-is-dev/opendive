@@ -589,8 +589,40 @@ impl PlatformBackend for MockPlatform {
         if !state.ax_nodes.iter().any(|n| n.runtime_id == runtime_id) {
             return Err(PlatformError::NotFound(format!("element {runtime_id}")));
         }
+        for node in &mut state.ax_nodes {
+            node.focused = node.runtime_id == runtime_id;
+        }
         state.input_log.push(format!("focus_element {runtime_id}"));
         Ok(ok(format!("focused element '{runtime_id}'")))
+    }
+
+    async fn element_bounds(
+        &self,
+        _window_id: u64,
+        runtime_id: &str,
+    ) -> PlatformResult<Option<Rect>> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(state
+            .ax_nodes
+            .iter()
+            .find(|n| n.runtime_id == runtime_id)
+            .and_then(|n| n.bounds))
+    }
+
+    async fn focused_element_bounds(&self) -> PlatformResult<Option<Rect>> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(bounds) = state
+            .ax_nodes
+            .iter()
+            .find(|n| n.focused)
+            .and_then(|n| n.bounds)
+        {
+            return Ok(Some(bounds));
+        }
+        Ok(state
+            .active_window_id
+            .and_then(|id| state.windows.iter().find(|w| w.id == id))
+            .map(|w| w.bounds))
     }
 
     async fn read_clipboard(&self) -> PlatformResult<String> {

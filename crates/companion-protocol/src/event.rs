@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, ActionCategory};
+use crate::annotation::ScreenAnnotation;
 use crate::guide::GuideSession;
 use crate::ids::{ConfirmationId, MessageId, ModelRef, SessionId, TaskId};
 use crate::permission::{ConfirmationRequest, GrantScope, RiskLevel};
@@ -144,6 +145,17 @@ pub enum CompanionEvent {
         to_y: Option<i32>,
         #[serde(default)]
         action_id: Option<String>,
+    },
+
+    /// Add, erase or clear non-destructive drawings/phrases on the screen
+    /// overlay (highlights, arrows, freehand ink, labels, speech bubbles).
+    ScreenAnnotation {
+        #[serde(default)]
+        annotation: Option<ScreenAnnotation>,
+        #[serde(default)]
+        remove_id: Option<String>,
+        #[serde(default)]
+        clear: bool,
     },
 
     /// Spoken clarification from the Live planner: rendered as a floating

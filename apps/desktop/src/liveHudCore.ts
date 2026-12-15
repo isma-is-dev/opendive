@@ -366,3 +366,83 @@ export function normalizeMicLevel(rms: number): number {
   if (!Number.isFinite(rms) || rms <= 0) return 0;
   return Math.min(1, Math.pow(Math.min(1, rms) * 14, 0.55));
 }
+
+// ---------------------------------------------------------------------------
+// Screen annotations (draw / highlight / arrows / labels / bubbles)
+// ---------------------------------------------------------------------------
+export interface HudAnnotationPoint { x: number; y: number; }
+export interface HudAnnotation {
+  id: string;
+  shape: string;
+  points?: HudAnnotationPoint[] | null;
+  radius?: number | null;
+  text?: string | null;
+  label?: string | null;
+  color?: string | null;
+  strokeWidth?: number | null;
+  keep?: boolean;
+  createdAtUnixMs?: number;
+}
+
+const ANNOTATION_COLORS: Record<string, string> = {
+  red: "#ff5a52",
+  orange: "#ff9f43",
+  yellow: "#ffd60a",
+  green: "#34c759",
+  mint: "#63e6be",
+  teal: "#2bb6c9",
+  cyan: "#32ade6",
+  blue: "#9dbefe",
+  indigo: "#7c8cff",
+  purple: "#bf7af0",
+  pink: "#ff5c9a",
+  brown: "#b08968",
+  gray: "#9a9a9a",
+  white: "#ffffff",
+  black: "#111111",
+};
+
+/** Validate an annotation colour name or hex value; falls back to OpenDive blue. */
+export function annotationColor(color?: string | null): string {
+  const raw = String(color || "").trim().toLowerCase();
+  if (ANNOTATION_COLORS[raw]) return ANNOTATION_COLORS[raw];
+  if (/^#[0-9a-f]{6}$/.test(raw)) return raw;
+  if (/^#[0-9a-f]{8}$/.test(raw)) {
+    // CSS 8-digit hex is #RRGGBBAA; keep it (alpha below 0x40 was rejected server-side).
+    const alpha = parseInt(raw.slice(7, 9), 16);
+    if (alpha >= 0x40) return raw;
+  }
+  if (/^#[0-9a-f]{3}$/.test(raw)) {
+    return "#" + raw[1] + raw[1] + raw[2] + raw[2] + raw[3] + raw[3];
+  }
+  return ANNOTATION_COLORS.blue;
+}
+
+/** Whether an annotation has any drawn geometry on this monitor (CSS pixels). */
+export function annotationVisibleOnMonitor(
+  monitor: HudMonitor,
+  annotation: HudAnnotation,
+): boolean {
+  const points = annotation.points ?? [];
+  if (points.length === 0) return monitor.primary;
+  const local = points.map((p) => toLocalPoint(monitor, p.x, p.y));
+  const { width: W, height: H } = monitorCssSize(monitor);
+  const scale = monitor.scale || 1;
+  const extra = Math.max(0, (annotation.radius ?? 0) / scale) + 24;
+  const bounded = local.length === 1;
+  for (const p of local) {
+    if (bounded) {
+      if (p.x >= -extra && p.y >= -extra && p.x <= W + extra && p.y <= H + extra) return true;
+    }
+  }
+  if (local.length === 1) return false;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of local) {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+  }
+  return maxX >= -extra && minX <= W + extra && maxY >= -extra && minY <= H + extra;
+}
+
+/** Default lifetime of a non-kept annotation before it fades off the overlay. */
+export const ANNOTATION_LIFETIME_MS = 12000;

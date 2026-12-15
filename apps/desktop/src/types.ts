@@ -95,6 +95,13 @@ export interface GuideSession {
   id: string; instruction: string; steps: GuideStep[]; currentStep: number;
   active: boolean; updatedAtUnixMs: number;
 }
+export interface ScreenAnnotation {
+  id: string; shape: string;
+  points?: { x: number; y: number }[] | null;
+  radius?: number | null; text?: string | null; label?: string | null;
+  color?: string | null; strokeWidth?: number | null; keep?: boolean;
+  createdAtUnixMs?: number;
+}
 export interface ActionLogEntry {
   id: string; sessionId?: string | null; taskId?: string | null; generation?: number | null;
   actionSummary: string; actionJson: string; category: string; risk: string; decision: string;

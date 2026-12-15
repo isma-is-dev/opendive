@@ -6,6 +6,7 @@
 //! Everything observed from the desktop is wrapped as untrusted data.
 
 pub mod agent;
+pub mod annotation;
 pub mod guide;
 pub mod intent;
 pub mod prompt;

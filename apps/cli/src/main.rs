@@ -665,6 +665,15 @@ async fn cmd_live(
                         break;
                     }
                     CompanionEvent::EmergencyStop { active: true, reason } => println!("EMERGENCY STOP: {reason}"),
+                    CompanionEvent::ScreenAnnotation { annotation, remove_id, clear } => {
+                        if clear {
+                            println!("screen overlay: cleared");
+                        } else if let Some(id) = remove_id {
+                            println!("screen overlay: erased {id}");
+                        } else if let Some(a) = annotation {
+                            println!("screen overlay: {} {} ({} points)", a.shape, a.id, a.points.len());
+                        }
+                    }
                     CompanionEvent::Notice { message, .. } => println!("{message}"),
                     _ => {}
                 },

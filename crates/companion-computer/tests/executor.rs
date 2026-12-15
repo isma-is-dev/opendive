@@ -674,3 +674,100 @@ async fn agent_cursor_event_precedes_click_with_coordinates() {
         "executor must publish an AgentCursor event for the click"
     );
 }
+
+#[tokio::test]
+async fn agent_cursor_follows_semantic_focus_and_window_targets() {
+    let h = harness();
+    let bus = EventBus::new(64);
+    let mut rx = bus.subscribe();
+    let executor = Executor::new(
+        h.backend.clone(),
+        h.permissions.clone(),
+        h.emergency.clone(),
+    )
+    .with_events(bus);
+    let invoke = envelope(Action::InvokeElement {
+        window_id: 100,
+        runtime_id: "42,11".into(),
+    });
+    let outcome = executor
+        .execute(&ctx(), &invoke, ExecuteOptions::default())
+        .await;
+    assert!(outcome.ok, "status: {:?}", outcome.status);
+
+    let mut coords = None;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await {
+            Ok(Ok(ev)) => {
+                if let CompanionEvent::AgentCursor {
+                    active: true,
+                    kind,
+                    x,
+                    y,
+                    action_id,
+                    ..
+                } = ev.event
+                {
+                    if action_id.as_deref() == Some(invoke.action_id.as_str()) {
+                        assert_eq!(kind, "element");
+                        coords = Some((x, y));
+                        break;
+                    }
+                }
+            }
+            _ => continue,
+        }
+    }
+    assert_eq!(
+        coords,
+        Some((Some(850), Some(124))),
+        "semantic invoke must point at the element bounds centre"
+    );
+
+    let focus = envelope(Action::FocusElement {
+        window_id: 100,
+        runtime_id: "42,12".into(),
+    });
+    let outcome = executor
+        .execute(&ctx(), &focus, ExecuteOptions::default())
+        .await;
+    assert!(outcome.ok, "status: {:?}", outcome.status);
+    let typed = envelope(Action::TypeText {
+        text: "hola".into(),
+    });
+    let outcome = executor
+        .execute(&ctx(), &typed, ExecuteOptions::default())
+        .await;
+    assert!(outcome.ok, "status: {:?}", outcome.status);
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut typed_coords = None;
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await {
+            Ok(Ok(ev)) => {
+                if let CompanionEvent::AgentCursor {
+                    active: true,
+                    kind,
+                    x,
+                    y,
+                    action_id,
+                    ..
+                } = ev.event
+                {
+                    if action_id.as_deref() == Some(typed.action_id.as_str()) {
+                        assert_eq!(kind, "type");
+                        typed_coords = Some((x, y));
+                        break;
+                    }
+                }
+            }
+            _ => continue,
+        }
+    }
+    assert_eq!(
+        typed_coords,
+        Some((Some(470), Some(350))),
+        "typing must point at the focused element bounds centre"
+    );
+}

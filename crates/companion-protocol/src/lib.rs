@@ -5,6 +5,7 @@
 //! one wire format. Field names are camelCase on the wire.
 
 pub mod action;
+pub mod annotation;
 pub mod chat;
 pub mod event;
 pub mod guide;
@@ -16,6 +17,7 @@ pub mod task;
 pub mod voice;
 
 pub use action::*;
+pub use annotation::*;
 pub use chat::*;
 pub use event::*;
 pub use guide::*;

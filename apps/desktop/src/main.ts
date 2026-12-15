@@ -3,11 +3,13 @@ import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
 import {
+  ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
   clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
   isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
   monitorCssSize, normalizeHudKind, normalizeMicLevel, questionStatusFromDictation, resolveQuestionAnchor,
   resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
 } from "./liveHudCore";
+import type { HudAnnotation } from "./liveHudCore";
 import type * as T from "./types";
 
 // ---------------------------------------------------------------------------
@@ -2533,7 +2535,8 @@ async function initLiveHud(): Promise<void> {
   cursor.innerHTML = `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M4 2.5 19.5 11l-6.6 1.6L10.4 19z" fill="#9dbefe" stroke="#0b0b0b" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
   const caption = h("div", { class: "hud-caption", role: "status", "aria-live": "polite" });
   const questionEl = h("div", { class: "hud-question", role: "alertdialog", "aria-live": "assertive" });
-  canvas.append(trailSvg, halo, cursor, caption, questionEl);
+  const annotationLayer = h("div", { class: "hud-annotation-layer", "aria-hidden": "true" });
+  canvas.append(trailSvg, annotationLayer, halo, cursor, caption, questionEl);
   $("#app")!.replaceChildren(canvas);
   // HUD labels follow the app language when available.
   try {
@@ -2700,6 +2703,194 @@ async function initLiveHud(): Promise<void> {
   let lastKind = "action";
   let lastLabel = "";
 
+  const annotations = new Map<string, { item: HudAnnotation; timer: number | null }>();
+  let annotationExpiryTimer: number | null = null;
+  function clearAnnotationExpiry(): void {
+    if (annotationExpiryTimer !== null) {
+      window.clearTimeout(annotationExpiryTimer);
+      annotationExpiryTimer = null;
+    }
+  }
+  function clearAnnotations(): void {
+    clearAnnotationExpiry();
+    if (annotations.size === 0) return;
+    annotations.clear();
+    annotationLayer.replaceChildren();
+  }
+  // A multi-stroke sketch arrives as several annotate calls. Keep every
+  // transient annotation until the whole batch has been idle for the lifetime,
+  // so earlier strokes do not vanish while later ones are still being drawn.
+  function refreshAnnotationExpiry(): void {
+    clearAnnotationExpiry();
+    const hasTransient = [...annotations.values()].some((entry) => !entry.item.keep);
+    if (!hasTransient) return;
+    annotationExpiryTimer = window.setTimeout(() => {
+      annotationExpiryTimer = null;
+      for (const [id, entry] of [...annotations.entries()]) {
+        if (!entry.item.keep) annotations.delete(id);
+      }
+      renderAnnotations();
+    }, ANNOTATION_LIFETIME_MS);
+  }
+  function applyAnnotationEvent(ev: any): void {
+    if (ev.clear) { clearAnnotations(); return; }
+    if (ev.removeId) {
+      annotations.delete(String(ev.removeId));
+      refreshAnnotationExpiry();
+      renderAnnotations();
+      return;
+    }
+    const item = ev.annotation as HudAnnotation | null | undefined;
+    if (!item || !item.id) return;
+    annotations.set(item.id, { item, timer: null });
+    refreshAnnotationExpiry();
+    renderAnnotations();
+  }
+  function renderAnnotations(): void {
+    annotationLayer.replaceChildren();
+    if (annotations.size === 0) return;
+    const { width: cssW, height: cssH } = monitorCssSize(m);
+    const items = [...annotations.values()]
+      .map((entry) => entry.item)
+      .filter((item) => annotationVisibleOnMonitor(m, item));
+    if (items.length === 0) return;
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "hud-ann-svg");
+    svg.setAttribute("viewBox", `0 0 ${cssW} ${cssH}`);
+    const defs = document.createElementNS(svgNS, "defs");
+    svg.append(defs);
+    type PendingNote = { el: HTMLElement; x: number; y: number };
+    const notes: PendingNote[] = [];
+    let markerSeq = 0;
+    const defaultAnchor = () => (pos && isOnMonitor(m, pos) ? pos : { x: cssW / 2, y: cssH / 2 });
+    const addLabel = (text: string, x: number, y: number, color: string) => {
+      const pill = h("div", { class: "hud-ann-note hud-ann-label" },
+        h("span", { class: "hud-ann-dot" }), h("span", {}, text));
+      pill.style.setProperty("--ann-accent", color);
+      notes.push({ el: pill, x, y: y - 26 });
+    };
+    for (const item of items) {
+      const shape = String(item.shape || "").toLowerCase();
+      const color = annotationColor(item.color);
+      const width = typeof item.strokeWidth === "number" && item.strokeWidth > 0 ? item.strokeWidth : undefined;
+      const pts = (item.points ?? []).map((p) => toLocal(p.x, p.y));
+      if (shape === "box" || shape === "highlight" || shape === "ellipse") {
+        const isHighlight = shape === "highlight";
+        if (pts.length < 2) continue;
+        const x = Math.min(pts[0].x, pts[1].x);
+        const y = Math.min(pts[0].y, pts[1].y);
+        const w = Math.max(2, Math.abs(pts[1].x - pts[0].x));
+        const hgt = Math.max(2, Math.abs(pts[1].y - pts[0].y));
+        if (shape === "ellipse") {
+          const el = document.createElementNS(svgNS, "ellipse");
+          el.setAttribute("cx", String(x + w / 2));
+          el.setAttribute("cy", String(y + hgt / 2));
+          el.setAttribute("rx", String(w / 2 + 8));
+          el.setAttribute("ry", String(hgt / 2 + 8));
+          el.setAttribute("fill", isHighlight ? color : "none");
+          el.setAttribute("fill-opacity", isHighlight ? "0.18" : "0");
+          el.setAttribute("stroke", color);
+          el.setAttribute("stroke-width", String(width ?? 3));
+          svg.append(el);
+        } else {
+          const rect = document.createElementNS(svgNS, "rect");
+          rect.setAttribute("x", String(x - 4));
+          rect.setAttribute("y", String(y - 4));
+          rect.setAttribute("width", String(w + 8));
+          rect.setAttribute("height", String(hgt + 8));
+          rect.setAttribute("rx", "6");
+          rect.setAttribute("fill", color);
+          rect.setAttribute("fill-opacity", isHighlight ? "0.20" : "0.06");
+          rect.setAttribute("stroke", color);
+          rect.setAttribute("stroke-width", String(width ?? (isHighlight ? 2 : 3)));
+          svg.append(rect);
+        }
+        if (item.label) addLabel(String(item.label), x, y, color);
+      } else if (shape === "circle") {
+        if (pts.length < 1) continue;
+        const radius = Math.max(6, (item.radius ?? 40) / (m.scale || 1));
+        const el = document.createElementNS(svgNS, "ellipse");
+        el.setAttribute("cx", String(pts[0].x));
+        el.setAttribute("cy", String(pts[0].y));
+        el.setAttribute("rx", String(radius));
+        el.setAttribute("ry", String(radius));
+        el.setAttribute("fill", color);
+        el.setAttribute("fill-opacity", "0.05");
+        el.setAttribute("stroke", color);
+        el.setAttribute("stroke-width", String(width ?? 3));
+        svg.append(el);
+        if (item.label) addLabel(String(item.label), pts[0].x - radius, pts[0].y - radius, color);
+      } else if (shape === "line" || shape === "arrow") {
+        if (pts.length < 2) continue;
+        const line = document.createElementNS(svgNS, "line");
+        line.setAttribute("x1", String(pts[0].x));
+        line.setAttribute("y1", String(pts[0].y));
+        line.setAttribute("x2", String(pts[1].x));
+        line.setAttribute("y2", String(pts[1].y));
+        line.setAttribute("stroke", color);
+        line.setAttribute("stroke-width", String(width ?? 3.5));
+        line.setAttribute("stroke-linecap", "round");
+        if (shape === "arrow") {
+          const markerId = `hud-arrow-${markerSeq++}`;
+          const marker = document.createElementNS(svgNS, "marker");
+          marker.setAttribute("id", markerId);
+          marker.setAttribute("markerWidth", "10");
+          marker.setAttribute("markerHeight", "8");
+          marker.setAttribute("refX", "8");
+          marker.setAttribute("refY", "4");
+          marker.setAttribute("orient", "auto-start-reverse");
+          const head = document.createElementNS(svgNS, "polygon");
+          head.setAttribute("points", "0 0, 10 4, 0 8");
+          head.setAttribute("fill", color);
+          marker.append(head);
+          defs.append(marker);
+          line.setAttribute("marker-end", `url(#${markerId})`);
+        }
+        svg.append(line);
+        if (item.label) addLabel(String(item.label), pts[0].x, pts[0].y, color);
+      } else if (shape === "stroke" || shape === "pen" || shape === "marker") {
+        if (pts.length < 2) continue;
+        const path = document.createElementNS(svgNS, "path");
+        path.setAttribute("d", pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" "));
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", color);
+        path.setAttribute("stroke-width", String(width ?? (shape === "marker" ? 16 : 3.5)));
+        path.setAttribute("stroke-linecap", "round");
+        path.setAttribute("stroke-linejoin", "round");
+        if (shape === "marker") path.setAttribute("stroke-opacity", "0.45");
+        svg.append(path);
+        if (item.label) addLabel(String(item.label), pts[0].x, pts[0].y, color);
+      } else if (shape === "label") {
+        if (!item.text) continue;
+        const p = pts[0] ?? defaultAnchor();
+        addLabel(String(item.text), p.x, p.y, color);
+      } else if (shape === "card") {
+        if (!item.text) continue;
+        const p = pts[0] ?? defaultAnchor();
+        const card = h("div", { class: "hud-ann-note hud-ann-card" },
+          h("div", { class: "hud-ann-head" }, h("span", { class: "hud-ann-dot" }), h("span", {}, "OpenDive")),
+          h("div", { class: "hud-ann-text" }, String(item.text)));
+        card.style.setProperty("--ann-accent", color);
+        notes.push({ el: card, x: p.x + 18, y: p.y + 16 });
+      } else if (shape === "text") {
+        if (!item.text) continue;
+        const p = pts[0] ?? defaultAnchor();
+        const note = h("div", { class: "hud-ann-note hud-ann-text" },
+          h("span", { class: "hud-ann-dot" }), h("span", {}, String(item.text)));
+        note.style.setProperty("--ann-accent", color);
+        notes.push({ el: note, x: p.x + 18, y: p.y + 16 });
+      }
+    }
+    annotationLayer.append(svg);
+    for (const pending of notes) {
+      annotationLayer.append(pending.el);
+      const nw = pending.el.offsetWidth || 220;
+      const nh = pending.el.offsetHeight || 44;
+      pending.el.style.left = Math.max(8, Math.min(pending.x, Math.max(8, cssW - nw - 8))) + "px";
+      pending.el.style.top = Math.max(8, Math.min(pending.y, Math.max(8, cssH - nh - 8))) + "px";
+    }
+  }
   function applyCursor(ev: any): void {
     if (!ev || !ev.active) { hideAll(); return; }
     const hasPoint = typeof ev.x === "number" && typeof ev.y === "number";
@@ -2763,11 +2954,17 @@ async function initLiveHud(): Promise<void> {
       applyCursor(ev);
     } else if (ev.type === "agent_question") {
       applyQuestion(ev);
+    } else if (ev.type === "screen_annotation") {
+      applyAnnotationEvent(ev);
     } else if (ev.type === "dictation" && ev.scope === "question") {
       applyQuestionDictation(ev);
     } else if (ev.type === "task_action_result") {
       applyResult(ev);
+    } else if (ev.type === "task_created") {
+      // A new task starts with a clean overlay; previous drawings were transient.
+      clearAnnotations();
     } else if (ev.type === "task_finished" || ev.type === "emergency_stop") {
+      if (ev.type === "emergency_stop" && ev.active) clearAnnotations();
       hideAll();
     } else if (ev.type === "task_state_changed" && ["completed", "failed", "cancelled"].includes(ev.state)) {
       hideAll();

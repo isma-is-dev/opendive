@@ -1093,11 +1093,8 @@ fn non_password_value(is_password: bool, value: Option<String>) -> Option<String
     }
 }
 
-fn node_from_element(element: &IUIAutomationElement, depth: u32) -> AxNode {
-    let control_type = unsafe { element.CurrentControlType() }
-        .map(|c| c.0)
-        .unwrap_or(0);
-    let bounds = unsafe { element.CurrentBoundingRectangle() }
+fn element_bounds_of(element: &IUIAutomationElement) -> Option<Rect> {
+    unsafe { element.CurrentBoundingRectangle() }
         .ok()
         .and_then(|r| {
             let w = r.right - r.left;
@@ -1107,7 +1104,28 @@ fn node_from_element(element: &IUIAutomationElement, depth: u32) -> AxNode {
             } else {
                 None
             }
-        });
+        })
+}
+
+fn element_bounds(window_id: u64, runtime_id: &str) -> PlatformResult<Option<Rect>> {
+    let (_com, _automation, element) = locate_element(window_id, runtime_id)?;
+    Ok(element_bounds_of(&element))
+}
+
+fn focused_element_bounds() -> PlatformResult<Option<Rect>> {
+    let _com = ComGuard::init();
+    let automation = create_uia()?;
+    match unsafe { automation.GetFocusedElement() } {
+        Ok(element) => Ok(element_bounds_of(&element)),
+        Err(_) => Ok(None),
+    }
+}
+
+fn node_from_element(element: &IUIAutomationElement, depth: u32) -> AxNode {
+    let control_type = unsafe { element.CurrentControlType() }
+        .map(|c| c.0)
+        .unwrap_or(0);
+    let bounds = element_bounds_of(element);
     let automation_id = unsafe { element.CurrentAutomationId() }
         .map(bstr_string)
         .ok()
@@ -2193,6 +2211,19 @@ impl PlatformBackend for WindowsBackend {
         let mut result = run_blocking(move || focus_element(window_id, &runtime_id)).await?;
         result.duration_ms = start.elapsed().as_millis() as u64;
         Ok(result)
+    }
+
+    async fn element_bounds(
+        &self,
+        window_id: u64,
+        runtime_id: &str,
+    ) -> PlatformResult<Option<Rect>> {
+        let runtime_id = runtime_id.to_string();
+        run_blocking(move || element_bounds(window_id, &runtime_id)).await
+    }
+
+    async fn focused_element_bounds(&self) -> PlatformResult<Option<Rect>> {
+        run_blocking(focused_element_bounds).await
     }
 
     async fn read_clipboard(&self) -> PlatformResult<String> {

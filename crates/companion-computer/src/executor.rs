@@ -232,6 +232,86 @@ fn cursor_info(
     }
 }
 
+async fn window_bounds_for(
+    backend: &Arc<dyn PlatformBackend>,
+    window_id: u64,
+) -> Option<companion_protocol::Rect> {
+    backend
+        .windows()
+        .await
+        .ok()?
+        .into_iter()
+        .find(|w| w.id == window_id)
+        .map(|w| w.bounds)
+}
+
+async fn active_window_bounds(
+    backend: &Arc<dyn PlatformBackend>,
+) -> Option<companion_protocol::Rect> {
+    backend
+        .active_window()
+        .await
+        .ok()
+        .flatten()
+        .map(|w| w.bounds)
+}
+
+/// Best-effort physical screen point the visible agent cursor should point to
+/// when an action has no explicit coordinates (semantic focus/invoke/value,
+/// typing into the focused control, or window focusing). Without this the HUD
+/// pins the cursor at the monitor centre and never moves for semantic actions.
+async fn resolve_cursor_target(
+    backend: &Arc<dyn PlatformBackend>,
+    action: &Action,
+) -> Option<(i32, i32)> {
+    let rect = match action {
+        Action::InvokeElement {
+            window_id,
+            runtime_id,
+        }
+        | Action::SetElementValue {
+            window_id,
+            runtime_id,
+            ..
+        }
+        | Action::FocusElement {
+            window_id,
+            runtime_id,
+        } => match backend
+            .element_bounds(*window_id, runtime_id)
+            .await
+            .ok()
+            .flatten()
+        {
+            Some(rect) => Some(rect),
+            None => window_bounds_for(backend, *window_id).await,
+        },
+        Action::TypeText { .. } | Action::PressKeys { .. } => {
+            match backend.focused_element_bounds().await.ok().flatten() {
+                Some(rect) => Some(rect),
+                None => active_window_bounds(backend).await,
+            }
+        }
+        Action::Scroll { x, y, .. } if x.is_none() || y.is_none() => {
+            match backend.focused_element_bounds().await.ok().flatten() {
+                Some(rect) => Some(rect),
+                None => active_window_bounds(backend).await,
+            }
+        }
+        Action::FocusWindow { window_id }
+        | Action::MoveWindow { window_id, .. }
+        | Action::MinimizeWindow { window_id }
+        | Action::MaximizeWindow { window_id }
+        | Action::CloseWindow { window_id } => window_bounds_for(backend, *window_id).await,
+        _ => None,
+    }?;
+    if rect.area() > 0 {
+        Some(rect.center())
+    } else {
+        None
+    }
+}
+
 /// Actions that interact with mutable UI state and therefore require the
 /// observation context to still be fresh.
 pub fn requires_fresh_context(action: &Action) -> bool {
@@ -575,7 +655,13 @@ impl Executor {
 
         // 6b. Publish the visible agent cursor / action caption and give the
         // user a moment to follow modifying actions on the Live HUD.
-        let (kind, cx, cy, tx, ty) = cursor_info(action);
+        let (kind, mut cx, mut cy, tx, ty) = cursor_info(action);
+        if (cx.is_none() || cy.is_none()) && self.events.is_some() {
+            if let Some((x, y)) = resolve_cursor_target(&self.backend, action).await {
+                cx = Some(x);
+                cy = Some(y);
+            }
+        }
         if let Some(bus) = &self.events {
             bus.publish(CompanionEvent::AgentCursor {
                 active: true,

@@ -7,6 +7,27 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
 
 ### Added
 
+- **On-screen annotations, drawings and speech bubbles (`annotate` tool):**
+  the planner can now draw non-destructively directly on the transparent Live
+  HUD overlay instead of opening Paint or another app. New `annotate` planner
+  tool + `ScreenAnnotation` protocol event support `box`, `highlight`,
+  `circle`, `ellipse`, `line`, `arrow`, freehand `stroke`/`pen`/`marker`,
+  `label`, `card` (OpenDive speech-bubble card), `text`, `erase` and
+  `clear`; shapes/arrows/labels/cards can target a real UI element with
+  `window_id`+`runtime_id` from `read_accessibility_tree` (resolved through
+  the new backend `element_bounds`), or use physical pixels / optional
+  `relative=true` 0..1000 coordinates for sketches. HUD windows render SVG
+  shapes with per-annotation colours, arrowheads, labels and clamped DOM
+  cards/text in every monitor's local coordinates, batch-expire transient
+  annotations 12 s after the last stroke (so multi-stroke sketches stay
+  together), keep `keep=true` drawings until cleared, and clear on new task
+  or emergency stop. The planner prompt explicitly forbids opening Paint for
+  drawings and directs questions to `ask_user` and phrases to `card`.
+  Verified with the real OpenCode Go DeepSeek model through
+  `opendive --mock live "dibuja un gato en la pantalla con el lápiz"`
+  (emitted 9 `pen` strokes) and a bubble+arrow request (emitted `card` and
+  `arrow`). Covered by 27 planner unit tests, 13 agent-loop tests,
+  annotation resolver tests and 36 desktop tests.
 - **OpenCode V2 provider** (`companion-opencode/src/provider.rs`): stream chat
   and Live planner requests through the local OpenCode service using free
   models. Each request creates a temporary session **bound to the requested
@@ -230,6 +251,18 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
 
 ### Fixed
 
+- **Live HUD agent cursor stayed at the monitor centre:** semantic actions
+  (`focus_element`, `invoke_element`, `set_element_value`), keyboard actions
+  (`type_text`, `press_keys`), coordinate-less scrolls and window actions
+  (`focus_window`, `move_window`, minimize/maximize/close) published
+  `agent_cursor` events without coordinates, so the overlay pinned the cursor
+  at the monitor centre and never moved. `PlatformBackend` now exposes
+  best-effort `element_bounds` and `focused_element_bounds` (implemented on
+  Windows via UIA `CurrentBoundingRectangle`/`GetFocusedElement` and on the
+  mock backend from its accessibility tree), and the executor resolves the
+  target element/focused control/window rect centre before publishing
+  `AgentCursor`. The HUD cursor now follows the focused element/field the
+  agent is typing into or invoking instead of staying centred.
 - **Unified assistant routing (no more "I can't control the browser"):**
   every non-attachment message in the chat, overlay and voice paths is now
   offered to the desktop agent first (`start_live`: deterministic intents or

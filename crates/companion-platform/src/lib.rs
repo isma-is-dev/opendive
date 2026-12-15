@@ -7,7 +7,7 @@
 use async_trait::async_trait;
 use companion_protocol::{
     ActionResult, AxTree, AxTreeOptions, CaptureRequest, FileHit, MonitorInfo, MouseButton,
-    PlatformCapabilities, ProcessInfo, ScreenFrame, SystemInfo, WindowInfo,
+    PlatformCapabilities, ProcessInfo, Rect, ScreenFrame, SystemInfo, WindowInfo,
 };
 use thiserror::Error;
 
@@ -83,6 +83,23 @@ pub trait PlatformBackend: Send + Sync {
     ) -> PlatformResult<ActionResult>;
     async fn focus_element(&self, window_id: u64, runtime_id: &str)
         -> PlatformResult<ActionResult>;
+
+    /// Best-effort screen bounds (physical pixels) of a semantic UI element.
+    /// Used by the Live HUD to move the visible agent cursor to the element
+    /// the agent is focusing/invoking/typing into. Backends may return None.
+    async fn element_bounds(
+        &self,
+        _window_id: u64,
+        _runtime_id: &str,
+    ) -> PlatformResult<Option<Rect>> {
+        Ok(None)
+    }
+
+    /// Best-effort screen bounds (physical pixels) of the currently focused
+    /// UI element (for keyboard actions whose target is implicit focus).
+    async fn focused_element_bounds(&self) -> PlatformResult<Option<Rect>> {
+        Ok(None)
+    }
 
     // Clipboard and files
     async fn read_clipboard(&self) -> PlatformResult<String>;

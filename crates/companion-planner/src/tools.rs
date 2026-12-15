@@ -2,10 +2,27 @@ use companion_models::ToolSpec;
 use companion_protocol::{Action, MouseButton, Rect};
 use serde_json::{json, Value};
 
+/// A parsed non-destructive screen annotation request (the `annotate` tool).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnotationSpec {
+    pub shape: String,
+    pub points: Vec<(f64, f64)>,
+    pub radius: Option<f64>,
+    pub text: Option<String>,
+    pub label: Option<String>,
+    pub color: Option<String>,
+    pub stroke_width: Option<f64>,
+    pub keep: bool,
+    pub relative: bool,
+    pub target: Option<(u64, String)>,
+    pub erase_id: Option<String>,
+}
+
 /// Result of interpreting one model tool call.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolCallOutcome {
     Action(Action),
+    Annotate(AnnotationSpec),
     Finish {
         summary: String,
         success: bool,
@@ -154,6 +171,37 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         "Speak a short message to the user through the configured text-to-speech engine.",
         json!({ "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"], "additionalProperties": false }),
     );
+    add(
+        "annotate",
+        "Draw or write directly on the user's screen overlay: point at UI elements, highlight/box/circle/arrow an element or region, sketch freehand ink, add labels/text or speech-bubble cards, erase or clear. Use this whenever the user asks you to draw, point, mark, circle, highlight, underline, write a phrase/bubble on screen or annotate something; NEVER open Paint or another drawing app for this. Coordinates are physical screen pixels. You can target a real element from read_accessibility_tree with window_id + runtime_id (works for box/highlight/ellipse/circle/arrow/label/card/text), or pass x,y,width,height (box/highlight/ellipse), x,y,radius (circle), x1,y1,x2,y2 (line/arrow), points [[x,y],...] (stroke/pen/marker; at least 2, max 64), or x,y,text (label/card/text; x,y optional for a default placement near the cursor). Set relative=true to give all coordinates as 0..1000 fractions of the primary monitor when you do not know the screen resolution. Use shape 'erase' with id to remove one drawing, or 'clear' to remove all. Colors: red, orange, yellow, green, cyan, blue, purple, pink, white or #RRGGBB.",
+        json!({
+            "type": "object",
+            "properties": {
+                "shape": { "type": "string", "enum": ["box", "highlight", "circle", "ellipse", "line", "arrow", "stroke", "pen", "marker", "label", "card", "text", "erase", "clear"] },
+                "x": { "type": "number" },
+                "y": { "type": "number" },
+                "width": { "type": "number" },
+                "height": { "type": "number" },
+                "radius": { "type": "number" },
+                "x1": { "type": "number" },
+                "y1": { "type": "number" },
+                "x2": { "type": "number" },
+                "y2": { "type": "number" },
+                "points": { "type": "array", "maxItems": 64, "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } } },
+                "text": { "type": "string" },
+                "label": { "type": "string" },
+                "color": { "type": "string" },
+                "stroke_width": { "type": "number" },
+                "keep": { "type": "boolean" },
+                "relative": { "type": "boolean" },
+                "window_id": { "type": "integer" },
+                "runtime_id": { "type": "string" },
+                "id": { "type": "string" }
+            },
+            "required": ["shape"],
+            "additionalProperties": false
+        }),
+    );
     add("guide", "Switch to Guide Mode and show visual annotations (highlight/arrow/circle) explaining how the user can perform an instruction themselves, without controlling the computer.", json!({ "type": "object", "properties": { "instruction": { "type": "string" } }, "required": ["instruction"], "additionalProperties": false }));
     add(
         "ask_user",
@@ -212,6 +260,238 @@ fn opt_u64(args: &Value, key: &str) -> Result<Option<u64>, String> {
     }
 }
 
+fn opt_f64(args: &Value, key: &str) -> Result<Option<f64>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .map(Some)
+            .ok_or_else(|| format!("argument '{key}' must be a finite number")),
+    }
+}
+
+fn parse_annotation(object: &Value) -> Result<AnnotationSpec, String> {
+    let raw = get_str(object, "shape")?.trim().to_lowercase();
+    let shape = match raw.as_str() {
+        "rect" | "rectangle" => "box",
+        "oval" => "ellipse",
+        "polyline" => "stroke",
+        "highlighter" => "marker",
+        "callout" | "bubble" | "speech" => "card",
+        "eraser" => "erase",
+        other => other,
+    };
+    let allowed = [
+        "box",
+        "highlight",
+        "circle",
+        "ellipse",
+        "line",
+        "arrow",
+        "stroke",
+        "pen",
+        "marker",
+        "label",
+        "card",
+        "text",
+        "erase",
+        "clear",
+    ];
+    if !allowed.contains(&shape) {
+        return Err(format!("unknown annotation shape '{raw}'"));
+    }
+    let mut spec = AnnotationSpec {
+        shape: shape.to_string(),
+        points: Vec::new(),
+        radius: None,
+        text: None,
+        label: None,
+        color: None,
+        stroke_width: None,
+        keep: false,
+        relative: false,
+        target: None,
+        erase_id: None,
+    };
+    if shape == "clear" {
+        return Ok(spec);
+    }
+    if shape == "erase" {
+        spec.erase_id = opt_str(object, "id").map(|s| s.trim().to_string());
+        return Ok(spec);
+    }
+    let window_id = opt_u64(object, "window_id")?;
+    let runtime_id = opt_str(object, "runtime_id").filter(|s| !s.trim().is_empty());
+    match (window_id, runtime_id) {
+        (Some(id), Some(rid)) => spec.target = Some((id, rid)),
+        (None, None) => {}
+        _ => {
+            return Err("annotate needs both window_id and runtime_id to target an element".into())
+        }
+    }
+    let has_target = spec.target.is_some();
+    spec.relative = object
+        .get("relative")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    spec.keep = object
+        .get("keep")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if let Some(color) = opt_str(object, "color") {
+        let c = color.trim().to_lowercase();
+        if !c.is_empty() {
+            let names = [
+                "red", "orange", "yellow", "green", "mint", "teal", "cyan", "blue", "indigo",
+                "purple", "pink", "brown", "gray", "white", "black",
+            ];
+            let hex = c.strip_prefix('#').is_some_and(|h| {
+                h.chars().all(|ch| ch.is_ascii_hexdigit()) && (h.len() == 6 || h.len() == 8)
+            });
+            if names.contains(&c.as_str()) || hex {
+                spec.color = Some(c);
+            } else {
+                return Err(format!(
+                    "unknown color '{color}': use a color name or #RRGGBB"
+                ));
+            }
+        }
+    }
+    if let Some(w) = opt_f64(object, "stroke_width")? {
+        if !(1.0..=24.0).contains(&w) {
+            return Err("stroke_width must be between 1 and 24".into());
+        }
+        spec.stroke_width = Some(w);
+    }
+    if let Some(label) = opt_str(object, "label") {
+        let label = label.trim();
+        if !label.is_empty() {
+            if label.chars().count() > 120 || label.chars().any(|ch| ch.is_control()) {
+                return Err(
+                    "annotation label must be one line of at most 120 printable characters".into(),
+                );
+            }
+            spec.label = Some(label.to_string());
+        }
+    }
+    if let Some(text) = opt_str(object, "text") {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            let limit = match shape {
+                "card" => 600u32,
+                "text" => 240u32,
+                _ => 160u32,
+            };
+            if trimmed.chars().count() > limit as usize {
+                return Err(format!("annotation text is longer than {limit} characters"));
+            }
+            if shape != "card" && shape != "text" && trimmed.contains('\n') {
+                return Err("annotation text must be a single line".into());
+            }
+            if trimmed
+                .chars()
+                .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+            {
+                return Err("annotation text contains control characters".into());
+            }
+            spec.text = Some(trimmed.to_string());
+        }
+    }
+    let x = opt_f64(object, "x")?;
+    let y = opt_f64(object, "y")?;
+    match shape {
+        "box" | "highlight" | "ellipse" => {
+            if !has_target {
+                let (Some(x), Some(y)) = (x, y) else {
+                    return Err(format!("shape '{shape}' requires x, y, width and height"));
+                };
+                let w = opt_f64(object, "width")?
+                    .ok_or_else(|| format!("shape '{shape}' requires width"))?;
+                let h = opt_f64(object, "height")?
+                    .ok_or_else(|| format!("shape '{shape}' requires height"))?;
+                if w.abs() < 1.0 || h.abs() < 1.0 {
+                    return Err(format!(
+                        "shape '{shape}' needs a non-empty width and height"
+                    ));
+                }
+                spec.points = vec![(x, y), (x + w, y + h)];
+            }
+        }
+        "circle" => {
+            if !has_target {
+                let (Some(x), Some(y)) = (x, y) else {
+                    return Err("shape 'circle' requires x, y and radius".into());
+                };
+                let r = opt_f64(object, "radius")?
+                    .ok_or_else(|| "shape 'circle' requires radius".to_string())?;
+                if r <= 0.0 {
+                    return Err("shape 'circle' radius must be positive".into());
+                }
+                spec.points = vec![(x, y)];
+                spec.radius = Some(r);
+            }
+        }
+        "line" | "arrow" => {
+            if !(has_target && shape == "arrow") {
+                let x1 =
+                    opt_f64(object, "x1")?.ok_or_else(|| format!("shape '{shape}' requires x1"))?;
+                let y1 =
+                    opt_f64(object, "y1")?.ok_or_else(|| format!("shape '{shape}' requires y1"))?;
+                let x2 =
+                    opt_f64(object, "x2")?.ok_or_else(|| format!("shape '{shape}' requires x2"))?;
+                let y2 =
+                    opt_f64(object, "y2")?.ok_or_else(|| format!("shape '{shape}' requires y2"))?;
+                spec.points = vec![(x1, y1), (x2, y2)];
+            }
+        }
+        "stroke" | "pen" | "marker" => {
+            let raw_points = object
+                .get("points")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| format!("shape '{shape}' requires points [[x,y], ...]"))?;
+            if raw_points.len() < 2 {
+                return Err(format!("shape '{shape}' needs at least two points"));
+            }
+            if raw_points.len() > 64 {
+                return Err("shape points are limited to 64".into());
+            }
+            for p in raw_points {
+                let arr = p
+                    .as_array()
+                    .filter(|a| a.len() == 2)
+                    .ok_or_else(|| "each point must be [x, y]".to_string())?;
+                let px = arr[0]
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| "point x must be a number".to_string())?;
+                let py = arr[1]
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| "point y must be a number".to_string())?;
+                spec.points.push((px, py));
+            }
+        }
+        "label" | "card" | "text" => {
+            if spec
+                .text
+                .as_deref()
+                .map(|t| t.trim().is_empty())
+                .unwrap_or(true)
+            {
+                return Err(format!("shape '{shape}' requires non-empty text"));
+            }
+            if !has_target && (x.is_some() || y.is_some()) {
+                let (Some(x), Some(y)) = (x, y) else {
+                    return Err("annotation placement needs both x and y".into());
+                };
+                spec.points = vec![(x, y)];
+            }
+        }
+        _ => {}
+    }
+    Ok(spec)
+}
 /// Parse a model tool call into a typed outcome. Malformed arguments produce
 /// `ToolCallOutcome::Invalid` and are never executed.
 pub fn parse_tool_call(name: &str, args: &Value) -> ToolCallOutcome {
@@ -238,6 +518,7 @@ pub fn parse_tool_call(name: &str, args: &Value) -> ToolCallOutcome {
         }
     };
     let result: Result<ToolCallOutcome, String> = (|| match name {
+        "annotate" => parse_annotation(&object).map(ToolCallOutcome::Annotate),
         "finish_task" => {
             let summary = get_str(&object, "summary")?.to_string();
             let success = object
@@ -469,6 +750,54 @@ mod tests {
             assert_eq!(spec.parameters["type"], "object", "{} schema", spec.name);
             assert!(!spec.description.is_empty());
         }
+    }
+
+    #[test]
+    fn parses_screen_annotation_tool_calls() {
+        let target = parse_tool_call(
+            "annotate",
+            &json!({"shape": "highlight", "window_id": 100, "runtime_id": "42,11", "label": "Buscar", "color": "yellow"}),
+        );
+        let ToolCallOutcome::Annotate(spec) = target else {
+            panic!("expected annotate")
+        };
+        assert_eq!(spec.shape, "highlight");
+        assert_eq!(spec.target, Some((100, "42,11".into())));
+        assert_eq!(spec.label.as_deref(), Some("Buscar"));
+        assert_eq!(spec.color.as_deref(), Some("yellow"));
+
+        let pen = parse_tool_call(
+            "annotate",
+            &json!({"shape": "pen", "relative": true, "points": [[100, 200], [150, 250], [200, 200]], "color": "#ff5a52"}),
+        );
+        let ToolCallOutcome::Annotate(spec) = pen else {
+            panic!("expected annotate")
+        };
+        assert!(spec.relative);
+        assert_eq!(spec.points.len(), 3);
+
+        let card = parse_tool_call(
+            "annotate",
+            &json!({"shape": "bubble", "text": "Hola!", "x": 10, "y": 20}),
+        );
+        let ToolCallOutcome::Annotate(spec) = card else {
+            panic!("expected annotate")
+        };
+        assert_eq!(spec.shape, "card");
+        assert_eq!(spec.points, vec![(10.0, 20.0)]);
+
+        assert!(matches!(
+            parse_tool_call("annotate", &json!({"shape": "clear"})),
+            ToolCallOutcome::Annotate(AnnotationSpec { shape, .. }) if shape == "clear"
+        ));
+        assert!(matches!(
+            parse_tool_call("annotate", &json!({"shape": "box", "x": 1})),
+            ToolCallOutcome::Invalid { .. }
+        ));
+        assert!(matches!(
+            parse_tool_call("annotate", &json!({"shape": "pen", "points": [[1, 2]]})),
+            ToolCallOutcome::Invalid { .. }
+        ));
     }
 
     #[test]
