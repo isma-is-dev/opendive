@@ -2730,7 +2730,7 @@ async function initLiveHud(): Promise<void> {
     // Animate the line extending towards the drop point.
     const started = performance.now();
     const step = () => {
-      const p = Math.min(1, (performance.now() - started) / 420);
+      const p = Math.min(1, (performance.now() - started) / 110);
       trailLine.setAttribute("x2", String(a.x + (b.x - a.x) * p));
       trailLine.setAttribute("y2", String(a.y + (b.y - a.y) * p));
       if (p < 1 && trailTimer !== null) window.requestAnimationFrame(step);
@@ -2832,6 +2832,7 @@ async function initLiveHud(): Promise<void> {
     caption.className = "hud-caption";
     hideQuestion();
     showCursor(false);
+    pos = null;
     currentActionId = null;
   }
   function renderCaption(kind: string, label: string, result?: { ok: boolean }): void {
@@ -3042,7 +3043,7 @@ async function initLiveHud(): Promise<void> {
     if (!ev || !ev.active) { hideAll(); return; }
     const hasPoint = typeof ev.x === "number" && typeof ev.y === "number";
     const hasTarget = typeof ev.toX === "number" && typeof ev.toY === "number";
-    const from = hasPoint ? toLocal(ev.x, ev.y) : pos;
+    const from = hasPoint ? toLocal(ev.x, ev.y) : null;
     // Only the HUD on the monitor that owns the action shows the cursor and
     // caption; actions without coordinates show on the monitor with the
     // cursor or on the primary monitor.
@@ -3051,6 +3052,7 @@ async function initLiveHud(): Promise<void> {
       clearTimers();
       caption.className = "hud-caption";
       showCursor(false);
+      pos = null;
       currentActionId = null;
       return;
     }
@@ -3064,25 +3066,20 @@ async function initLiveHud(): Promise<void> {
     if (from && onMonitor(from)) {
       place(from);
       showCursor(true);
-    } else if (!pos) {
-      // Action without coordinates (typing, opening an app…): pin the cursor
-      // at the monitor centre so the caption still has a visible anchor.
-      place({ x: W / 2, y: H / 2 });
-      showCursor(true);
     } else {
-      showCursor(true);
+      // Keep the caption without inventing a target on the desktop.
+      showCursor(false);
     }
     if (lastKind === "drag" && from && to && onMonitor(to)) {
       ripple(from, "action");
       showTimer = window.setTimeout(() => {
         place(to);
         drawTrail(from, to);
-        window.setTimeout(() => ripple(to, "action"), 360);
-        showTimer = null;
-      }, 300);
+        showTimer = window.setTimeout(() => { ripple(to, "action"); showTimer = null; }, 100);
+      }, 80);
     } else if (from && (lastKind === "click" || lastKind === "scroll" || lastKind === "move")) {
       if (lastKind !== "move") {
-        showTimer = window.setTimeout(() => { ripple(from, "action"); showTimer = null; }, 320);
+        showTimer = window.setTimeout(() => { ripple(from, "action"); showTimer = null; }, 100);
       }
     }
   }
@@ -3109,7 +3106,13 @@ async function initLiveHud(): Promise<void> {
       applyResult(ev);
     } else if (ev.type === "task_created") {
       // A new task starts with a clean overlay; previous drawings were transient.
+      hideAll();
       clearAnnotations();
+    } else if ((ev.type === "task_finished" || ev.type === "task_state_changed")
+      && ev.state === "completed" && currentActionId) {
+      // Leave the final destination and result visible for one beat.
+      clearTimers();
+      showTimer = window.setTimeout(hideAll, 550);
     } else if (ev.type === "task_finished" || ev.type === "emergency_stop") {
       if (ev.type === "emergency_stop" && ev.active) clearAnnotations();
       hideAll();

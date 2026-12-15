@@ -657,7 +657,12 @@ impl Executor {
         // user a moment to follow modifying actions on the Live HUD.
         let (kind, mut cx, mut cy, tx, ty) = cursor_info(action);
         if (cx.is_none() || cy.is_none()) && self.events.is_some() {
-            if let Some((x, y)) = resolve_cursor_target(&self.backend, action).await {
+            if let Ok(Some((x, y))) = tokio::time::timeout(
+                std::time::Duration::from_millis(80),
+                resolve_cursor_target(&self.backend, action),
+            )
+            .await
+            {
                 cx = Some(x);
                 cy = Some(y);
             }
@@ -798,6 +803,52 @@ impl Executor {
 
         // 8. Postconditions and fresh observation token for the next step.
         let observation_after = self.observe_after(envelope).await;
+        // A key chord or a window change may have moved focus. Show the
+        // actual destination, keeping pointer actions at their input point.
+        if let Some(bus) = &self.events {
+            let focus = async {
+                match action {
+                    Action::MoveWindow { window_id, .. } | Action::MaximizeWindow { window_id } => {
+                        window_bounds_for(&self.backend, *window_id).await
+                    }
+                    Action::PressKeys { .. }
+                    | Action::FocusWindow { .. }
+                    | Action::FocusElement { .. }
+                    | Action::InvokeElement { .. }
+                    | Action::OpenApplication { .. }
+                    | Action::OpenPath { .. }
+                    | Action::MinimizeWindow { .. }
+                    | Action::CloseWindow { .. } => {
+                        match self.backend.focused_element_bounds().await.ok().flatten() {
+                            Some(bounds) if bounds.area() > 0 => Some(bounds),
+                            _ => active_window_bounds(&self.backend).await,
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            if let Ok(Some(bounds)) =
+                tokio::time::timeout(std::time::Duration::from_millis(80), focus).await
+            {
+                let (x, y) = bounds.center();
+                if bounds.area() > 0
+                    && (Some(x), Some(y)) != (cx, cy)
+                    && !self.emergency.is_triggered()
+                    && !options.cancel.as_ref().is_some_and(|c| c.is_cancelled())
+                {
+                    bus.publish(CompanionEvent::AgentCursor {
+                        active: true,
+                        kind: kind.to_string(),
+                        label: action.summary(),
+                        x: Some(x),
+                        y: Some(y),
+                        to_x: None,
+                        to_y: None,
+                        action_id: Some(envelope.action_id.clone()),
+                    });
+                }
+            }
+        }
         finish(
             ExecutionStatus::Completed,
             true,
