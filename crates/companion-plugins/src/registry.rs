@@ -152,11 +152,7 @@ impl PluginRegistry {
             .iter()
             .flat_map(|(plugin, manifest)| {
                 manifest.tools.iter().map(move |tool| {
-                    let name = format!(
-                        "plugin__{}__{}",
-                        sanitize(plugin),
-                        sanitize(&tool.name)
-                    );
+                    let name = format!("plugin__{}__{}", sanitize(plugin), sanitize(&tool.name));
                     serde_json::json!({
                         "type": "function",
                         "function": {
@@ -283,11 +279,9 @@ mod tests {
 
     #[test]
     fn get_and_validate_tool_call() {
-        let reg = PluginRegistry::from_manifests(vec![manifest_with(
-            "p",
-            &[("echo", "echo tool")],
-        )])
-        .unwrap();
+        let reg =
+            PluginRegistry::from_manifests(vec![manifest_with("p", &[("echo", "echo tool")])])
+                .unwrap();
         let decl = reg.validate_tool_call("p", "echo").unwrap();
         assert_eq!(decl.name, "echo");
         assert!(reg.validate_tool_call("p", "nope").is_err());
@@ -296,11 +290,9 @@ mod tests {
 
     #[test]
     fn to_action_rejects_unknown_tool() {
-        let reg = PluginRegistry::from_manifests(vec![manifest_with(
-            "p",
-            &[("echo", "echo tool")],
-        )])
-        .unwrap();
+        let reg =
+            PluginRegistry::from_manifests(vec![manifest_with("p", &[("echo", "echo tool")])])
+                .unwrap();
         assert!(matches!(
             reg.to_action("p", "nope", json!({})),
             Err(PluginError::UnknownTool(_))

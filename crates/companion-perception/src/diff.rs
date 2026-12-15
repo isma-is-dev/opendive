@@ -42,7 +42,12 @@ pub struct FrameDiffConfig {
 
 impl Default for FrameDiffConfig {
     fn default() -> Self {
-        Self { tile_size: 32, pixel_threshold: 24, changed_tile_fraction: 0.04, max_regions: 16 }
+        Self {
+            tile_size: 32,
+            pixel_threshold: 24,
+            changed_tile_fraction: 0.04,
+            max_regions: 16,
+        }
     }
 }
 
@@ -115,7 +120,13 @@ impl FrameDiffer {
         let mut tile_hashes = Vec::with_capacity((cols as usize) * (rows as usize));
         for row in 0..rows {
             for col in 0..cols {
-                tile_hashes.push(tile_hash(frame, tile_size, self.config.pixel_threshold, col, row));
+                tile_hashes.push(tile_hash(
+                    frame,
+                    tile_size,
+                    self.config.pixel_threshold,
+                    col,
+                    row,
+                ));
             }
         }
         let frame_hash = frame_hash(
@@ -126,7 +137,12 @@ impl FrameDiffer {
             tile_size,
             &tile_hashes,
         );
-        FrameSignature { width: frame.width, height: frame.height, tile_hashes, frame_hash }
+        FrameSignature {
+            width: frame.width,
+            height: frame.height,
+            tile_hashes,
+            frame_hash,
+        }
     }
 
     /// Compare `frame` against `previous` (if any).
@@ -146,8 +162,11 @@ impl FrameDiffer {
         });
         match previous {
             Some(prev) if comparable == Some(true) => {
-                for (index, (old, new)) in
-                    prev.tile_hashes.iter().zip(signature.tile_hashes.iter()).enumerate()
+                for (index, (old, new)) in prev
+                    .tile_hashes
+                    .iter()
+                    .zip(signature.tile_hashes.iter())
+                    .enumerate()
                 {
                     if old != new {
                         changed_tiles += 1;
@@ -162,8 +181,11 @@ impl FrameDiffer {
             }
             None => {}
         }
-        let changed_ratio =
-            if total_tiles == 0 { 0.0 } else { changed_tiles as f32 / total_tiles as f32 };
+        let changed_ratio = if total_tiles == 0 {
+            0.0
+        } else {
+            changed_tiles as f32 / total_tiles as f32
+        };
         let threshold = if self.config.changed_tile_fraction.is_finite() {
             self.config.changed_tile_fraction.clamp(0.0, 1.0)
         } else {
@@ -272,7 +294,12 @@ impl FrameDiffer {
                 }
             }
             for (start, end) in runs {
-                next_open.push(Region { row_start: row, row_end: row, col_start: start, col_end: end });
+                next_open.push(Region {
+                    row_start: row,
+                    row_end: row,
+                    col_start: start,
+                    col_end: end,
+                });
             }
             open = merge_overlapping(next_open);
         }
@@ -437,7 +464,10 @@ mod tests {
         assert!(!result.changed);
         assert_eq!(result.changed_tiles, 0);
         assert_eq!(result.changed_ratio, 0.0);
-        assert_eq!(d.signature(&before).tile_hashes, d.signature(&after).tile_hashes);
+        assert_eq!(
+            d.signature(&before).tile_hashes,
+            d.signature(&after).tile_hashes
+        );
     }
 
     #[test]
@@ -511,7 +541,10 @@ mod tests {
 
     #[test]
     fn max_regions_caps_the_output_without_changing_the_ratio() {
-        let d = FrameDiffer::new(FrameDiffConfig { max_regions: 1, ..FrameDiffConfig::default() });
+        let d = FrameDiffer::new(FrameDiffConfig {
+            max_regions: 1,
+            ..FrameDiffConfig::default()
+        });
         let before = test_support::frame(128, 96);
         let mut after = before.clone();
         test_support::draw_block(&mut after, 1, 1, 4, 4, 200);

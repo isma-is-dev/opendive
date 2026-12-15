@@ -65,7 +65,11 @@ pub struct OpenAiCompatibleGrounder {
 impl OpenAiCompatibleGrounder {
     /// `base_url` is the API root, e.g. `http://127.0.0.1:11434/v1`.
     pub fn new(base_url: String, api_key: Option<String>, model: String) -> Self {
-        Self { base_url: base_url.trim_end_matches('/').to_string(), api_key, model }
+        Self {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            api_key,
+            model,
+        }
     }
 
     fn completions_url(&self) -> String {
@@ -86,7 +90,9 @@ impl GroundingEngine for OpenAiCompatibleGrounder {
     ) -> Result<Vec<GroundingBox>, PerceptionError> {
         let instruction = instruction.trim();
         if instruction.is_empty() {
-            return Err(PerceptionError::InvalidInput("grounding instruction is empty".into()));
+            return Err(PerceptionError::InvalidInput(
+                "grounding instruction is empty".into(),
+            ));
         }
         let png = encode_png(frame)?;
         let image = base64::engine::general_purpose::STANDARD.encode(png);
@@ -111,9 +117,14 @@ impl GroundingEngine for OpenAiCompatibleGrounder {
                 }
             ]
         });
-        let response = http_post_json(&self.completions_url(), self.api_key.as_deref(), &body).await?;
+        let response =
+            http_post_json(&self.completions_url(), self.api_key.as_deref(), &body).await?;
         let content = extract_message_content(&response)?;
-        parse_boxes(&content, (frame.origin_x, frame.origin_y), (frame.width, frame.height))
+        parse_boxes(
+            &content,
+            (frame.origin_x, frame.origin_y),
+            (frame.width, frame.height),
+        )
     }
 }
 
@@ -161,7 +172,9 @@ pub fn parse_boxes(
         }
     };
     if raw.is_empty() {
-        return Err(PerceptionError::Grounding("grounder returned no boxes".into()));
+        return Err(PerceptionError::Grounding(
+            "grounder returned no boxes".into(),
+        ));
     }
 
     let (origin_x, origin_y) = frame_origin;
@@ -200,7 +213,9 @@ pub fn parse_boxes(
         });
     }
     if boxes.is_empty() {
-        return Err(PerceptionError::Grounding("grounder returned no usable boxes".into()));
+        return Err(PerceptionError::Grounding(
+            "grounder returned no usable boxes".into(),
+        ));
     }
     Ok(boxes)
 }
@@ -245,13 +260,19 @@ pub async fn locate_with_ocr(
 }
 
 fn normalize(text: &str) -> String {
-    text.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn strip_code_fences(content: &str) -> &str {
     let trimmed = content.trim();
     if let Some(rest) = trimmed.strip_prefix("```") {
-        let rest = rest.strip_prefix("json").or_else(|| rest.strip_prefix("JSON")).unwrap_or(rest);
+        let rest = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .unwrap_or(rest);
         let rest = rest.trim_start();
         if let Some(end) = rest.rfind("```") {
             return rest[..end].trim();
@@ -280,14 +301,16 @@ fn extract_message_content(value: &Value) -> Result<String, PerceptionError> {
                 }
             }
             if text.is_empty() {
-                Err(PerceptionError::Grounding("grounding response content has no text".into()))
+                Err(PerceptionError::Grounding(
+                    "grounding response content has no text".into(),
+                ))
             } else {
                 Ok(text)
             }
         }
-        Value::Null => {
-            Err(PerceptionError::Grounding("grounding response content is null".into()))
-        }
+        Value::Null => Err(PerceptionError::Grounding(
+            "grounding response content is null".into(),
+        )),
         other => Err(PerceptionError::Grounding(format!(
             "unexpected grounding content type: {other}"
         ))),
@@ -328,7 +351,8 @@ async fn http_post_json(
 
     let exchange = async {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut stream = tokio::net::TcpStream::connect((target.host.as_str(), target.port)).await?;
+        let mut stream =
+            tokio::net::TcpStream::connect((target.host.as_str(), target.port)).await?;
         stream.write_all(request.as_bytes()).await?;
         stream.write_all(&payload).await?;
         stream.flush().await?;
@@ -342,7 +366,10 @@ async fn http_post_json(
 
     let (status, response_body) = parse_http_response(&response)?;
     if !(200..300).contains(&status) {
-        let snippet: String = String::from_utf8_lossy(&response_body).chars().take(300).collect();
+        let snippet: String = String::from_utf8_lossy(&response_body)
+            .chars()
+            .take(300)
+            .collect();
         return Err(PerceptionError::Http(format!(
             "HTTP {status} from grounding endpoint: {snippet}"
         )));
@@ -358,7 +385,10 @@ struct HttpUrl {
 }
 
 fn parse_http_url(url: &str) -> Result<HttpUrl, PerceptionError> {
-    if url.chars().any(|character| character.is_control() || character.is_whitespace()) {
+    if url
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
         return Err(PerceptionError::InvalidInput(format!(
             "grounding endpoint URL '{url}' contains whitespace or control characters"
         )));
@@ -369,7 +399,9 @@ fn parse_http_url(url: &str) -> Result<HttpUrl, PerceptionError> {
         ))
     })?;
     if rest.is_empty() {
-        return Err(PerceptionError::InvalidInput("grounding endpoint URL is empty".into()));
+        return Err(PerceptionError::InvalidInput(
+            "grounding endpoint URL is empty".into(),
+        ));
     }
     let (authority, path) = match rest.find('/') {
         Some(index) => (&rest[..index], rest[index..].to_string()),
@@ -381,7 +413,12 @@ fn parse_http_url(url: &str) -> Result<HttpUrl, PerceptionError> {
         )));
     }
     let (host, port) = split_authority(authority)?;
-    Ok(HttpUrl { authority: authority.to_string(), host, port, path })
+    Ok(HttpUrl {
+        authority: authority.to_string(),
+        host,
+        port,
+        path,
+    })
 }
 
 fn split_authority(authority: &str) -> Result<(String, u16), PerceptionError> {
@@ -431,7 +468,9 @@ fn parse_http_response(response: &[u8]) -> Result<(u16, Vec<u8>), PerceptionErro
     let status = parts
         .next()
         .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| PerceptionError::Http(format!("malformed HTTP status line '{status_line}'")))?;
+        .ok_or_else(|| {
+            PerceptionError::Http(format!("malformed HTTP status line '{status_line}'"))
+        })?;
     let body = &response[header_end + 4..];
     let lower = headers.to_ascii_lowercase();
     let body = if lower.contains("transfer-encoding: chunked") {
@@ -485,7 +524,9 @@ mod tests {
     use crate::test_support;
 
     async fn spawn(app: Router) -> (String, tokio::task::JoinHandle<()>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let address = listener.local_addr().expect("addr");
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -535,7 +576,8 @@ mod tests {
         assert_eq!(boxes[0].rect, Rect::new(1, 2, 3, 4));
         assert_eq!(boxes[0].confidence, None);
 
-        let prose = "Here it is: [{\"label\":\"B\",\"x\":5,\"y\":5,\"width\":5,\"height\":5}] done.";
+        let prose =
+            "Here it is: [{\"label\":\"B\",\"x\":5,\"y\":5,\"width\":5,\"height\":5}] done.";
         let boxes = parse_boxes(prose, (0, 0), (100, 100)).expect("prose");
         assert_eq!(boxes[0].label, "B");
     }
@@ -551,7 +593,11 @@ mod tests {
             Err(PerceptionError::Grounding(_))
         ));
         assert!(matches!(
-            parse_boxes(r#"[{"label":"X","x":100,"y":0,"width":5,"height":5}]"#, (0, 0), (64, 48)),
+            parse_boxes(
+                r#"[{"label":"X","x":100,"y":0,"width":5,"height":5}]"#,
+                (0, 0),
+                (64, 48)
+            ),
             Err(PerceptionError::Grounding(_))
         ));
     }
@@ -562,7 +608,10 @@ mod tests {
         let (base_url, handle) = spawn(app).await;
         let grounder = OpenAiCompatibleGrounder::new(base_url, None, "mock-vlm".into());
         let frame = test_support::frame(64, 48);
-        let boxes = grounder.locate(&frame, "the submit button").await.expect("locate");
+        let boxes = grounder
+            .locate(&frame, "the submit button")
+            .await
+            .expect("locate");
         assert_eq!(boxes.len(), 1);
         assert_eq!(boxes[0].label, "Submit");
         assert_eq!(boxes[0].rect, Rect::new(5, 6, 20, 10));
@@ -573,7 +622,8 @@ mod tests {
     async fn grounder_reports_http_failures() {
         let app = Router::new().route("/v1/chat/completions", post(failure_handler));
         let (base_url, handle) = spawn(app).await;
-        let grounder = OpenAiCompatibleGrounder::new(base_url, Some("secret".into()), "mock-vlm".into());
+        let grounder =
+            OpenAiCompatibleGrounder::new(base_url, Some("secret".into()), "mock-vlm".into());
         let frame = test_support::frame(32, 32);
         match grounder.locate(&frame, "anything").await {
             Err(PerceptionError::Http(_)) => {}
@@ -586,7 +636,10 @@ mod tests {
     async fn https_endpoints_are_rejected() {
         let grounder =
             OpenAiCompatibleGrounder::new("https://example.com/v1".into(), None, "m".into());
-        match grounder.locate(&test_support::frame(8, 8), "anything").await {
+        match grounder
+            .locate(&test_support::frame(8, 8), "anything")
+            .await
+        {
             Err(PerceptionError::Unsupported(message)) => assert!(message.contains("http://")),
             other => panic!("expected unsupported, got {other:?}"),
         }
@@ -643,10 +696,13 @@ mod tests {
     async fn locate_with_ocr_short_circuits_the_grounder() {
         let ocr = ocr_with("Submit order");
         let calls = Arc::new(AtomicUsize::new(0));
-        let grounder = CountingGrounder { calls: calls.clone() };
+        let grounder = CountingGrounder {
+            calls: calls.clone(),
+        };
         let frame = test_support::frame(64, 64);
-        let (boxes, source) =
-            locate_with_ocr(&ocr, &grounder, &frame, "submit").await.expect("locate");
+        let (boxes, source) = locate_with_ocr(&ocr, &grounder, &frame, "submit")
+            .await
+            .expect("locate");
         assert_eq!(source, "ocr");
         assert_eq!(boxes.len(), 1);
         assert_eq!(boxes[0].label, "Submit order");
@@ -657,10 +713,13 @@ mod tests {
     async fn locate_with_ocr_falls_back_to_grounding() {
         let ocr = ocr_with("Cancel");
         let calls = Arc::new(AtomicUsize::new(0));
-        let grounder = CountingGrounder { calls: calls.clone() };
+        let grounder = CountingGrounder {
+            calls: calls.clone(),
+        };
         let frame = test_support::frame(64, 64);
-        let (boxes, source) =
-            locate_with_ocr(&ocr, &grounder, &frame, "submit").await.expect("locate");
+        let (boxes, source) = locate_with_ocr(&ocr, &grounder, &frame, "submit")
+            .await
+            .expect("locate");
         assert_eq!(source, "grounding");
         assert_eq!(boxes[0].label, "grounded");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -670,9 +729,13 @@ mod tests {
     async fn locate_with_ocr_ignores_too_short_instructions() {
         let ocr = ocr_with("Submit");
         let calls = Arc::new(AtomicUsize::new(0));
-        let grounder = CountingGrounder { calls: calls.clone() };
+        let grounder = CountingGrounder {
+            calls: calls.clone(),
+        };
         let frame = test_support::frame(64, 64);
-        let (_, source) = locate_with_ocr(&ocr, &grounder, &frame, "ab").await.expect("locate");
+        let (_, source) = locate_with_ocr(&ocr, &grounder, &frame, "ab")
+            .await
+            .expect("locate");
         assert_eq!(source, "grounding");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }

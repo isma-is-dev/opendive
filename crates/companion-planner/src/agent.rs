@@ -9,7 +9,9 @@ use companion_protocol::{
     now_unix_ms, Action, ActionEnvelope, Authorization, CompanionEvent, ConfirmationRequest,
     ExecutionProfile, FinishReason, GrantScope, ObservationToken, TaskState, TaskTransition,
 };
-use companion_security::{AuthContext, EmergencyStop, PermissionEngine, UntrustedContent, UntrustedSource};
+use companion_security::{
+    AuthContext, EmergencyStop, PermissionEngine, UntrustedContent, UntrustedSource,
+};
 use companion_task::{ProgressTracker, TaskHandle, TaskRegistry};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
@@ -86,7 +88,10 @@ pub enum ConfirmationDecision {
 /// only return a decision; it cannot grant permissions by itself.
 #[async_trait]
 pub trait ConfirmationBroker: Send + Sync {
-    async fn request_confirmation(&self, request: ConfirmationRequest) -> Result<ConfirmationDecision, String>;
+    async fn request_confirmation(
+        &self,
+        request: ConfirmationRequest,
+    ) -> Result<ConfirmationDecision, String>;
 }
 
 #[derive(Debug, Clone)]
@@ -253,10 +258,28 @@ impl AgentPlanner {
 
             // ---- Step budget ---------------------------------------------
             if let Err(err) = progress.record_step() {
-                return self.fail_task(&task, &task_id, format!("{err}"), steps, actions_executed, actions_failed).await;
+                return self
+                    .fail_task(
+                        &task,
+                        &task_id,
+                        format!("{err}"),
+                        steps,
+                        actions_executed,
+                        actions_failed,
+                    )
+                    .await;
             }
             if let Err(err) = task.record_step().await {
-                return self.fail_task(&task, &task_id, format!("{err}"), steps, actions_executed, actions_failed).await;
+                return self
+                    .fail_task(
+                        &task,
+                        &task_id,
+                        format!("{err}"),
+                        steps,
+                        actions_executed,
+                        actions_failed,
+                    )
+                    .await;
             }
             steps += 1;
 
@@ -287,7 +310,10 @@ impl AgentPlanner {
             } else if fp != last_observation_fp && !turns.is_empty() {
                 let updated = build_update_message(&observations);
                 if !updated.trim().is_empty() {
-                    turns.push(ChatTurn::User { content: updated, images: Vec::new() });
+                    turns.push(ChatTurn::User {
+                        content: updated,
+                        images: Vec::new(),
+                    });
                 }
             }
             last_observation_fp = fp;
@@ -311,7 +337,16 @@ impl AgentPlanner {
                     return outcome;
                 }
                 Err(ModelCallError::Provider(err)) => {
-                    return self.fail_task(&task, &task_id, format!("model provider error: {err}"), steps, actions_executed, actions_failed).await;
+                    return self
+                        .fail_task(
+                            &task,
+                            &task_id,
+                            format!("model provider error: {err}"),
+                            steps,
+                            actions_executed,
+                            actions_failed,
+                        )
+                        .await;
                 }
             };
 
@@ -326,7 +361,16 @@ impl AgentPlanner {
             if model_turn.tool_calls.is_empty() {
                 let summary = model_turn.text.trim().to_string();
                 if summary.is_empty() {
-                    return self.fail_task(&task, &task_id, "model returned an empty response without tool calls".into(), steps, actions_executed, actions_failed).await;
+                    return self
+                        .fail_task(
+                            &task,
+                            &task_id,
+                            "model returned an empty response without tool calls".into(),
+                            steps,
+                            actions_executed,
+                            actions_failed,
+                        )
+                        .await;
                 }
                 let claimed = true;
                 let success = claimed && last_attempt_ok != Some(false);
@@ -335,7 +379,11 @@ impl AgentPlanner {
                 } else {
                     summary
                 };
-                let _ = task.transition(TaskTransition::Complete { summary: final_summary.clone() }).await;
+                let _ = task
+                    .transition(TaskTransition::Complete {
+                        summary: final_summary.clone(),
+                    })
+                    .await;
                 let outcome = TaskRunOutcome::Completed {
                     summary: final_summary,
                     success,
@@ -383,7 +431,11 @@ impl AgentPlanner {
                         } else {
                             summary
                         };
-                        let _ = task.transition(TaskTransition::Complete { summary: final_summary.clone() }).await;
+                        let _ = task
+                            .transition(TaskTransition::Complete {
+                                summary: final_summary.clone(),
+                            })
+                            .await;
                         finished = Some(TaskRunOutcome::Completed {
                             summary: final_summary,
                             success: honest,
@@ -396,16 +448,14 @@ impl AgentPlanner {
                     ToolCallOutcome::Action(action) => {
                         let result = self
                             .execute_tool_action(
-                                &task,
-                                &task_id,
-                                &mut ctx,
-                                &action,
-                                &bundle,
-                                &cancel,
+                                &task, &task_id, &mut ctx, &action, &bundle, &cancel,
                             )
                             .await;
                         match result {
-                            ActionAttempt::Executed { outcome, fingerprint } => {
+                            ActionAttempt::Executed {
+                                outcome,
+                                fingerprint,
+                            } => {
                                 if outcome.executed {
                                     actions_executed += 1;
                                     let _ = task.record_action().await;
@@ -414,12 +464,17 @@ impl AgentPlanner {
                                 if !outcome.ok {
                                     actions_failed += 1;
                                 }
-                                let data_json = serde_json::to_string(&outcome.data).unwrap_or_else(|_| "null".into());
+                                let data_json = serde_json::to_string(&outcome.data)
+                                    .unwrap_or_else(|_| "null".into());
                                 let summary_line = format!(
                                     "{} — {}{}",
                                     outcome.status.label(),
                                     outcome.message,
-                                    if matches!(outcome.status, ExecutionStatus::Completed) { "" } else { " (not completed)" }
+                                    if matches!(outcome.status, ExecutionStatus::Completed) {
+                                        ""
+                                    } else {
+                                        " (not completed)"
+                                    }
                                 );
                                 let content = tool_result_content(
                                     &call.name,
@@ -434,13 +489,29 @@ impl AgentPlanner {
                                 });
                                 let progressed = outcome.ok;
                                 if let Err(err) = progress.record_action(&fingerprint, progressed) {
-                                    return self.fail_task(&task, &task_id, err.to_string(), steps, actions_executed, actions_failed).await;
+                                    return self
+                                        .fail_task(
+                                            &task,
+                                            &task_id,
+                                            err.to_string(),
+                                            steps,
+                                            actions_executed,
+                                            actions_failed,
+                                        )
+                                        .await;
                                 }
-                                if matches!(outcome.status, ExecutionStatus::Cancelled { .. } | ExecutionStatus::StaleGeneration { .. }) {
+                                if matches!(
+                                    outcome.status,
+                                    ExecutionStatus::Cancelled { .. }
+                                        | ExecutionStatus::StaleGeneration { .. }
+                                ) {
                                     break;
                                 }
                             }
-                            ActionAttempt::Rejected { content, fingerprint } => {
+                            ActionAttempt::Rejected {
+                                content,
+                                fingerprint,
+                            } => {
                                 last_attempt_ok = Some(false);
                                 actions_failed += 1;
                                 turns.push(ChatTurn::Tool {
@@ -449,7 +520,16 @@ impl AgentPlanner {
                                     content,
                                 });
                                 if let Err(err) = progress.record_action(&fingerprint, false) {
-                                    return self.fail_task(&task, &task_id, err.to_string(), steps, actions_executed, actions_failed).await;
+                                    return self
+                                        .fail_task(
+                                            &task,
+                                            &task_id,
+                                            err.to_string(),
+                                            steps,
+                                            actions_executed,
+                                            actions_failed,
+                                        )
+                                        .await;
                                 }
                             }
                             ActionAttempt::Stopped => break,
@@ -479,7 +559,16 @@ impl AgentPlanner {
             }
 
             if let Some(reason) = progress.time_exceeded() {
-                return self.fail_task(&task, &task_id, reason, steps, actions_executed, actions_failed).await;
+                return self
+                    .fail_task(
+                        &task,
+                        &task_id,
+                        reason,
+                        steps,
+                        actions_executed,
+                        actions_failed,
+                    )
+                    .await;
             }
             debug!(task = %task_id, step = steps, "planner step complete");
         }
@@ -508,7 +597,10 @@ impl AgentPlanner {
                 let _ = task.transition(TaskTransition::BeginPlanning).await;
             }
             TaskState::Planning => {}
-            TaskState::Cancelled | TaskState::Interrupted | TaskState::Completed | TaskState::Failed => {
+            TaskState::Cancelled
+            | TaskState::Interrupted
+            | TaskState::Completed
+            | TaskState::Failed => {
                 return ActionAttempt::Stopped;
             }
             other => {
@@ -528,7 +620,10 @@ impl AgentPlanner {
                     "null",
                     self.config.max_tool_result_chars,
                 );
-                return ActionAttempt::Rejected { content, fingerprint: action_fingerprint(bundle, action) };
+                return ActionAttempt::Rejected {
+                    content,
+                    fingerprint: action_fingerprint(bundle, action),
+                };
             }
             Authorization::Confirm { reason } => {
                 let _ = task.transition(TaskTransition::RequestPermission).await;
@@ -543,7 +638,9 @@ impl AgentPlanner {
                     }
                 };
                 if let Some(bus) = &self.events {
-                    bus.publish(CompanionEvent::ConfirmationRequested { request: request.clone() });
+                    bus.publish(CompanionEvent::ConfirmationRequested {
+                        request: request.clone(),
+                    });
                 }
                 let decision = tokio::select! {
                     biased;
@@ -556,7 +653,12 @@ impl AgentPlanner {
                 };
                 match decision {
                     Ok(ConfirmationDecision::Approved { scope }) => {
-                        match self.permissions.resolve_confirmation(&request.id, true, Some(scope.clone()), None) {
+                        match self.permissions.resolve_confirmation(
+                            &request.id,
+                            true,
+                            Some(scope.clone()),
+                            None,
+                        ) {
                             Ok(_) => {
                                 let _ = task.transition(TaskTransition::PermissionGranted).await;
                                 if let Some(bus) = &self.events {
@@ -570,14 +672,18 @@ impl AgentPlanner {
                             Err(err) => {
                                 let _ = task.transition(TaskTransition::PermissionDenied).await;
                                 return ActionAttempt::Rejected {
-                                    content: format!("ERROR: confirmation could not be applied: {err}"),
+                                    content: format!(
+                                        "ERROR: confirmation could not be applied: {err}"
+                                    ),
                                     fingerprint: action_fingerprint(bundle, action),
                                 };
                             }
                         }
                     }
                     Ok(ConfirmationDecision::Denied) => {
-                        let _ = self.permissions.resolve_confirmation(&request.id, false, None, None);
+                        let _ =
+                            self.permissions
+                                .resolve_confirmation(&request.id, false, None, None);
                         let _ = task.transition(TaskTransition::PermissionDenied).await;
                         if let Some(bus) = &self.events {
                             bus.publish(CompanionEvent::ConfirmationResolved {
@@ -592,10 +698,15 @@ impl AgentPlanner {
                             "null",
                             self.config.max_tool_result_chars,
                         );
-                        return ActionAttempt::Rejected { content, fingerprint: action_fingerprint(bundle, action) };
+                        return ActionAttempt::Rejected {
+                            content,
+                            fingerprint: action_fingerprint(bundle, action),
+                        };
                     }
                     Err(err) => {
-                        let _ = self.permissions.resolve_confirmation(&request.id, false, None, None);
+                        let _ =
+                            self.permissions
+                                .resolve_confirmation(&request.id, false, None, None);
                         let _ = task.transition(TaskTransition::PermissionDenied).await;
                         return ActionAttempt::Rejected {
                             content: format!("ERROR: confirmation failed ({err}); action was not run. Reason it was needed: {reason}"),
@@ -635,7 +746,11 @@ impl AgentPlanner {
             issued_at_unix_ms: now_unix_ms(),
             action: action.clone(),
             observation: if fresh { bundle.token.clone() } else { None },
-            expected_window_id: if fresh { target_window.or(bundle.active_window_id) } else { None },
+            expected_window_id: if fresh {
+                target_window.or(bundle.active_window_id)
+            } else {
+                None
+            },
         };
 
         let outcome = self
@@ -643,7 +758,10 @@ impl AgentPlanner {
             .execute(
                 ctx,
                 &envelope,
-                ExecuteOptions { timeout_ms: 15_000, cancel: Some(cancel.child_token()) },
+                ExecuteOptions {
+                    timeout_ms: 15_000,
+                    cancel: Some(cancel.child_token()),
+                },
             )
             .await;
 
@@ -654,26 +772,42 @@ impl AgentPlanner {
                 let _ = task.transition(TaskTransition::VerificationPassed).await;
             } else {
                 let _ = task
-                    .transition(TaskTransition::VerificationFailed { reason: outcome.message.clone() })
+                    .transition(TaskTransition::VerificationFailed {
+                        reason: outcome.message.clone(),
+                    })
                     .await;
             }
         }
-        ActionAttempt::Executed { outcome, fingerprint: action_fingerprint(bundle, action) }
+        ActionAttempt::Executed {
+            outcome,
+            fingerprint: action_fingerprint(bundle, action),
+        }
     }
 
-    async fn call_model(&self, turns: Vec<ChatTurn>, cancel: &CancellationToken) -> Result<ModelTurn, ModelCallError> {
+    async fn call_model(
+        &self,
+        turns: Vec<ChatTurn>,
+        cancel: &CancellationToken,
+    ) -> Result<ModelTurn, ModelCallError> {
         let attempts = self.config.max_provider_retries.saturating_add(1);
         let mut last_error = String::new();
         for attempt in 0..attempts {
             if cancel.is_cancelled() {
-                return Err(ModelCallError::Cancelled("cancelled before model call".into()));
+                return Err(ModelCallError::Cancelled(
+                    "cancelled before model call".into(),
+                ));
             }
             if self.emergency.is_triggered() {
-                let reason = self.emergency.reason().unwrap_or_else(|| "emergency stop".into());
+                let reason = self
+                    .emergency
+                    .reason()
+                    .unwrap_or_else(|| "emergency stop".into());
                 return Err(ModelCallError::Cancelled(reason));
             }
             if attempt > 0 {
-                let delay = Duration::from_millis(self.config.retry_delay_ms.saturating_mul(attempt as u64));
+                let delay = Duration::from_millis(
+                    self.config.retry_delay_ms.saturating_mul(attempt as u64),
+                );
                 tokio::select! {
                     _ = cancel.cancelled() => return Err(ModelCallError::Cancelled("cancelled during retry backoff".into())),
                     _ = tokio::time::sleep(delay) => {}
@@ -681,7 +815,9 @@ impl AgentPlanner {
             }
 
             let mut request_turns = Vec::with_capacity(turns.len() + 1);
-            request_turns.push(ChatTurn::System { content: system_prompt(self.profile) });
+            request_turns.push(ChatTurn::System {
+                content: system_prompt(self.profile),
+            });
             request_turns.extend(turns.iter().cloned());
             let request = ChatRequest {
                 model: self.model.clone(),
@@ -713,7 +849,8 @@ impl AgentPlanner {
 
             let mut text = String::new();
             let mut completed_calls: Vec<companion_protocol::ToolCall> = Vec::new();
-            let mut partial_calls: std::collections::BTreeMap<u32, (String, String, String)> = std::collections::BTreeMap::new();
+            let mut partial_calls: std::collections::BTreeMap<u32, (String, String, String)> =
+                std::collections::BTreeMap::new();
             let mut stream_error: Option<ProviderError> = None;
             let mut emergency_rx = self.emergency.subscribe();
             let mut finish_reason: Option<FinishReason> = None;
@@ -786,32 +923,59 @@ impl AgentPlanner {
                 if name.is_empty() {
                     continue;
                 }
-                if completed_calls.iter().any(|c| c.name == name && c.id == id && !id.is_empty()) {
+                if completed_calls
+                    .iter()
+                    .any(|c| c.name == name && c.id == id && !id.is_empty())
+                {
                     continue;
                 }
-                let arguments: serde_json::Value = serde_json::from_str(&args).unwrap_or_else(|_| {
-                    serde_json::json!({ "__raw_arguments": args })
-                });
-                let call_id = if id.is_empty() { format!("call_{index}") } else { id };
+                let arguments: serde_json::Value = serde_json::from_str(&args)
+                    .unwrap_or_else(|_| serde_json::json!({ "__raw_arguments": args }));
+                let call_id = if id.is_empty() {
+                    format!("call_{index}")
+                } else {
+                    id
+                };
                 if !completed_calls.iter().any(|c| c.id == call_id) {
-                    completed_calls.push(companion_protocol::ToolCall { id: call_id, name, arguments });
+                    completed_calls.push(companion_protocol::ToolCall {
+                        id: call_id,
+                        name,
+                        arguments,
+                    });
                 }
             }
-            return Ok(ModelTurn { text, tool_calls: completed_calls });
+            return Ok(ModelTurn {
+                text,
+                tool_calls: completed_calls,
+            });
         }
         Err(ModelCallError::Provider(last_error))
     }
 
-    async fn check_stop(&self, task: &Arc<TaskHandle>, cancel: &CancellationToken) -> Option<TaskRunOutcome> {
+    async fn check_stop(
+        &self,
+        task: &Arc<TaskHandle>,
+        cancel: &CancellationToken,
+    ) -> Option<TaskRunOutcome> {
         if self.emergency.is_triggered() {
-            let reason = self.emergency.reason().unwrap_or_else(|| "emergency stop".into());
-            return Some(self.stop_outcome(task, format!("emergency stop: {reason}")).await);
+            let reason = self
+                .emergency
+                .reason()
+                .unwrap_or_else(|| "emergency stop".into());
+            return Some(
+                self.stop_outcome(task, format!("emergency stop: {reason}"))
+                    .await,
+            );
         }
         if cancel.is_cancelled() || task.is_cancelled() {
             let state = task.state().await;
             let info = task.info().await;
             let reason = info.last_error.unwrap_or_else(|| {
-                if state == TaskState::Interrupted { "interrupted by a newer objective".into() } else { "cancelled".into() }
+                if state == TaskState::Interrupted {
+                    "interrupted by a newer objective".into()
+                } else {
+                    "cancelled".into()
+                }
             });
             return Some(if state == TaskState::Interrupted {
                 TaskRunOutcome::Interrupted { reason }
@@ -836,7 +1000,11 @@ impl AgentPlanner {
         if state == TaskState::Interrupted {
             return TaskRunOutcome::Interrupted { reason };
         }
-        let _ = task.transition(TaskTransition::Cancel { reason: reason.clone() }).await;
+        let _ = task
+            .transition(TaskTransition::Cancel {
+                reason: reason.clone(),
+            })
+            .await;
         TaskRunOutcome::Cancelled { reason }
     }
 
@@ -849,7 +1017,11 @@ impl AgentPlanner {
         actions_executed: u32,
         actions_failed: u32,
     ) -> TaskRunOutcome {
-        let _ = task.transition(TaskTransition::Fail { reason: reason.clone() }).await;
+        let _ = task
+            .transition(TaskTransition::Fail {
+                reason: reason.clone(),
+            })
+            .await;
         let _ = (steps, actions_executed, actions_failed);
         let outcome = TaskRunOutcome::Failed { reason };
         self.finish_events(task_id, &outcome);
@@ -859,13 +1031,19 @@ impl AgentPlanner {
     fn finish_events(&self, task_id: &str, outcome: &TaskRunOutcome) {
         if let Some(bus) = &self.events {
             let (state, summary) = match outcome {
-                TaskRunOutcome::Completed { summary, .. } => (TaskState::Completed, summary.clone()),
+                TaskRunOutcome::Completed { summary, .. } => {
+                    (TaskState::Completed, summary.clone())
+                }
                 TaskRunOutcome::NeedsInput { question } => (TaskState::Paused, question.clone()),
                 TaskRunOutcome::Cancelled { reason } => (TaskState::Cancelled, reason.clone()),
                 TaskRunOutcome::Interrupted { reason } => (TaskState::Interrupted, reason.clone()),
                 TaskRunOutcome::Failed { reason } => (TaskState::Failed, reason.clone()),
             };
-            bus.publish(CompanionEvent::TaskFinished { task_id: task_id.to_string(), state, summary });
+            bus.publish(CompanionEvent::TaskFinished {
+                task_id: task_id.to_string(),
+                state,
+                summary,
+            });
         }
     }
 }

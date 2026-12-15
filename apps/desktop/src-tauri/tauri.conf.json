@@ -14,10 +14,10 @@
       {
         "label": "main",
         "title": "OpenDive",
-        "width": 1220,
-        "height": 820,
+        "width": 1180,
+        "height": 720,
         "minWidth": 880,
-        "minHeight": 600,
+        "minHeight": 540,
         "visible": false,
         "resizable": true,
         "center": true

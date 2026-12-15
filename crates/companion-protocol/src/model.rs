@@ -57,7 +57,10 @@ pub enum ProviderKind {
 impl ProviderKind {
     /// Providers that normally run on the same machine (loopback).
     pub fn is_local_by_default(&self) -> bool {
-        matches!(self, Self::Ollama | Self::LlamaCpp | Self::LmStudio | Self::Vllm)
+        matches!(
+            self,
+            Self::Ollama | Self::LlamaCpp | Self::LmStudio | Self::Vllm
+        )
     }
 
     /// Whether the provider implements the OpenAI chat completions wire format.
@@ -82,15 +85,30 @@ impl ProviderKind {
     pub fn requires_api_key_by_default(&self) -> bool {
         matches!(
             self,
-            Self::OpenAi | Self::Anthropic | Self::Google | Self::OpenRouter | Self::DeepSeek | Self::OpenCodeZen
+            Self::OpenAi
+                | Self::Anthropic
+                | Self::Google
+                | Self::OpenRouter
+                | Self::DeepSeek
+                | Self::OpenCodeZen
         )
     }
 
     pub fn all() -> &'static [ProviderKind] {
         &[
-            Self::OpenCode, Self::OpenCodeZen, Self::Ollama, Self::LlamaCpp, Self::LmStudio,
-            Self::Vllm, Self::OpenAiCompatible, Self::OpenAi, Self::Anthropic, Self::Google,
-            Self::OpenRouter, Self::DeepSeek, Self::Custom,
+            Self::OpenCode,
+            Self::OpenCodeZen,
+            Self::Ollama,
+            Self::LlamaCpp,
+            Self::LmStudio,
+            Self::Vllm,
+            Self::OpenAiCompatible,
+            Self::OpenAi,
+            Self::Anthropic,
+            Self::Google,
+            Self::OpenRouter,
+            Self::DeepSeek,
+            Self::Custom,
         ]
     }
 }
@@ -118,27 +136,55 @@ pub struct ModelCapabilities {
 
 impl ModelCapabilities {
     pub fn text_only() -> Self {
-        Self { text: true, streaming: true, ..Default::default() }
+        Self {
+            text: true,
+            streaming: true,
+            ..Default::default()
+        }
     }
 
     pub fn chat_with_tools() -> Self {
-        Self { text: true, streaming: true, tool_calling: true, ..Default::default() }
+        Self {
+            text: true,
+            streaming: true,
+            tool_calling: true,
+            ..Default::default()
+        }
     }
 
     pub fn multimodal_with_tools() -> Self {
-        Self { vision: true, ..Self::chat_with_tools() }
+        Self {
+            vision: true,
+            ..Self::chat_with_tools()
+        }
     }
 
     pub fn labels(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
-        if self.text { out.push("text"); }
-        if self.streaming { out.push("streaming"); }
-        if self.tool_calling { out.push("tools"); }
-        if self.vision { out.push("vision"); }
-        if self.audio_input { out.push("audio-in"); }
-        if self.audio_output { out.push("audio-out"); }
-        if self.structured_output { out.push("structured"); }
-        if self.reasoning { out.push("reasoning"); }
+        if self.text {
+            out.push("text");
+        }
+        if self.streaming {
+            out.push("streaming");
+        }
+        if self.tool_calling {
+            out.push("tools");
+        }
+        if self.vision {
+            out.push("vision");
+        }
+        if self.audio_input {
+            out.push("audio-in");
+        }
+        if self.audio_output {
+            out.push("audio-out");
+        }
+        if self.structured_output {
+            out.push("structured");
+        }
+        if self.reasoning {
+            out.push("reasoning");
+        }
         out
     }
 }
@@ -196,7 +242,9 @@ pub struct ProviderConfig {
     pub remote_authorized: Option<bool>,
 }
 
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 impl ProviderConfig {
     pub fn is_local(&self) -> bool {
@@ -207,7 +255,11 @@ impl ProviderConfig {
             if let Ok(parsed) = url::Url::parse(url) {
                 if let Some(host) = parsed.host_str() {
                     let host = host.to_ascii_lowercase();
-                    if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" {
+                    if host == "localhost"
+                        || host == "127.0.0.1"
+                        || host == "::1"
+                        || host == "[::1]"
+                    {
                         return true;
                     }
                 }
@@ -227,7 +279,9 @@ impl ProviderConfig {
             ProviderKind::Vllm => Some("http://127.0.0.1:8000/v1".into()),
             ProviderKind::OpenAi => Some("https://api.openai.com/v1".into()),
             ProviderKind::Anthropic => Some("https://api.anthropic.com".into()),
-            ProviderKind::Google => Some("https://generativelanguage.googleapis.com/v1beta/openai".into()),
+            ProviderKind::Google => {
+                Some("https://generativelanguage.googleapis.com/v1beta/openai".into())
+            }
             ProviderKind::OpenRouter => Some("https://openrouter.ai/api/v1".into()),
             ProviderKind::DeepSeek => Some("https://api.deepseek.com/v1".into()),
             ProviderKind::OpenCodeZen => Some("https://opencode.ai/zen/v1".into()),

@@ -25,7 +25,10 @@ impl std::fmt::Debug for TaskHandle {
 
 impl TaskHandle {
     fn new(machine: TaskMachine) -> Self {
-        Self { machine: Mutex::new(machine), cancellation: CancellationToken::new() }
+        Self {
+            machine: Mutex::new(machine),
+            cancellation: CancellationToken::new(),
+        }
     }
 
     pub async fn id(&self) -> TaskId {
@@ -61,7 +64,10 @@ impl TaskHandle {
         let result = machine.apply(input);
         if result.is_ok() {
             let state = machine.state();
-            if matches!(state, TaskState::Cancelled | TaskState::Interrupted | TaskState::Failed) {
+            if matches!(
+                state,
+                TaskState::Cancelled | TaskState::Interrupted | TaskState::Failed
+            ) {
                 self.cancellation.cancel();
             }
         }
@@ -75,7 +81,6 @@ impl TaskHandle {
     pub async fn record_action(&self) -> Result<u32, TaskError> {
         self.machine.lock().await.record_action()
     }
-
 }
 
 /// Registry of tasks with one active "live" task at a time.
@@ -105,16 +110,27 @@ impl TaskRegistry {
         let machine = TaskMachine::new(session_id, objective, budget);
         let id = machine.id().to_string();
         let handle = Arc::new(TaskHandle::new(machine));
-        self.tasks.write().unwrap_or_else(|e| e.into_inner()).insert(id, handle.clone());
+        self.tasks
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, handle.clone());
         handle
     }
 
     pub fn get(&self, task_id: &str) -> Option<Arc<TaskHandle>> {
-        self.tasks.read().unwrap_or_else(|e| e.into_inner()).get(task_id).cloned()
+        self.tasks
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task_id)
+            .cloned()
     }
 
     pub fn active(&self) -> Option<Arc<TaskHandle>> {
-        let active = self.active.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
         self.get(&active)
     }
 
@@ -135,9 +151,17 @@ impl TaskRegistry {
             let state = previous.state().await;
             if !state.is_terminal() {
                 if state == TaskState::Interrupted {
-                    let _ = previous.transition(TaskTransition::Cancel { reason: reason.to_string() }).await;
+                    let _ = previous
+                        .transition(TaskTransition::Cancel {
+                            reason: reason.to_string(),
+                        })
+                        .await;
                 } else {
-                    let _ = previous.transition(TaskTransition::Interrupt { reason: reason.to_string() }).await;
+                    let _ = previous
+                        .transition(TaskTransition::Interrupt {
+                            reason: reason.to_string(),
+                        })
+                        .await;
                 }
             }
         }
@@ -147,16 +171,29 @@ impl TaskRegistry {
     }
 
     pub async fn cancel(&self, task_id: &str, reason: &str) -> Result<TaskState, TaskError> {
-        let handle = self.get(task_id).ok_or_else(|| TaskError::NotFound(task_id.to_string()))?;
-        let result = handle.transition(TaskTransition::Cancel { reason: reason.to_string() }).await;
-        self.active.lock().unwrap_or_else(|e| e.into_inner()).take_if(|id| id == task_id);
+        let handle = self
+            .get(task_id)
+            .ok_or_else(|| TaskError::NotFound(task_id.to_string()))?;
+        let result = handle
+            .transition(TaskTransition::Cancel {
+                reason: reason.to_string(),
+            })
+            .await;
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_if(|id| id == task_id);
         result
     }
 
     pub async fn cancel_active(&self, reason: &str) -> Option<(TaskId, u64)> {
         let handle = self.active()?;
         let id = handle.id().await;
-        let _ = handle.transition(TaskTransition::Cancel { reason: reason.to_string() }).await;
+        let _ = handle
+            .transition(TaskTransition::Cancel {
+                reason: reason.to_string(),
+            })
+            .await;
         let generation = handle.generation().await;
         *self.active.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Some((id, generation))
@@ -170,15 +207,22 @@ impl TaskRegistry {
         generation: u64,
         expected_state: TaskState,
     ) -> Result<Arc<TaskHandle>, TaskError> {
-        let handle = self.get(task_id).ok_or_else(|| TaskError::NotFound(task_id.to_string()))?;
+        let handle = self
+            .get(task_id)
+            .ok_or_else(|| TaskError::NotFound(task_id.to_string()))?;
         let machine = handle.machine.lock().await;
         // Generation is checked first so obsolete plans are reported as stale
         // even after the task was interrupted or cancelled.
         if machine.generation() != generation {
-            return Err(TaskError::StaleGeneration { expected: machine.generation(), got: generation });
+            return Err(TaskError::StaleGeneration {
+                expected: machine.generation(),
+                got: generation,
+            });
         }
         if handle.is_cancelled() {
-            return Err(TaskError::Cancelled("task cancellation token is set".into()));
+            return Err(TaskError::Cancelled(
+                "task cancellation token is set".into(),
+            ));
         }
         if machine.state().is_terminal() {
             return Err(TaskError::Terminal(machine.state()));
@@ -242,7 +286,9 @@ mod tests {
         let h = registry.create("ses", "open browser", TaskBudget::default());
         let id = h.id().await;
         assert_eq!(h.state().await, TaskState::Created);
-        h.transition(TaskTransition::BeginObservation).await.unwrap();
+        h.transition(TaskTransition::BeginObservation)
+            .await
+            .unwrap();
         assert_eq!(h.state().await, TaskState::Observing);
         assert!(registry.get(&id).is_some());
         assert_eq!(registry.list().await.len(), 1);
@@ -251,20 +297,37 @@ mod tests {
     #[tokio::test]
     async fn cancel_bumps_generation_and_invalidates_inflight_action() {
         let registry = TaskRegistry::new();
-        let h = registry.interrupt_and_start("ses", "task one", TaskBudget::default(), "").await;
+        let h = registry
+            .interrupt_and_start("ses", "task one", TaskBudget::default(), "")
+            .await;
         let id = h.id().await;
-        h.transition(TaskTransition::BeginObservation).await.unwrap();
+        h.transition(TaskTransition::BeginObservation)
+            .await
+            .unwrap();
         h.transition(TaskTransition::BeginPlanning).await.unwrap();
-        h.transition(TaskTransition::RequestPermission).await.unwrap();
-        h.transition(TaskTransition::PermissionGranted).await.unwrap();
+        h.transition(TaskTransition::RequestPermission)
+            .await
+            .unwrap();
+        h.transition(TaskTransition::PermissionGranted)
+            .await
+            .unwrap();
         let gen = h.generation().await;
         assert_eq!(h.state().await, TaskState::Executing);
-        assert!(registry.validate_action(&id, gen, TaskState::Executing).await.is_ok());
+        assert!(registry
+            .validate_action(&id, gen, TaskState::Executing)
+            .await
+            .is_ok());
 
         let new_state = registry.cancel(&id, "user pressed stop").await.unwrap();
         assert_eq!(new_state, TaskState::Cancelled);
-        let err = registry.validate_action(&id, gen, TaskState::Executing).await.unwrap_err();
-        assert!(matches!(err, TaskError::Cancelled(_) | TaskError::StaleGeneration { .. }));
+        let err = registry
+            .validate_action(&id, gen, TaskState::Executing)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            TaskError::Cancelled(_) | TaskError::StaleGeneration { .. }
+        ));
         assert!(h.is_cancelled());
     }
 
@@ -273,33 +336,64 @@ mod tests {
         let registry = TaskRegistry::new();
         let h = registry.create("ses", "task", TaskBudget::default());
         let id = h.id().await;
-        h.transition(TaskTransition::BeginObservation).await.unwrap();
+        h.transition(TaskTransition::BeginObservation)
+            .await
+            .unwrap();
         h.transition(TaskTransition::BeginPlanning).await.unwrap();
         h.transition(TaskTransition::BeginExecution).await.unwrap();
         let old_gen = h.generation().await;
-        h.transition(TaskTransition::Interrupt { reason: "wait, use downloads".into() }).await.unwrap();
-        let err = registry.validate_action(&id, old_gen, TaskState::Executing).await.unwrap_err();
+        h.transition(TaskTransition::Interrupt {
+            reason: "wait, use downloads".into(),
+        })
+        .await
+        .unwrap();
+        let err = registry
+            .validate_action(&id, old_gen, TaskState::Executing)
+            .await
+            .unwrap_err();
         assert!(matches!(err, TaskError::StaleGeneration { .. }));
     }
 
     #[tokio::test]
     async fn new_objective_interrupts_previous_active_task() {
         let registry = TaskRegistry::new();
-        let first = registry.interrupt_and_start("ses", "find cv in documents", TaskBudget::default(), "").await;
-        first.transition(TaskTransition::BeginObservation).await.unwrap();
-        first.transition(TaskTransition::BeginPlanning).await.unwrap();
-        first.transition(TaskTransition::BeginExecution).await.unwrap();
+        let first = registry
+            .interrupt_and_start("ses", "find cv in documents", TaskBudget::default(), "")
+            .await;
+        first
+            .transition(TaskTransition::BeginObservation)
+            .await
+            .unwrap();
+        first
+            .transition(TaskTransition::BeginPlanning)
+            .await
+            .unwrap();
+        first
+            .transition(TaskTransition::BeginExecution)
+            .await
+            .unwrap();
         let first_id = first.id().await;
         let first_gen = first.generation().await;
 
         let second = registry
-            .interrupt_and_start("ses", "search in downloads instead", TaskBudget::default(), "new objective from user")
+            .interrupt_and_start(
+                "ses",
+                "search in downloads instead",
+                TaskBudget::default(),
+                "new objective from user",
+            )
             .await;
         assert_eq!(first.state().await, TaskState::Interrupted);
         assert!(first.is_cancelled());
         assert!(first.generation().await > first_gen);
-        let stale = registry.validate_action(&first_id, first_gen, TaskState::Executing).await.unwrap_err();
-        assert!(matches!(stale, TaskError::StaleGeneration { .. } | TaskError::Cancelled(_)));
+        let stale = registry
+            .validate_action(&first_id, first_gen, TaskState::Executing)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            stale,
+            TaskError::StaleGeneration { .. } | TaskError::Cancelled(_)
+        ));
         assert_eq!(second.state().await, TaskState::Created);
         assert_eq!(registry.active().unwrap().id().await, second.id().await);
         let _ = second.id().await;
@@ -310,9 +404,14 @@ mod tests {
         let registry = TaskRegistry::new();
         let h = registry.create("ses", "x", TaskBudget::default());
         let id = h.id().await;
-        h.transition(TaskTransition::BeginObservation).await.unwrap();
+        h.transition(TaskTransition::BeginObservation)
+            .await
+            .unwrap();
         let gen = h.generation().await;
-        let err = registry.validate_action(&id, gen, TaskState::Executing).await.unwrap_err();
+        let err = registry
+            .validate_action(&id, gen, TaskState::Executing)
+            .await
+            .unwrap_err();
         assert!(matches!(err, TaskError::InvalidState(_)));
     }
 }

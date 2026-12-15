@@ -194,6 +194,9 @@ mod tests {
         b.max_duration_ms = 0;
         let mut p = ProgressTracker::new(&b);
         std::thread::sleep(Duration::from_millis(2));
-        assert!(matches!(p.record_action("x", true), Err(TaskError::BudgetExceeded(_))));
+        assert!(matches!(
+            p.record_action("x", true),
+            Err(TaskError::BudgetExceeded(_))
+        ));
     }
 }

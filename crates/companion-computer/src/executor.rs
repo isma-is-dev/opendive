@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use companion_events::EventBus;
 use companion_platform::{PlatformBackend, PlatformError};
 use companion_protocol::{
-    now_unix_ms, Action, ActionEnvelope, ActionCategory, Authorization, CaptureRequest,
+    now_unix_ms, Action, ActionCategory, ActionEnvelope, Authorization, CaptureRequest,
     CompanionEvent, ConfirmationRequest, ObservationToken, RiskLevel, TaskId,
 };
 use companion_security::{EmergencyStop, PermissionEngine};
@@ -198,7 +198,10 @@ pub struct ExecuteOptions {
 
 impl Default for ExecuteOptions {
     fn default() -> Self {
-        Self { timeout_ms: 15_000, cancel: None }
+        Self {
+            timeout_ms: 15_000,
+            cancel: None,
+        }
     }
 }
 
@@ -321,9 +324,14 @@ impl Executor {
 
         // 1. Emergency latch: checked first, independently of any model.
         if self.emergency.is_triggered() {
-            let reason = self.emergency.reason().unwrap_or_else(|| "emergency stop active".into());
+            let reason = self
+                .emergency
+                .reason()
+                .unwrap_or_else(|| "emergency stop active".into());
             return finish(
-                ExecutionStatus::Cancelled { reason: reason.clone() },
+                ExecutionStatus::Cancelled {
+                    reason: reason.clone(),
+                },
                 false,
                 format!("cancelled before execution: {reason}"),
                 serde_json::Value::Null,
@@ -336,7 +344,9 @@ impl Executor {
         // 2. Structural validation.
         if let Err(err) = action.validate() {
             return finish(
-                ExecutionStatus::Denied { reason: format!("invalid action: {err}") },
+                ExecutionStatus::Denied {
+                    reason: format!("invalid action: {err}"),
+                },
                 false,
                 format!("invalid action: {err}"),
                 serde_json::Value::Null,
@@ -351,14 +361,22 @@ impl Executor {
         // 3. Generation/task validation.
         if let Some(registry) = &self.tasks {
             match registry
-                .validate_action(&envelope.task_id, envelope.generation, companion_protocol::TaskState::Executing)
+                .validate_action(
+                    &envelope.task_id,
+                    envelope.generation,
+                    companion_protocol::TaskState::Executing,
+                )
                 .await
             {
                 Ok(_) => {}
                 Err(TaskError::StaleGeneration { expected, got }) => {
-                    let reason = format!("stale generation: task is at {expected}, action was issued for {got}");
+                    let reason = format!(
+                        "stale generation: task is at {expected}, action was issued for {got}"
+                    );
                     return finish(
-                        ExecutionStatus::StaleGeneration { reason: reason.clone() },
+                        ExecutionStatus::StaleGeneration {
+                            reason: reason.clone(),
+                        },
                         false,
                         reason,
                         serde_json::Value::Null,
@@ -369,7 +387,9 @@ impl Executor {
                 }
                 Err(TaskError::Cancelled(reason) | TaskError::Interrupted(reason)) => {
                     return finish(
-                        ExecutionStatus::Cancelled { reason: reason.clone() },
+                        ExecutionStatus::Cancelled {
+                            reason: reason.clone(),
+                        },
                         false,
                         format!("task is no longer active: {reason}"),
                         serde_json::Value::Null,
@@ -381,7 +401,9 @@ impl Executor {
                 Err(TaskError::Terminal(state)) => {
                     let reason = format!("task is already finished ({state:?})");
                     return finish(
-                        ExecutionStatus::StaleGeneration { reason: reason.clone() },
+                        ExecutionStatus::StaleGeneration {
+                            reason: reason.clone(),
+                        },
                         false,
                         reason,
                         serde_json::Value::Null,
@@ -392,7 +414,9 @@ impl Executor {
                 }
                 Err(err) => {
                     return finish(
-                        ExecutionStatus::StaleGeneration { reason: err.to_string() },
+                        ExecutionStatus::StaleGeneration {
+                            reason: err.to_string(),
+                        },
                         false,
                         err.to_string(),
                         serde_json::Value::Null,
@@ -422,7 +446,9 @@ impl Executor {
                                 "screen state could not be verified".to_string()
                             };
                             return finish(
-                                ExecutionStatus::StaleObservation { reason: reason.clone() },
+                                ExecutionStatus::StaleObservation {
+                                    reason: reason.clone(),
+                                },
                                 false,
                                 reason,
                                 serde_json::Value::Null,
@@ -439,7 +465,9 @@ impl Executor {
                                 expected, current.active_window_id
                             );
                             return finish(
-                                ExecutionStatus::ContextChanged { reason: reason.clone() },
+                                ExecutionStatus::ContextChanged {
+                                    reason: reason.clone(),
+                                },
                                 false,
                                 reason,
                                 serde_json::Value::Null,
@@ -453,7 +481,9 @@ impl Executor {
                 Err(err) => {
                     let reason = format!("cannot verify desktop state: {err}");
                     return finish(
-                        ExecutionStatus::StaleObservation { reason: reason.clone() },
+                        ExecutionStatus::StaleObservation {
+                            reason: reason.clone(),
+                        },
                         false,
                         reason,
                         serde_json::Value::Null,
@@ -484,7 +514,9 @@ impl Executor {
             }
             Authorization::Deny { reason } => {
                 return finish(
-                    ExecutionStatus::Denied { reason: reason.clone() },
+                    ExecutionStatus::Denied {
+                        reason: reason.clone(),
+                    },
                     false,
                     format!("denied by policy: {reason}"),
                     serde_json::Value::Null,
@@ -502,7 +534,9 @@ impl Executor {
                 category.as_str()
             );
             return finish(
-                ExecutionStatus::Unsupported { reason: reason.clone() },
+                ExecutionStatus::Unsupported {
+                    reason: reason.clone(),
+                },
                 false,
                 reason,
                 serde_json::Value::Null,
@@ -537,7 +571,9 @@ impl Executor {
             Ok((data, message)) => (data, message, true),
             Err(ExecError::Cancelled(reason)) => {
                 return finish(
-                    ExecutionStatus::Cancelled { reason: reason.clone() },
+                    ExecutionStatus::Cancelled {
+                        reason: reason.clone(),
+                    },
                     false,
                     reason,
                     serde_json::Value::Null,
@@ -548,7 +584,9 @@ impl Executor {
             }
             Err(ExecError::Timeout(ms)) => {
                 return finish(
-                    ExecutionStatus::Failed { reason: format!("action timed out after {ms} ms") },
+                    ExecutionStatus::Failed {
+                        reason: format!("action timed out after {ms} ms"),
+                    },
                     false,
                     format!("action timed out after {ms} ms"),
                     serde_json::Value::Null,
@@ -559,7 +597,9 @@ impl Executor {
             }
             Err(ExecError::Unsupported(reason)) => {
                 return finish(
-                    ExecutionStatus::Unsupported { reason: reason.clone() },
+                    ExecutionStatus::Unsupported {
+                        reason: reason.clone(),
+                    },
                     false,
                     reason,
                     serde_json::Value::Null,
@@ -570,7 +610,9 @@ impl Executor {
             }
             Err(ExecError::Platform(reason)) => {
                 return finish(
-                    ExecutionStatus::Failed { reason: reason.clone() },
+                    ExecutionStatus::Failed {
+                        reason: reason.clone(),
+                    },
                     false,
                     format!("platform error: {reason}"),
                     serde_json::Value::Null,
@@ -583,7 +625,9 @@ impl Executor {
                 // The backend action ran but its postcondition failed.
                 let observation_after = self.observe_after(envelope).await;
                 return finish(
-                    ExecutionStatus::Failed { reason: format!("verification failed: {reason}") },
+                    ExecutionStatus::Failed {
+                        reason: format!("verification failed: {reason}"),
+                    },
                     false,
                     format!("action executed but verification failed: {reason}"),
                     serde_json::Value::Null,
@@ -612,7 +656,13 @@ impl Executor {
             // For other actions, only compute a token cheaply when there is a
             // task registry/event consumer that needs state; active window is
             // cheap, frame hash would require a capture we skip here.
-            let active = self.backend.active_window().await.ok().flatten().map(|w| w.id);
+            let active = self
+                .backend
+                .active_window()
+                .await
+                .ok()
+                .flatten()
+                .map(|w| w.id);
             let hash = envelope
                 .observation
                 .as_ref()
@@ -649,7 +699,9 @@ impl Executor {
 
     fn permissions_announce(&self, request: Option<&ConfirmationRequest>) {
         if let (Some(bus), Some(request)) = (&self.events, request) {
-            bus.publish(CompanionEvent::ConfirmationRequested { request: request.clone() });
+            bus.publish(CompanionEvent::ConfirmationRequested {
+                request: request.clone(),
+            });
         }
     }
 
@@ -679,7 +731,11 @@ impl Executor {
         };
         let result = match action {
             Action::OpenApplication { name, args } => {
-                let r = self.backend.open_application(name, args).await.map_err(map_platform)?;
+                let r = self
+                    .backend
+                    .open_application(name, args)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
@@ -703,7 +759,11 @@ impl Executor {
                 (data, format!("{} running processes", processes.len()))
             }
             Action::FocusWindow { window_id } => {
-                let r = self.backend.focus_window(*window_id).await.map_err(map_platform)?;
+                let r = self
+                    .backend
+                    .focus_window(*window_id)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
@@ -721,7 +781,13 @@ impl Executor {
                 }
                 (r.data, r.message)
             }
-            Action::MoveWindow { window_id, x, y, width, height } => {
+            Action::MoveWindow {
+                window_id,
+                x,
+                y,
+                width,
+                height,
+            } => {
                 let r = self
                     .backend
                     .move_window(*window_id, *x, *y, *width, *height)
@@ -733,38 +799,60 @@ impl Executor {
                 (r.data, r.message)
             }
             Action::MinimizeWindow { window_id } => {
-                let r = self.backend.minimize_window(*window_id).await.map_err(map_platform)?;
+                let r = self
+                    .backend
+                    .minimize_window(*window_id)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
                 (r.data, r.message)
             }
             Action::MaximizeWindow { window_id } => {
-                let r = self.backend.maximize_window(*window_id).await.map_err(map_platform)?;
+                let r = self
+                    .backend
+                    .maximize_window(*window_id)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
                 (r.data, r.message)
             }
             Action::CloseWindow { window_id } => {
-                let r = self.backend.close_window(*window_id).await.map_err(map_platform)?;
+                let r = self
+                    .backend
+                    .close_window(*window_id)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
                 (r.data, r.message)
             }
-            Action::SearchFiles { query, directory, limit } => {
+            Action::SearchFiles {
+                query,
+                directory,
+                limit,
+            } => {
                 let hits = self
                     .backend
                     .search_files(query, directory.as_deref(), *limit)
                     .await
                     .map_err(map_platform)?;
                 let count = hits.len();
-                (serde_json::to_value(&hits).unwrap_or_default(), format!("{count} matching files"))
+                (
+                    serde_json::to_value(&hits).unwrap_or_default(),
+                    format!("{count} matching files"),
+                )
             }
             Action::ReadSystemInfo => {
                 let info = self.backend.system_info().await.map_err(map_platform)?;
-                (serde_json::to_value(&info).unwrap_or_default(), "system information collected".into())
+                (
+                    serde_json::to_value(&info).unwrap_or_default(),
+                    "system information collected".into(),
+                )
             }
             Action::ReadClipboard => {
                 let text = self.backend.read_clipboard().await.map_err(map_platform)?;
@@ -774,14 +862,22 @@ impl Executor {
                 )
             }
             Action::WriteClipboard { text } => {
-                let r = self.backend.write_clipboard(text).await.map_err(map_platform)?;
+                let r = self
+                    .backend
+                    .write_clipboard(text)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
                 (r.data, r.message)
             }
             Action::MoveFile { from, to } => {
-                let r = self.backend.move_file(from, to).await.map_err(map_platform)?;
+                let r = self
+                    .backend
+                    .move_file(from, to)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
@@ -796,7 +892,11 @@ impl Executor {
                 (r.data, r.message)
             }
             Action::DeleteFile { path, permanent } => {
-                let r = self.backend.delete_file(path, *permanent).await.map_err(map_platform)?;
+                let r = self
+                    .backend
+                    .delete_file(path, *permanent)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
@@ -807,12 +907,19 @@ impl Executor {
                 }
                 (r.data, r.message)
             }
-            Action::ReadAccessibilityTree { window_id, max_depth, max_nodes } => {
+            Action::ReadAccessibilityTree {
+                window_id,
+                max_depth,
+                max_nodes,
+            } => {
                 let tree = self
                     .backend
                     .accessibility_tree(
                         *window_id,
-                        &companion_protocol::AxTreeOptions { max_depth: *max_depth, max_nodes: *max_nodes },
+                        &companion_protocol::AxTreeOptions {
+                            max_depth: *max_depth,
+                            max_nodes: *max_nodes,
+                        },
                     )
                     .await
                     .map_err(map_platform)?;
@@ -829,14 +936,25 @@ impl Executor {
                     format!("accessibility tree with {} nodes", tree.nodes.len()),
                 )
             }
-            Action::InvokeElement { window_id, runtime_id } => {
-                let r = self.backend.invoke_element(*window_id, runtime_id).await.map_err(map_platform)?;
+            Action::InvokeElement {
+                window_id,
+                runtime_id,
+            } => {
+                let r = self
+                    .backend
+                    .invoke_element(*window_id, runtime_id)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
                 (r.data, r.message)
             }
-            Action::SetElementValue { window_id, runtime_id, value } => {
+            Action::SetElementValue {
+                window_id,
+                runtime_id,
+                value,
+            } => {
                 let r = self
                     .backend
                     .set_element_value(*window_id, runtime_id, value)
@@ -847,17 +965,32 @@ impl Executor {
                 }
                 (r.data, r.message)
             }
-            Action::FocusElement { window_id, runtime_id } => {
-                let r = self.backend.focus_element(*window_id, runtime_id).await.map_err(map_platform)?;
+            Action::FocusElement {
+                window_id,
+                runtime_id,
+            } => {
+                let r = self
+                    .backend
+                    .focus_element(*window_id, runtime_id)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
                 (r.data, r.message)
             }
-            Action::CaptureScreen { monitor, window_id, region } => {
+            Action::CaptureScreen {
+                monitor,
+                window_id,
+                region,
+            } => {
                 let frame = self
                     .backend
-                    .capture_screen(&CaptureRequest { monitor: *monitor, window_id: *window_id, region: *region })
+                    .capture_screen(&CaptureRequest {
+                        monitor: *monitor,
+                        window_id: *window_id,
+                        region: *region,
+                    })
                     .await
                     .map_err(map_platform)?;
                 (
@@ -875,32 +1008,57 @@ impl Executor {
                     format!("captured {}x{} frame", frame.width, frame.height),
                 )
             }
-            Action::OcrScreen { monitor, window_id, region } => {
-                let reader = self
-                    .screen_reader
-                    .as_ref()
-                    .ok_or_else(|| ExecError::Unsupported("no OCR engine configured; install Tesseract or enable Windows OCR".into()))?;
+            Action::OcrScreen {
+                monitor,
+                window_id,
+                region,
+            } => {
+                let reader = self.screen_reader.as_ref().ok_or_else(|| {
+                    ExecError::Unsupported(
+                        "no OCR engine configured; install Tesseract or enable Windows OCR".into(),
+                    )
+                })?;
                 let frame = self
                     .backend
-                    .capture_screen(&CaptureRequest { monitor: *monitor, window_id: *window_id, region: *region })
+                    .capture_screen(&CaptureRequest {
+                        monitor: *monitor,
+                        window_id: *window_id,
+                        region: *region,
+                    })
                     .await
                     .map_err(map_platform)?;
                 let text = reader.read(&frame).await.map_err(ExecError::Platform)?;
                 let count = text.blocks.len();
                 (
                     serde_json::to_value(&text).unwrap_or_default(),
-                    format!("OCR extracted {} characters in {count} blocks", text.text.chars().count()),
+                    format!(
+                        "OCR extracted {} characters in {count} blocks",
+                        text.text.chars().count()
+                    ),
                 )
             }
-            Action::Click { x, y, button, count } => {
-                let r = self.backend.click(*x, *y, *button, *count).await.map_err(map_platform)?;
+            Action::Click {
+                x,
+                y,
+                button,
+                count,
+            } => {
+                let r = self
+                    .backend
+                    .click(*x, *y, *button, *count)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
                 (r.data, r.message)
             }
             Action::MovePointer { x, y } => {
-                let r = self.backend.move_pointer(*x, *y).await.map_err(map_platform)?;
+                let r = self
+                    .backend
+                    .move_pointer(*x, *y)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
@@ -920,14 +1078,28 @@ impl Executor {
                 }
                 (r.data, r.message)
             }
-            Action::Scroll { x, y, delta_x, delta_y } => {
-                let r = self.backend.scroll(*x, *y, *delta_x, *delta_y).await.map_err(map_platform)?;
+            Action::Scroll {
+                x,
+                y,
+                delta_x,
+                delta_y,
+            } => {
+                let r = self
+                    .backend
+                    .scroll(*x, *y, *delta_x, *delta_y)
+                    .await
+                    .map_err(map_platform)?;
                 if !r.ok {
                     return Err(ExecError::Platform(r.message));
                 }
                 (r.data, r.message)
             }
-            Action::Drag { from_x, from_y, to_x, to_y } => {
+            Action::Drag {
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+            } => {
                 let r = self
                     .backend
                     .drag(*from_x, *from_y, *to_x, *to_y)
@@ -961,4 +1133,3 @@ enum ExecError {
     Timeout(u64),
     Cancelled(String),
 }
-

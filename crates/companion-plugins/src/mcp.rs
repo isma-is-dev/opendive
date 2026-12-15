@@ -240,7 +240,8 @@ impl McpClient {
                 return Err(PluginError::Cancelled);
             }
             buf.clear();
-            let read_fut = tokio::time::timeout(self.request_timeout, self.stdout.read_line(&mut buf));
+            let read_fut =
+                tokio::time::timeout(self.request_timeout, self.stdout.read_line(&mut buf));
             let n = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(PluginError::Cancelled),
@@ -267,24 +268,17 @@ impl McpClient {
             if line.is_empty() {
                 continue;
             }
-            let value: Value = serde_json::from_str(line).map_err(|e| {
-                PluginError::Parse(format!("invalid JSON-RPC line '{line}': {e}"))
-            })?;
+            let value: Value = serde_json::from_str(line)
+                .map_err(|e| PluginError::Parse(format!("invalid JSON-RPC line '{line}': {e}")))?;
 
-            let is_response_to_us = value
-                .get("id")
-                .and_then(|i| i.as_u64())
-                == Some(id);
+            let is_response_to_us = value.get("id").and_then(|i| i.as_u64()) == Some(id);
             if is_response_to_us {
                 if let Some(error) = value.get("error") {
                     return Err(PluginError::Protocol(format!(
                         "JSON-RPC error from plugin: {error}"
                     )));
                 }
-                return Ok(value
-                    .get("result")
-                    .cloned()
-                    .unwrap_or(Value::Null));
+                return Ok(value.get("result").cloned().unwrap_or(Value::Null));
             }
 
             // Notification (no id): ignore.
@@ -334,7 +328,9 @@ impl McpClient {
         let array = result
             .get("tools")
             .and_then(|t| t.as_array())
-            .ok_or_else(|| PluginError::Protocol("tools/list response missing 'tools' array".into()))?;
+            .ok_or_else(|| {
+                PluginError::Protocol("tools/list response missing 'tools' array".into())
+            })?;
         let mut tools = Vec::with_capacity(array.len());
         for entry in array {
             let name = entry
@@ -342,7 +338,10 @@ impl McpClient {
                 .and_then(|n| n.as_str())
                 .ok_or_else(|| PluginError::Protocol("tool missing 'name'".into()))?
                 .to_string();
-            let description = entry.get("description").and_then(|d| d.as_str()).map(|s| s.to_string());
+            let description = entry
+                .get("description")
+                .and_then(|d| d.as_str())
+                .map(|s| s.to_string());
             let input_schema = entry
                 .get("inputSchema")
                 .cloned()
@@ -383,7 +382,10 @@ impl McpClient {
             .and_then(|c| c.as_array())
             .cloned()
             .unwrap_or_default();
-        let is_error = result.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
+        let is_error = result
+            .get("isError")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let structured_content = result.get("structuredContent").cloned();
         Ok(McpToolResult {
             content,
@@ -414,7 +416,9 @@ impl McpClient {
                 trace!("plugin did not exit in time, killing");
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                Err(PluginError::Timeout("plugin did not exit during shutdown".into()))
+                Err(PluginError::Timeout(
+                    "plugin did not exit during shutdown".into(),
+                ))
             }
         }
     }
@@ -436,7 +440,10 @@ pub async fn spawn_and_initialize(
             command, args, env, ..
         } => (command, args, env),
     };
-    let env_pairs: Vec<(String, String)> = env.iter().map(|name| (name.clone(), String::new())).collect();
+    let env_pairs: Vec<(String, String)> = env
+        .iter()
+        .map(|name| (name.clone(), String::new()))
+        .collect();
     let mut client = McpClient::spawn(command, args, &env_pairs, timeout)?;
     client.initialize(client_name, client_version).await?;
     Ok(client)
@@ -448,7 +455,10 @@ mod tests {
     use serde_json::json;
 
     fn is_node_available() -> bool {
-        std::process::Command::new("node").arg("--version").output().is_ok()
+        std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok()
     }
 
     /// Write a small MCP stdio server to `path` implementing initialize,
@@ -521,9 +531,17 @@ rl.on('line', (line) => {
         let dir = tempfile::tempdir().unwrap();
         let server = dir.path().join("server.mjs");
         write_echo_server(&server);
-        let mut client = McpClient::spawn("node", &[server.to_string_lossy().into()], &[], Duration::from_secs(10))
-            .expect("spawn echo server");
-        client.initialize("test-client", "1.0.0").await.expect("initialize");
+        let mut client = McpClient::spawn(
+            "node",
+            &[server.to_string_lossy().into()],
+            &[],
+            Duration::from_secs(10),
+        )
+        .expect("spawn echo server");
+        client
+            .initialize("test-client", "1.0.0")
+            .await
+            .expect("initialize");
         (client, dir)
     }
 
@@ -540,7 +558,14 @@ rl.on('line', (line) => {
     #[tokio::test]
     async fn call_echo_tool() {
         let (mut client, _dir) = client_with_echo_server().await;
-        let result = client.call_tool("echo", json!({ "text": "hello" }), &CancellationToken::new()).await.expect("call echo");
+        let result = client
+            .call_tool(
+                "echo",
+                json!({ "text": "hello" }),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("call echo");
         assert!(!result.is_error);
         assert_eq!(result.content[0]["text"], "hello");
     }
@@ -548,14 +573,20 @@ rl.on('line', (line) => {
     #[tokio::test]
     async fn call_tool_reports_is_error() {
         let (mut client, _dir) = client_with_echo_server().await;
-        let result = client.call_tool("fail", json!({}), &CancellationToken::new()).await.expect("call fail");
+        let result = client
+            .call_tool("fail", json!({}), &CancellationToken::new())
+            .await
+            .expect("call fail");
         assert!(result.is_error);
     }
 
     #[tokio::test]
     async fn unknown_tool_is_protocol_error() {
         let (mut client, _dir) = client_with_echo_server().await;
-        let err = client.call_tool("nope", json!({}), &CancellationToken::new()).await.unwrap_err();
+        let err = client
+            .call_tool("nope", json!({}), &CancellationToken::new())
+            .await
+            .unwrap_err();
         assert!(matches!(err, PluginError::Protocol(_)));
     }
 
@@ -587,11 +618,21 @@ rl.on('line', (line) => {
             tokio::time::sleep(Duration::from_millis(150)).await;
             cancel2.cancel();
         });
-        let err = client.call_tool("slow", json!({}), &cancel).await.unwrap_err();
+        let err = client
+            .call_tool("slow", json!({}), &cancel)
+            .await
+            .unwrap_err();
         handle.await.unwrap();
         assert!(matches!(err, PluginError::Cancelled));
         // Client still usable after cancellation.
-        let result = client.call_tool("echo", json!({ "text": "after cancel" }), &CancellationToken::new()).await.expect("call after cancel");
+        let result = client
+            .call_tool(
+                "echo",
+                json!({ "text": "after cancel" }),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("call after cancel");
         assert_eq!(result.content[0]["text"], "after cancel");
     }
 
@@ -604,8 +645,13 @@ rl.on('line', (line) => {
         let dir = tempfile::tempdir().unwrap();
         let server = dir.path().join("crash.mjs");
         write_crashing_server(&server);
-        let mut client = McpClient::spawn("node", &[server.to_string_lossy().into()], &[], Duration::from_secs(5))
-            .expect("spawn crash server");
+        let mut client = McpClient::spawn(
+            "node",
+            &[server.to_string_lossy().into()],
+            &[],
+            Duration::from_secs(5),
+        )
+        .expect("spawn crash server");
         let err = client.initialize("c", "1").await.unwrap_err();
         assert!(matches!(err, PluginError::ProcessExited(_)));
     }
@@ -618,8 +664,13 @@ rl.on('line', (line) => {
         let dir = tempfile::tempdir().unwrap();
         let server = dir.path().join("server.mjs");
         write_echo_server(&server);
-        let mut client = McpClient::spawn("node", &[server.to_string_lossy().into()], &[], Duration::from_secs(5))
-            .expect("spawn");
+        let mut client = McpClient::spawn(
+            "node",
+            &[server.to_string_lossy().into()],
+            &[],
+            Duration::from_secs(5),
+        )
+        .expect("spawn");
         client.initialize("c", "1").await.expect("init");
         client.shutdown().await.expect("shutdown");
     }
@@ -653,8 +704,10 @@ rl.on('line', (line) => {
                     env: vec![],
                 },
                 tools: vec![],
-            }).unwrap(),
-        ).unwrap();
+            })
+            .unwrap(),
+        )
+        .unwrap();
         let manifest = crate::manifest::load_manifest(&manifest_dir.join("plugin.json")).unwrap();
         let mut client = spawn_and_initialize(&manifest, "tc", "1", Duration::from_secs(5))
             .await

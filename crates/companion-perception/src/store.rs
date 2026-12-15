@@ -38,11 +38,15 @@ pub struct ObservationStore {
 
 impl ObservationStore {
     pub fn new() -> Self {
-        Self { inner: Mutex::new(None) }
+        Self {
+            inner: Mutex::new(None),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<StoredObservation>> {
-        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Record a new observation, replacing the previous one. The frame itself
@@ -146,7 +150,10 @@ mod tests {
         store.record(&second, Some(7), &second_diff);
         let second_token = store.latest().expect("token");
 
-        assert!(!store.is_fresh(&first_token), "token for the old frame must be stale");
+        assert!(
+            !store.is_fresh(&first_token),
+            "token for the old frame must be stale"
+        );
         assert!(store.is_fresh(&second_token));
         assert_ne!(first_token.frame_hash, second_token.frame_hash);
     }

@@ -11,8 +11,14 @@ fn rules() -> &'static Vec<(Regex, &'static str)> {
             (r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", "[REDACTED_TOKEN]"),
             (r"\bxox[abprs]-[A-Za-z0-9\-]{10,}\b", "[REDACTED_TOKEN]"),
             (r"\bAIza[0-9A-Za-z\-_]{20,}\b", "[REDACTED_API_KEY]"),
-            (r"(?i)\bBearer\s+[A-Za-z0-9._\-]{12,}", "Bearer [REDACTED_TOKEN]"),
-            (r#"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*[^\s"']+"#, "$1=[REDACTED]"),
+            (
+                r"(?i)\bBearer\s+[A-Za-z0-9._\-]{12,}",
+                "Bearer [REDACTED_TOKEN]",
+            ),
+            (
+                r#"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*[^\s"']+"#,
+                "$1=[REDACTED]",
+            ),
             (r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@", "$1[REDACTED]@"),
             (r"\b(?:\d[ -]?){13,19}\b", "[REDACTED_POSSIBLE_CARD]"),
         ];
@@ -49,7 +55,9 @@ mod tests {
 
     #[test]
     fn redacts_url_credentials_and_github_tokens() {
-        let redacted = redact_secrets("https://user:supersecret@example.com/path ghp_ABCDEFGHIJKLMNOPQRSTUVWX1234");
+        let redacted = redact_secrets(
+            "https://user:supersecret@example.com/path ghp_ABCDEFGHIJKLMNOPQRSTUVWX1234",
+        );
         assert!(!redacted.contains("supersecret"));
         assert!(!redacted.contains("ghp_ABCDEFGHIJKLMNOPQRSTUVWX1234"));
     }

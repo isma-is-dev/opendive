@@ -23,18 +23,39 @@ pub enum VoiceState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum VoiceEvent {
-    StateChanged { state: VoiceState, mode: VoiceMode },
+    StateChanged {
+        state: VoiceState,
+        mode: VoiceMode,
+    },
     SpeechStarted,
-    PartialTranscript { text: String, latency_ms: u64 },
-    FinalTranscript { text: String, language: Option<String> },
+    PartialTranscript {
+        text: String,
+        latency_ms: u64,
+    },
+    FinalTranscript {
+        text: String,
+        language: Option<String>,
+    },
     EndOfTurn,
-    SpeakingStarted { text: String },
+    SpeakingStarted {
+        text: String,
+    },
     SpeakingFinished,
-    SpeechInterrupted { reason: String },
-    EmergencyCommand { phrase: String, raw_text: String },
+    SpeechInterrupted {
+        reason: String,
+    },
+    EmergencyCommand {
+        phrase: String,
+        raw_text: String,
+    },
     WakeWordDetected,
-    AudioLevel { rms: f32, peak: f32 },
-    Error { message: String },
+    AudioLevel {
+        rms: f32,
+        peak: f32,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -58,11 +79,17 @@ pub struct TtsOptions {
     pub rate: f32,
 }
 
-fn default_rate() -> f32 { 1.0 }
+fn default_rate() -> f32 {
+    1.0
+}
 
 impl Default for TtsOptions {
     fn default() -> Self {
-        Self { voice: None, language: None, rate: 1.0 }
+        Self {
+            voice: None,
+            language: None,
+            rate: 1.0,
+        }
     }
 }
 
@@ -78,6 +105,9 @@ pub struct AsrOptions {
 
 impl Default for AsrOptions {
     fn default() -> Self {
-        Self { language: None, partial: false }
+        Self {
+            language: None,
+            partial: false,
+        }
     }
 }

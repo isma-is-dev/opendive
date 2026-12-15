@@ -167,7 +167,9 @@ impl PerceptionEngine {
     }
 
     fn lock(&self) -> MutexGuard<'_, EngineState> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn config(&self) -> &PerceptionConfig {
@@ -197,8 +199,11 @@ impl PerceptionEngine {
         let mut state = self.lock();
         state.metrics.captures += 1;
         let target = (frame.monitor_id, frame.window_id);
-        let previous =
-            if state.last_target == Some(target) { state.last_signature.as_ref() } else { None };
+        let previous = if state.last_target == Some(target) {
+            state.last_signature.as_ref()
+        } else {
+            None
+        };
         let diff = self.differ.diff(previous, &frame);
         self.store.record(&frame, active_window_id, &diff);
         let token = self.store.latest().expect("record always stores a token");
@@ -328,10 +333,7 @@ mod tests {
 
     #[async_trait]
     impl FrameSource for MockFrameSource {
-        async fn capture(
-            &self,
-            _request: &CaptureRequest,
-        ) -> Result<ScreenFrame, PerceptionError> {
+        async fn capture(&self, _request: &CaptureRequest) -> Result<ScreenFrame, PerceptionError> {
             self.frames
                 .lock()
                 .unwrap()
@@ -356,12 +358,8 @@ mod tests {
     async fn observe_now_tracks_changes_freshness_and_metrics() {
         let (first, second) = changed_frames();
         let source = Arc::new(
-            MockFrameSource::new(vec![
-                Ok(first.clone()),
-                Ok(first),
-                Ok(second),
-            ])
-            .with_active_window(7),
+            MockFrameSource::new(vec![Ok(first.clone()), Ok(first), Ok(second)])
+                .with_active_window(7),
         );
         let engine = PerceptionEngine::new(PerceptionConfig::default(), source);
 
@@ -390,8 +388,10 @@ mod tests {
     #[tokio::test]
     async fn errors_are_counted_and_recovery_works() {
         let frame = test_support::frame(64, 64);
-        let source =
-            Arc::new(MockFrameSource::new(vec![Err("boom".to_string()), Ok(frame)]));
+        let source = Arc::new(MockFrameSource::new(vec![
+            Err("boom".to_string()),
+            Ok(frame),
+        ]));
         let engine = PerceptionEngine::new(PerceptionConfig::default(), source);
 
         assert!(engine.observe_now().await.is_err());
@@ -430,7 +430,11 @@ mod tests {
             .expect("event within deadline")
             .expect("event");
         match envelope.event {
-            CompanionEvent::ScreenChanged { changed_ratio, regions, .. } => {
+            CompanionEvent::ScreenChanged {
+                changed_ratio,
+                regions,
+                ..
+            } => {
                 assert!(changed_ratio > 0.0);
                 assert!(regions > 0);
             }

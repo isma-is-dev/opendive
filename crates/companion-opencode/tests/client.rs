@@ -28,7 +28,10 @@ fn check_auth(state: &MockState, headers: &HeaderMap) -> Result<(), StatusCode> 
         let expected = state.password.clone().unwrap_or_else(|| "secret".into());
         let raw = format!("opencode:{expected}");
         use base64::Engine as _;
-        let expected_header = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(raw.as_bytes()));
+        let expected_header = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(raw.as_bytes())
+        );
         let ok = headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
@@ -56,43 +59,77 @@ async fn sessions(State(state): State<MockState>, headers: HeaderMap) -> Respons
     Json(json!({ "data": list, "cursor": { "previous": null, "next": null } })).into_response()
 }
 
-async fn create_session(State(state): State<MockState>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn create_session(
+    State(state): State<MockState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     if let Err(code) = check_auth(&state, &headers) {
         return code.into_response();
     }
     let id = format!("ses_{}", state.sessions.lock().unwrap().len() + 1);
-    let title = body.get("title").and_then(|v| v.as_str()).unwrap_or("Untitled").to_string();
+    let title = body
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Untitled")
+        .to_string();
     let session = json!({ "id": id, "title": title, "time": { "updated": 1700000000 } });
     state.sessions.lock().unwrap().push(session.clone());
     Json(json!({ "data": session })).into_response()
 }
 
-async fn get_session(State(state): State<MockState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+async fn get_session(
+    State(state): State<MockState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
     if let Err(code) = check_auth(&state, &headers) {
         return code.into_response();
     }
     if id == "missing" {
-        return (StatusCode::NOT_FOUND, Json(json!({ "_tag": "SessionNotFoundError", "message": "not found" }))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "_tag": "SessionNotFoundError", "message": "not found" })),
+        )
+            .into_response();
     }
-    let found = state.sessions.lock().unwrap().iter().find(|s| s["id"] == id).cloned();
+    let found = state
+        .sessions
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id)
+        .cloned();
     match found {
         Some(session) => Json(json!({ "data": session })).into_response(),
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
     }
 }
 
-async fn delete_session(State(state): State<MockState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+async fn delete_session(
+    State(state): State<MockState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
     if let Err(code) = check_auth(&state, &headers) {
         return code.into_response();
     }
     if id == "missing" {
-        return (StatusCode::NOT_FOUND, Json(json!({ "_tag": "SessionNotFoundError", "message": "not found" }))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "_tag": "SessionNotFoundError", "message": "not found" })),
+        )
+            .into_response();
     }
     state.delete_count.fetch_add(1, Ordering::SeqCst);
     Json(json!(true)).into_response()
 }
 
-async fn messages(State(state): State<MockState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+async fn messages(
+    State(state): State<MockState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
     if let Err(code) = check_auth(&state, &headers) {
         return code.into_response();
     }
@@ -222,11 +259,17 @@ async fn health_and_sessions_roundtrip() {
 
 #[tokio::test]
 async fn basic_auth_is_sent_and_missing_auth_is_rejected() {
-    let state = MockState { auth_required: true, ..Default::default() };
+    let state = MockState {
+        auth_required: true,
+        ..Default::default()
+    };
     let url = spawn_mock(state).await;
     let anon = OpenCodeClient::new(&url);
     let err = anon.health().await.unwrap_err();
-    assert!(matches!(err, companion_opencode::OpenCodeError::Unauthorized(_)), "got {err:?}");
+    assert!(
+        matches!(err, companion_opencode::OpenCodeError::Unauthorized(_)),
+        "got {err:?}"
+    );
     let authed = OpenCodeClient::new(&url).with_password("secret");
     assert!(authed.health().await.unwrap().healthy);
 }
@@ -239,11 +282,18 @@ async fn prompt_messages_agents_models_providers_work() {
     let session = client.create_session(Some("Code task")).await.unwrap();
     let request = OpenCodePromptRequest {
         text: "Add tests".into(),
-        model: Some(OpenCodeModelRef { provider_id: "opencode".into(), model_id: "deepseek-free".into(), variant: None }),
+        model: Some(OpenCodeModelRef {
+            provider_id: "opencode".into(),
+            model_id: "deepseek-free".into(),
+            variant: None,
+        }),
         agent: Some("build".into()),
         ..Default::default()
     };
-    let response = client.send_prompt(&session.id, request.clone()).await.unwrap();
+    let response = client
+        .send_prompt(&session.id, request.clone())
+        .await
+        .unwrap();
     assert_eq!(response["data"]["id"], "inb_1");
     let recorded = state.last_prompt.lock().unwrap().clone().unwrap();
     assert_eq!(recorded["text"], "Add tests");
@@ -270,7 +320,11 @@ async fn prompt_messages_agents_models_providers_work() {
 
     let providers = client.list_providers().await.unwrap();
     assert_eq!(providers.providers.len(), 2);
-    let opencode = providers.providers.iter().find(|p| p.id == "opencode").unwrap();
+    let opencode = providers
+        .providers
+        .iter()
+        .find(|p| p.id == "opencode")
+        .unwrap();
     assert_eq!(opencode.models.len(), 1);
     assert_eq!(opencode.models[0].id, "deepseek-free");
     let default = providers.default.unwrap();
@@ -289,10 +343,19 @@ async fn delete_interrupt_and_not_found_errors() {
     client.delete_session(&session.id).await.unwrap();
     assert_eq!(state.delete_count.load(Ordering::SeqCst), 1);
     let err = client.get_session("missing").await.unwrap_err();
-    assert!(matches!(err, companion_opencode::OpenCodeError::NotFound(_)), "got {err:?}");
+    assert!(
+        matches!(err, companion_opencode::OpenCodeError::NotFound(_)),
+        "got {err:?}"
+    );
     let err = client.delete_session("missing").await.unwrap_err();
-    assert!(matches!(err, companion_opencode::OpenCodeError::NotFound(_)));
-    assert!(matches!(client.delete_session("../bad").await.unwrap_err(), companion_opencode::OpenCodeError::InvalidRequest(_)));
+    assert!(matches!(
+        err,
+        companion_opencode::OpenCodeError::NotFound(_)
+    ));
+    assert!(matches!(
+        client.delete_session("../bad").await.unwrap_err(),
+        companion_opencode::OpenCodeError::InvalidRequest(_)
+    ));
 }
 
 #[tokio::test]
@@ -320,7 +383,8 @@ async fn connection_errors_are_reported_as_network() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
-    let client = OpenCodeClient::new(format!("http://{addr}")).with_timeout(Duration::from_millis(500));
+    let client =
+        OpenCodeClient::new(format!("http://{addr}")).with_timeout(Duration::from_millis(500));
     let result = client.health().await;
     assert!(result.is_err());
 }

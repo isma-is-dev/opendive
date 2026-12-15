@@ -5,19 +5,21 @@ use std::time::Duration;
 use async_trait::async_trait;
 use companion_computer::{requires_fresh_context, ExecuteOptions, ExecutionStatus};
 use companion_events::EventBus;
-use companion_models::{ChatRequest, ChatTurn, ModelProvider, StreamEvent, TaskRequirements, ToolSpec};
+use companion_models::{
+    ChatRequest, ChatTurn, ModelProvider, StreamEvent, TaskRequirements, ToolSpec,
+};
 use companion_perception::FrameSource;
-use companion_platform::PlatformBackend;
-use companion_security::{AuthContext, UntrustedContent, UntrustedSource};
 use companion_planner::{
     AgentPlanner, ConfirmationBroker, DirectIntent, GuideEngine, GuideStepSpec, GuideTarget,
     IntentRouter, ObservationBundle, ObservationProvider, PlannerConfig, TaskRunOutcome,
 };
+use companion_platform::PlatformBackend;
 use companion_protocol::{
     new_id, now_unix_ms, Action, ActionEnvelope, Attachment, AxTreeOptions, CompanionEvent,
     ExecutionProfile, GuideSession, GuideShape, GuideStep, MessageRole, ModelRef, Rect,
     SupportLevel, TaskBudget, TaskState, TaskTransition,
 };
+use companion_security::{AuthContext, UntrustedContent, UntrustedSource};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex as AsyncMutex;
@@ -100,12 +102,22 @@ impl Companion {
         let caps = self.capabilities();
         if let Some(window) = &active {
             if caps.accessibility_tree != SupportLevel::None {
-                let options = AxTreeOptions { max_depth: 6, max_nodes: 120 };
-                match self.backend.accessibility_tree(Some(window.id), &options).await {
+                let options = AxTreeOptions {
+                    max_depth: 6,
+                    max_nodes: 120,
+                };
+                match self
+                    .backend
+                    .accessibility_tree(Some(window.id), &options)
+                    .await
+                {
                     Ok(tree) => {
                         items.push(UntrustedContent::new(
                             UntrustedSource::Screen,
-                            format!("Accessibility tree of the active window:\n{}", tree.to_summary(120)),
+                            format!(
+                                "Accessibility tree of the active window:\n{}",
+                                tree.to_summary(120)
+                            ),
                         ));
                     }
                     Err(err) => {
@@ -155,7 +167,10 @@ impl Companion {
                             if supports_tools {
                                 return Ok((model, provider));
                             }
-                            tried.push(format!("default model {} does not support tool calling", model));
+                            tried.push(format!(
+                                "default model {} does not support tool calling",
+                                model
+                            ));
                         }
                         Err(err) => tried.push(err.to_string()),
                     },
@@ -163,7 +178,10 @@ impl Companion {
                 }
             }
         }
-        let requirements = TaskRequirements { needs_tools: true, ..Default::default() };
+        let requirements = TaskRequirements {
+            needs_tools: true,
+            ..Default::default()
+        };
         match self.route_model(&requirements) {
             Ok(model) => match self.get_provider(&model.reference.provider) {
                 Ok((cfg, provider)) => {
@@ -200,7 +218,8 @@ impl Companion {
                 id
             }
             None => {
-                let summary = self.create_session(Some(&crate::sanitize_title(&objective)), false, None)?;
+                let summary =
+                    self.create_session(Some(&crate::sanitize_title(&objective)), false, None)?;
                 summary.id
             }
         };
@@ -209,10 +228,16 @@ impl Companion {
         if IntentRouter::parse(&objective).is_some() {
             let task = self
                 .tasks
-                .interrupt_and_start(&session_id, &objective, TaskBudget::default(), "new objective from user")
+                .interrupt_and_start(
+                    &session_id,
+                    &objective,
+                    TaskBudget::default(),
+                    "new objective from user",
+                )
                 .await;
             let info = task.info().await;
-            self.events.publish(CompanionEvent::TaskCreated { task: info.clone() });
+            self.events
+                .publish(CompanionEvent::TaskCreated { task: info.clone() });
             self.events.publish(CompanionEvent::TaskStateChanged {
                 task_id: info.id.clone(),
                 state: info.state,
@@ -224,8 +249,15 @@ impl Companion {
             let handle = tokio::spawn(async move {
                 runtime.run_direct_task(sid, task).await;
             });
-            self.live_runs.lock().unwrap_or_else(|e| e.into_inner()).insert(task_id, handle);
-            return Ok(LiveStartInfo { task: info, direct: true, model: None });
+            self.live_runs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(task_id, handle);
+            return Ok(LiveStartInfo {
+                task: info,
+                direct: true,
+                model: None,
+            });
         }
 
         let (model_ref, provider) = self.resolve_live_model()?;
@@ -236,7 +268,9 @@ impl Companion {
             self.permissions.clone(),
             self.tasks.clone(),
             self.emergency.clone(),
-            Arc::new(RuntimeObservations { companion: self.clone() }),
+            Arc::new(RuntimeObservations {
+                companion: self.clone(),
+            }),
             self.broker.clone(),
             Some(self.events.clone()),
             self.profile(),
@@ -244,10 +278,16 @@ impl Companion {
         );
         let task = self
             .tasks
-            .interrupt_and_start(&session_id, &objective, TaskBudget::default(), "new objective from user")
+            .interrupt_and_start(
+                &session_id,
+                &objective,
+                TaskBudget::default(),
+                "new objective from user",
+            )
             .await;
         let info = task.info().await;
-        self.events.publish(CompanionEvent::TaskCreated { task: info.clone() });
+        self.events
+            .publish(CompanionEvent::TaskCreated { task: info.clone() });
         let sid = session_id.clone();
         let task_id = info.id.clone();
         let runtime = self.clone();
@@ -257,12 +297,27 @@ impl Companion {
         let model_for_job = model_ref.clone();
         let handle = tokio::spawn(async move {
             let cancel = task_for_job.cancellation();
-            let outcome = planner.run_task(&sid, task_for_job.clone(), &objective_clone, cancel).await;
+            let outcome = planner
+                .run_task(&sid, task_for_job.clone(), &objective_clone, cancel)
+                .await;
             let summary = outcome.summary();
-            let _ = runtime.add_message_internal(&sid, MessageRole::Assistant, &summary, Some(&model_for_job), Some(&task_id_for_job));
+            let _ = runtime.add_message_internal(
+                &sid,
+                MessageRole::Assistant,
+                &summary,
+                Some(&model_for_job),
+                Some(&task_id_for_job),
+            );
         });
-        self.live_runs.lock().unwrap_or_else(|e| e.into_inner()).insert(task_id, handle);
-        Ok(LiveStartInfo { task: info, direct: false, model: Some(model_ref.to_string()) })
+        self.live_runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id, handle);
+        Ok(LiveStartInfo {
+            task: info,
+            direct: false,
+            model: Some(model_ref.to_string()),
+        })
     }
 
     pub async fn cancel_live(&self) -> RuntimeResult<()> {
@@ -279,11 +334,17 @@ impl Companion {
         Ok(())
     }
 
-    async fn resolve_direct_action(&self, intent: &DirectIntent) -> Result<(Action, Option<u64>, String), String> {
+    async fn resolve_direct_action(
+        &self,
+        intent: &DirectIntent,
+    ) -> Result<(Action, Option<u64>, String), String> {
         let home = dirs::home_dir();
         match intent {
             DirectIntent::OpenApplication { name } => Ok((
-                Action::OpenApplication { name: name.clone(), args: Vec::new() },
+                Action::OpenApplication {
+                    name: name.clone(),
+                    args: Vec::new(),
+                },
                 None,
                 format!("Opened application '{name}'."),
             )),
@@ -293,7 +354,13 @@ impl Companion {
                 if !path.is_dir() {
                     return Err(format!("folder '{}' does not exist", path.display()));
                 }
-                Ok((Action::OpenPath { path: path.to_string_lossy().to_string() }, None, format!("Opened folder '{}'.", path.display())))
+                Ok((
+                    Action::OpenPath {
+                        path: path.to_string_lossy().to_string(),
+                    },
+                    None,
+                    format!("Opened folder '{}'.", path.display()),
+                ))
             }
             DirectIntent::SearchFiles { query, directory } => {
                 let directory = match directory {
@@ -305,17 +372,33 @@ impl Companion {
                     Some(companion_planner::intent::SearchDirectory::Path(p)) => Some(p.clone()),
                 };
                 Ok((
-                    Action::SearchFiles { query: query.clone(), directory, limit: 25 },
+                    Action::SearchFiles {
+                        query: query.clone(),
+                        directory,
+                        limit: 25,
+                    },
                     None,
                     format!("Searching for files matching '{query}'."),
                 ))
             }
             DirectIntent::ListWindows => Ok((Action::ListWindows, None, "Listed windows".into())),
-            DirectIntent::ListProcesses => Ok((Action::ListProcesses, None, "Listed processes".into())),
-            DirectIntent::ReadSystemInfo => Ok((Action::ReadSystemInfo, None, "Collected system information".into())),
-            DirectIntent::ReadClipboard => Ok((Action::ReadClipboard, None, "Read the clipboard".into())),
+            DirectIntent::ListProcesses => {
+                Ok((Action::ListProcesses, None, "Listed processes".into()))
+            }
+            DirectIntent::ReadSystemInfo => Ok((
+                Action::ReadSystemInfo,
+                None,
+                "Collected system information".into(),
+            )),
+            DirectIntent::ReadClipboard => {
+                Ok((Action::ReadClipboard, None, "Read the clipboard".into()))
+            }
             DirectIntent::ReadScreen => Ok((
-                Action::OcrScreen { monitor: None, window_id: None, region: None },
+                Action::OcrScreen {
+                    monitor: None,
+                    window_id: None,
+                    region: None,
+                },
                 None,
                 "Read the screen".into(),
             )),
@@ -327,13 +410,34 @@ impl Companion {
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| "there is no active window".to_string())?;
                 let action = if matches!(intent, DirectIntent::MaximizeActiveWindow) {
-                    Action::MaximizeWindow { window_id: active.id }
+                    Action::MaximizeWindow {
+                        window_id: active.id,
+                    }
                 } else {
-                    Action::MinimizeWindow { window_id: active.id }
+                    Action::MinimizeWindow {
+                        window_id: active.id,
+                    }
                 };
-                Ok((action, Some(active.id), format!("{} window '{}'.", if matches!(intent, DirectIntent::MaximizeActiveWindow) { "Maximizing" } else { "Minimizing" }, active.title)))
+                Ok((
+                    action,
+                    Some(active.id),
+                    format!(
+                        "{} window '{}'.",
+                        if matches!(intent, DirectIntent::MaximizeActiveWindow) {
+                            "Maximizing"
+                        } else {
+                            "Minimizing"
+                        },
+                        active.title
+                    ),
+                ))
             }
-            DirectIntent::MoveActiveWindow { x, y, width, height } => {
+            DirectIntent::MoveActiveWindow {
+                x,
+                y,
+                width,
+                height,
+            } => {
                 let active = self
                     .backend
                     .active_window()
@@ -353,9 +457,18 @@ impl Companion {
                 let px = x.unwrap_or(work.x + (work.width - w) / 2);
                 let py = y.unwrap_or(work.y + (work.height - h) / 2);
                 Ok((
-                    Action::MoveWindow { window_id: active.id, x: px, y: py, width: Some(w), height: Some(h) },
+                    Action::MoveWindow {
+                        window_id: active.id,
+                        x: px,
+                        y: py,
+                        width: Some(w),
+                        height: Some(h),
+                    },
                     Some(active.id),
-                    format!("Resized window '{}' to {w}x{h} at ({px},{py}).", active.title),
+                    format!(
+                        "Resized window '{}' to {w}x{h} at ({px},{py}).",
+                        active.title
+                    ),
                 ))
             }
             DirectIntent::FocusWindow { title_query } => {
@@ -366,12 +479,22 @@ impl Companion {
                     .filter(|w| w.title.to_lowercase().contains(&q))
                     .min_by_key(|w| w.minimized as u8)
                     .ok_or_else(|| format!("no open window title contains '{title_query}'"))?;
-                Ok((Action::FocusWindow { window_id: found.id }, Some(found.id), format!("Focused window '{}'.", found.title)))
+                Ok((
+                    Action::FocusWindow {
+                        window_id: found.id,
+                    },
+                    Some(found.id),
+                    format!("Focused window '{}'.", found.title),
+                ))
             }
         }
     }
 
-    async fn run_direct_task(self: Arc<Self>, session_id: String, task: Arc<companion_task::TaskHandle>) {
+    async fn run_direct_task(
+        self: Arc<Self>,
+        session_id: String,
+        task: Arc<companion_task::TaskHandle>,
+    ) {
         let task_id = task.id().await;
         let _ = task.transition(TaskTransition::BeginObservation).await;
         let _ = task.transition(TaskTransition::BeginPlanning).await;
@@ -379,35 +502,61 @@ impl Companion {
         let intent = match IntentRouter::parse(&objective) {
             Some(intent) => intent,
             None => {
-                let _ = task.transition(TaskTransition::Fail { reason: "intent could not be resolved".into() }).await;
-                self.finish_direct(&session_id, &task_id, false, "Intent could not be resolved.".into(), None).await;
+                let _ = task
+                    .transition(TaskTransition::Fail {
+                        reason: "intent could not be resolved".into(),
+                    })
+                    .await;
+                self.finish_direct(
+                    &session_id,
+                    &task_id,
+                    false,
+                    "Intent could not be resolved.".into(),
+                    None,
+                )
+                .await;
                 return;
             }
         };
-        let (action, expected_window_id, description) = match self.resolve_direct_action(&intent).await {
-            Ok(v) => v,
-            Err(reason) => {
-                let _ = task.transition(TaskTransition::Fail { reason: reason.clone() }).await;
-                self.finish_direct(&session_id, &task_id, false, format!("Could not complete the request: {reason}"), None).await;
-                return;
-            }
-        };
+        let (action, expected_window_id, description) =
+            match self.resolve_direct_action(&intent).await {
+                Ok(v) => v,
+                Err(reason) => {
+                    let _ = task
+                        .transition(TaskTransition::Fail {
+                            reason: reason.clone(),
+                        })
+                        .await;
+                    self.finish_direct(
+                        &session_id,
+                        &task_id,
+                        false,
+                        format!("Could not complete the request: {reason}"),
+                        None,
+                    )
+                    .await;
+                    return;
+                }
+            };
         let ctx = AuthContext::session(&session_id).with_task(&task_id);
-        self.events.publish(CompanionEvent::TaskActionProposed {
-            task_id: task_id.clone(),
-            action_id: new_id("direct"),
-            action: action.clone(),
-            category: action.category(),
-            risk: action.risk(),
-            summary: action.summary(),
-        });
         match self.permissions.authorize(&ctx, &action) {
             companion_protocol::Authorization::Allow { .. } => {
                 let _ = task.transition(TaskTransition::BeginExecution).await;
             }
             companion_protocol::Authorization::Deny { reason } => {
-                let _ = task.transition(TaskTransition::Fail { reason: reason.clone() }).await;
-                self.finish_direct(&session_id, &task_id, false, format!("Denied by security policy: {reason}"), Some(&action)).await;
+                let _ = task
+                    .transition(TaskTransition::Fail {
+                        reason: reason.clone(),
+                    })
+                    .await;
+                self.finish_direct(
+                    &session_id,
+                    &task_id,
+                    false,
+                    format!("Denied by security policy: {reason}"),
+                    Some(&action),
+                )
+                .await;
                 return;
             }
             companion_protocol::Authorization::Confirm { .. } => {
@@ -415,12 +564,25 @@ impl Companion {
                 let request = match self.permissions.create_confirmation(&ctx, &action) {
                     Ok(req) => req,
                     Err(err) => {
-                        let _ = task.transition(TaskTransition::Fail { reason: err.to_string() }).await;
-                        self.finish_direct(&session_id, &task_id, false, format!("Could not create confirmation: {err}"), Some(&action)).await;
+                        let _ = task
+                            .transition(TaskTransition::Fail {
+                                reason: err.to_string(),
+                            })
+                            .await;
+                        self.finish_direct(
+                            &session_id,
+                            &task_id,
+                            false,
+                            format!("Could not create confirmation: {err}"),
+                            Some(&action),
+                        )
+                        .await;
                         return;
                     }
                 };
-                self.events.publish(CompanionEvent::ConfirmationRequested { request: request.clone() });
+                self.events.publish(CompanionEvent::ConfirmationRequested {
+                    request: request.clone(),
+                });
                 let task_cancel = task.cancellation();
                 let decision = tokio::select! {
                     biased;
@@ -435,21 +597,58 @@ impl Companion {
                 };
                 match decision {
                     Ok(companion_planner::ConfirmationDecision::Approved { scope }) => {
-                        if let Err(err) = self.permissions.resolve_confirmation(&request.id, true, Some(scope.clone()), None) {
+                        if let Err(err) = self.permissions.resolve_confirmation(
+                            &request.id,
+                            true,
+                            Some(scope.clone()),
+                            None,
+                        ) {
                             let _ = task.transition(TaskTransition::PermissionDenied).await;
-                            let _ = task.transition(TaskTransition::Fail { reason: err.to_string() }).await;
-                            self.finish_direct(&session_id, &task_id, false, format!("Confirmation could not be applied: {err}"), Some(&action)).await;
+                            let _ = task
+                                .transition(TaskTransition::Fail {
+                                    reason: err.to_string(),
+                                })
+                                .await;
+                            self.finish_direct(
+                                &session_id,
+                                &task_id,
+                                false,
+                                format!("Confirmation could not be applied: {err}"),
+                                Some(&action),
+                            )
+                            .await;
                             return;
                         }
-                        self.events.publish(CompanionEvent::ConfirmationResolved { id: request.id.clone(), approved: true, scope: Some(scope) });
+                        self.events.publish(CompanionEvent::ConfirmationResolved {
+                            id: request.id.clone(),
+                            approved: true,
+                            scope: Some(scope),
+                        });
                         let _ = task.transition(TaskTransition::PermissionGranted).await;
                     }
                     _ => {
-                        let _ = self.permissions.resolve_confirmation(&request.id, false, None, None);
+                        let _ =
+                            self.permissions
+                                .resolve_confirmation(&request.id, false, None, None);
                         let _ = task.transition(TaskTransition::PermissionDenied).await;
-                        let _ = task.transition(TaskTransition::Fail { reason: "permission denied by user".into() }).await;
-                        self.events.publish(CompanionEvent::ConfirmationResolved { id: request.id.clone(), approved: false, scope: None });
-                        self.finish_direct(&session_id, &task_id, false, format!("Permission denied: {}", request.summary), Some(&action)).await;
+                        let _ = task
+                            .transition(TaskTransition::Fail {
+                                reason: "permission denied by user".into(),
+                            })
+                            .await;
+                        self.events.publish(CompanionEvent::ConfirmationResolved {
+                            id: request.id.clone(),
+                            approved: false,
+                            scope: None,
+                        });
+                        self.finish_direct(
+                            &session_id,
+                            &task_id,
+                            false,
+                            format!("Permission denied: {}", request.summary),
+                            Some(&action),
+                        )
+                        .await;
                         return;
                     }
                 }
@@ -472,7 +671,10 @@ impl Companion {
             .execute(
                 &ctx,
                 &envelope,
-                ExecuteOptions { timeout_ms: 15_000, cancel: Some(task.cancellation()) },
+                ExecuteOptions {
+                    timeout_ms: 15_000,
+                    cancel: Some(task.cancellation()),
+                },
             )
             .await;
         if task.state().await == TaskState::Executing {
@@ -480,13 +682,23 @@ impl Companion {
             if outcome.ok {
                 let _ = task.transition(TaskTransition::VerificationPassed).await;
             } else {
-                let _ = task.transition(TaskTransition::VerificationFailed { reason: outcome.message.clone() }).await;
+                let _ = task
+                    .transition(TaskTransition::VerificationFailed {
+                        reason: outcome.message.clone(),
+                    })
+                    .await;
             }
         }
         if outcome.ok {
-            let summary = summarize_action_result(&action, &description, &outcome.data, &outcome.message);
-            let _ = task.transition(TaskTransition::Complete { summary: summary.clone() }).await;
-            self.finish_direct(&session_id, &task_id, true, summary, Some(&action)).await;
+            let summary =
+                summarize_action_result(&action, &description, &outcome.data, &outcome.message);
+            let _ = task
+                .transition(TaskTransition::Complete {
+                    summary: summary.clone(),
+                })
+                .await;
+            self.finish_direct(&session_id, &task_id, true, summary, Some(&action))
+                .await;
         } else {
             let reason = if matches!(outcome.status, ExecutionStatus::Cancelled { .. }) {
                 format!("Cancelled: {}", outcome.message)
@@ -494,9 +706,14 @@ impl Companion {
                 format!("Could not complete the request: {}", outcome.message)
             };
             if !task.state().await.is_terminal() {
-                let _ = task.transition(TaskTransition::Fail { reason: reason.clone() }).await;
+                let _ = task
+                    .transition(TaskTransition::Fail {
+                        reason: reason.clone(),
+                    })
+                    .await;
             }
-            self.finish_direct(&session_id, &task_id, false, reason, Some(&action)).await;
+            self.finish_direct(&session_id, &task_id, false, reason, Some(&action))
+                .await;
         }
     }
 
@@ -508,21 +725,24 @@ impl Companion {
         summary: String,
         action: Option<&Action>,
     ) {
-        let _ = self.add_message_internal(session_id, MessageRole::Assistant, &summary, None, Some(task_id));
-        if let Some(action) = action {
-            let _state = if ok { TaskState::Completed } else { TaskState::Failed };
-            self.events.publish(CompanionEvent::TaskActionResult {
-                task_id: task_id.to_string(),
-                action_id: new_id("direct"),
-                ok,
-                message: if ok { summary.clone() } else { summary.clone() },
-                duration_ms: 0,
-            });
-            let _ = action;
-        }
+        let _ = self.add_message_internal(
+            session_id,
+            MessageRole::Assistant,
+            &summary,
+            None,
+            Some(task_id),
+        );
+        let _ = action;
+        let _ = ok;
         let task_state = match self.tasks.get(task_id) {
             Some(handle) => handle.state().await,
-            None => if ok { TaskState::Completed } else { TaskState::Failed },
+            None => {
+                if ok {
+                    TaskState::Completed
+                } else {
+                    TaskState::Failed
+                }
+            }
         };
         self.events.publish(CompanionEvent::TaskFinished {
             task_id: task_id.to_string(),
@@ -549,18 +769,28 @@ impl Companion {
         let bundle = self.observe_for_planning().await;
         let active = self.backend.active_window().await.ok().flatten();
         let monitors = self.backend.monitors().await.unwrap_or_default();
-        *self.guide_engine_monitors.write().unwrap_or_else(|e| e.into_inner()) = monitors.clone();
+        *self
+            .guide_engine_monitors
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = monitors.clone();
         let tree = match &active {
             Some(window) if self.capabilities().accessibility_tree != SupportLevel::None => self
                 .backend
-                .accessibility_tree(Some(window.id), &AxTreeOptions { max_depth: 8, max_nodes: 400 })
+                .accessibility_tree(
+                    Some(window.id),
+                    &AxTreeOptions {
+                        max_depth: 8,
+                        max_nodes: 400,
+                    },
+                )
                 .await
                 .ok(),
             _ => None,
         };
 
         let observations = bundle.to_observations();
-        let user_message = companion_planner::prompt::build_task_user_message(&instruction, &observations);
+        let user_message =
+            companion_planner::prompt::build_task_user_message(&instruction, &observations);
         let tools = vec![ToolSpec {
             name: "guide_steps".into(),
             description: "Return ordered visual guidance steps pointing at screen elements.".into(),
@@ -589,8 +819,13 @@ impl Companion {
         let request = ChatRequest {
             model: model_ref.model.clone(),
             turns: vec![
-                ChatTurn::System { content: GUIDE_SYSTEM_PROMPT.to_string() },
-                ChatTurn::User { content: user_message, images: Vec::new() },
+                ChatTurn::System {
+                    content: GUIDE_SYSTEM_PROMPT.to_string(),
+                },
+                ChatTurn::User {
+                    content: user_message,
+                    images: Vec::new(),
+                },
             ],
             tools,
             temperature: None,
@@ -598,7 +833,10 @@ impl Companion {
             stream: true,
         };
         let cancel = CancellationToken::new();
-        let mut stream = provider.chat_stream(request, cancel).await.map_err(|e| RuntimeError::Message(format!("model error: {e}")))?;
+        let mut stream = provider
+            .chat_stream(request, cancel)
+            .await
+            .map_err(|e| RuntimeError::Message(format!("model error: {e}")))?;
         use futures_util::StreamExt;
         let mut call_args: Option<serde_json::Value> = None;
         let mut text_out = String::new();
@@ -613,14 +851,30 @@ impl Companion {
                 Err(err) => return Err(format!("model error: {err}").into()),
             }
         }
-        let args = call_args.ok_or_else(|| RuntimeError::Message(format!(
-            "the model did not return guide steps{}",
-            if text_out.trim().is_empty() { String::new() } else { format!(" (text: {})", text_out.chars().take(160).collect::<String>()) }
-        )))?;
+        let args = call_args.ok_or_else(|| {
+            RuntimeError::Message(format!(
+                "the model did not return guide steps{}",
+                if text_out.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " (text: {})",
+                        text_out.chars().take(160).collect::<String>()
+                    )
+                }
+            ))
+        })?;
         let specs = parse_guide_specs(&args)?;
         let engine = GuideEngine::new(monitors);
         let window_id = active.as_ref().map(|w| w.id);
-        let guide = engine.create_session(new_id("guide"), instruction, &specs, tree.as_ref(), window_id, now_unix_ms());
+        let guide = engine.create_session(
+            new_id("guide"),
+            instruction,
+            &specs,
+            tree.as_ref(),
+            window_id,
+            now_unix_ms(),
+        );
         {
             let mut guard = self.guide.lock().await;
             *guard = Some(guide.clone());
@@ -630,7 +884,9 @@ impl Companion {
         }
         let watcher_cancel = CancellationToken::new();
         *self.guide_cancel.lock().await = Some(watcher_cancel.clone());
-        self.events.publish(CompanionEvent::GuideUpdated { guide: guide.clone() });
+        self.events.publish(CompanionEvent::GuideUpdated {
+            guide: guide.clone(),
+        });
         let runtime = self.clone();
         tokio::spawn(async move {
             runtime.guide_watch_loop(watcher_cancel).await;
@@ -652,16 +908,33 @@ impl Companion {
             let monitors = self.backend.monitors().await.unwrap_or_default();
             let window_id = current.steps.iter().find_map(|s| s.window_id);
             let tree = match window_id {
-                Some(id) if self.capabilities().accessibility_tree != SupportLevel::None => {
-                    self.backend.accessibility_tree(Some(id), &AxTreeOptions { max_depth: 8, max_nodes: 400 }).await.ok()
-                }
+                Some(id) if self.capabilities().accessibility_tree != SupportLevel::None => self
+                    .backend
+                    .accessibility_tree(
+                        Some(id),
+                        &AxTreeOptions {
+                            max_depth: 8,
+                            max_nodes: 400,
+                        },
+                    )
+                    .await
+                    .ok(),
                 _ => None,
             };
             let engine = GuideEngine::new(monitors);
             let mut updated = engine.rebind(&current, tree.as_ref(), None, now_unix_ms());
             // Only publish if something visible changed.
             let changed = updated.steps.len() != current.steps.len()
-                || updated.steps.iter().zip(current.steps.iter()).any(|(a, b)| a.rect != b.rect || a.stale != b.stale || a.monitor_id != b.monitor_id || a.completed != b.completed);
+                || updated
+                    .steps
+                    .iter()
+                    .zip(current.steps.iter())
+                    .any(|(a, b)| {
+                        a.rect != b.rect
+                            || a.stale != b.stale
+                            || a.monitor_id != b.monitor_id
+                            || a.completed != b.completed
+                    });
             updated.updated_at_unix_ms = current.updated_at_unix_ms;
             if changed {
                 updated.updated_at_unix_ms = now_unix_ms();
@@ -669,7 +942,8 @@ impl Companion {
                 if guard.as_ref().map(|g| g.id == current.id).unwrap_or(false) {
                     *guard = Some(updated.clone());
                     drop(guard);
-                    self.events.publish(CompanionEvent::GuideUpdated { guide: updated });
+                    self.events
+                        .publish(CompanionEvent::GuideUpdated { guide: updated });
                 }
             }
         }
@@ -687,13 +961,27 @@ impl Companion {
                 text: s.text.clone(),
                 shape: s.shape,
                 target: match &s.runtime_id {
-                    Some(id) => GuideTarget::Element { runtime_id: id.clone() },
+                    Some(id) => GuideTarget::Element {
+                        runtime_id: id.clone(),
+                    },
                     None => GuideTarget::Rect(s.rect),
                 },
             })
             .collect::<Vec<_>>();
-        let engine = GuideEngine::new(self.guide_engine_monitors.read().unwrap_or_else(|e| e.into_inner()).clone());
-        let mut next = engine.create_session(guide.id.clone(), guide.instruction.clone(), &specs, None, guide.steps.first().and_then(|s| s.window_id), now_unix_ms());
+        let engine = GuideEngine::new(
+            self.guide_engine_monitors
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        );
+        let mut next = engine.create_session(
+            guide.id.clone(),
+            guide.instruction.clone(),
+            &specs,
+            None,
+            guide.steps.first().and_then(|s| s.window_id),
+            now_unix_ms(),
+        );
         // Preserve element bindings so rebinding keeps working after advancing.
         for (step, old) in next.steps.iter_mut().zip(guide.steps.iter()) {
             step.rect = old.rect;
@@ -708,7 +996,8 @@ impl Companion {
         let updated = next.clone();
         *guide = next;
         drop(guard);
-        self.events.publish(CompanionEvent::GuideUpdated { guide: updated });
+        self.events
+            .publish(CompanionEvent::GuideUpdated { guide: updated });
         Ok(active)
     }
 
@@ -758,20 +1047,28 @@ impl Companion {
                 .collect()
         };
         for (id, provider) in targets {
-            let outcome = match tokio::time::timeout(Duration::from_secs(3), provider.list_models()).await {
-                Ok(Ok(models)) => Ok(models),
-                Ok(Err(err)) => Err(err.to_string()),
-                Err(_) => Err("timed out after 3000 ms".into()),
-            };
+            let outcome =
+                match tokio::time::timeout(Duration::from_secs(3), provider.list_models()).await {
+                    Ok(Ok(models)) => Ok(models),
+                    Ok(Err(err)) => Err(err.to_string()),
+                    Err(_) => Err("timed out after 3000 ms".into()),
+                };
             match outcome {
                 Ok(models) => {
-                    self.registry.write().unwrap_or_else(|e| e.into_inner()).merge_discovered(&id, models);
+                    self.registry
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .merge_discovered(&id, models);
                     let mut runtime = self.providers.write().unwrap_or_else(|e| e.into_inner());
                     if let Some(h) = runtime.handles.get_mut(&id) {
                         h.reachable = Some(true);
                         h.error = None;
                     }
-                    checks.push(DoctorCheck { name: format!("provider:{id}"), ok: true, detail: "reachable".into() });
+                    checks.push(DoctorCheck {
+                        name: format!("provider:{id}"),
+                        ok: true,
+                        detail: "reachable".into(),
+                    });
                 }
                 Err(err) => {
                     let mut runtime = self.providers.write().unwrap_or_else(|e| e.into_inner());
@@ -779,7 +1076,13 @@ impl Companion {
                         h.reachable = Some(false);
                         h.error = Some(err.clone());
                     }
-                    checks.push(DoctorCheck { name: format!("provider:{id}"), ok: true, detail: format!("unreachable (configure/start it if you want to use it): {err}") });
+                    checks.push(DoctorCheck {
+                        name: format!("provider:{id}"),
+                        ok: true,
+                        detail: format!(
+                            "unreachable (configure/start it if you want to use it): {err}"
+                        ),
+                    });
                 }
             }
         }
@@ -794,53 +1097,126 @@ impl Companion {
             voice_notes.push("no microphone devices reported".into());
         }
         match asr_engine.as_str() {
-            "none" => checks.push(DoctorCheck { name: "voice.asr".into(), ok: true, detail: "ASR engine not configured (voice input disabled)".into() }),
+            "none" => checks.push(DoctorCheck {
+                name: "voice.asr".into(),
+                ok: true,
+                detail: "ASR engine not configured (voice input disabled)".into(),
+            }),
             "openai_compatible" => {
-                let configured = config.voice.asr_base_url.is_some() && config.voice.asr_model.is_some();
+                let configured =
+                    config.voice.asr_base_url.is_some() && config.voice.asr_model.is_some();
                 checks.push(DoctorCheck {
                     name: "voice.asr".into(),
                     ok: configured,
-                    detail: if configured { "OpenAI-compatible ASR endpoint configured".into() } else { "set asrBaseUrl and asrModel in Settings → Voice".into() },
+                    detail: if configured {
+                        "OpenAI-compatible ASR endpoint configured".into()
+                    } else {
+                        "set asrBaseUrl and asrModel in Settings → Voice".into()
+                    },
                 });
             }
             "whisper_cli" => {
-                let binary = config.voice.whisper_binary.clone().unwrap_or_else(|| "whisper-cli".into());
-                let has_binary = companion_voice::WhisperCliAsr::new(binary.clone(), config.voice.whisper_model_path.clone().unwrap_or_default()).detect();
-                let has_model = config.voice.whisper_model_path.as_ref().map(|p| std::path::Path::new(p).is_file()).unwrap_or(false);
+                let binary = config
+                    .voice
+                    .whisper_binary
+                    .clone()
+                    .unwrap_or_else(|| "whisper-cli".into());
+                let has_binary = companion_voice::WhisperCliAsr::new(
+                    binary.clone(),
+                    config.voice.whisper_model_path.clone().unwrap_or_default(),
+                )
+                .detect();
+                let has_model = config
+                    .voice
+                    .whisper_model_path
+                    .as_ref()
+                    .map(|p| std::path::Path::new(p).is_file())
+                    .unwrap_or(false);
                 checks.push(DoctorCheck {
                     name: "voice.asr".into(),
                     ok: has_binary && has_model,
-                    detail: format!("whisper_cli binary '{}' {}; model {}", binary, if has_binary { "found" } else { "not found" }, if has_model { "found" } else { "missing" }),
+                    detail: format!(
+                        "whisper_cli binary '{}' {}; model {}",
+                        binary,
+                        if has_binary { "found" } else { "not found" },
+                        if has_model { "found" } else { "missing" }
+                    ),
                 });
             }
             "hex" => {
-                let base = config.voice.asr_base_url.clone().unwrap_or_else(|| "http://127.0.0.1:7777".into());
+                let base = config
+                    .voice
+                    .asr_base_url
+                    .clone()
+                    .unwrap_or_else(|| "http://127.0.0.1:7777".into());
                 checks.push(DoctorCheck {
                     name: "voice.asr".into(),
                     ok: true,
-                    detail: format!("Hex local service at {} ({}). {}", base, companion_voice::HexProbe::status_line(), "experimental adapter"),
+                    detail: format!(
+                        "Hex local service at {} ({}). {}",
+                        base,
+                        companion_voice::HexProbe::status_line(),
+                        "experimental adapter"
+                    ),
                 });
             }
-            other => checks.push(DoctorCheck { name: "voice.asr".into(), ok: false, detail: format!("unknown ASR engine '{other}'") }),
+            other => checks.push(DoctorCheck {
+                name: "voice.asr".into(),
+                ok: false,
+                detail: format!("unknown ASR engine '{other}'"),
+            }),
         }
         match tts_engine.as_str() {
-            "none" => checks.push(DoctorCheck { name: "voice.tts".into(), ok: true, detail: "TTS disabled".into() }),
+            "none" => checks.push(DoctorCheck {
+                name: "voice.tts".into(),
+                ok: true,
+                detail: "TTS disabled".into(),
+            }),
             "windows_sapi" => {
                 let ok = companion_voice::WindowsSapiTts::available();
-                checks.push(DoctorCheck { name: "voice.tts".into(), ok, detail: if ok { "Windows SAPI available".into() } else { "Windows SAPI requires Windows with PowerShell".into() } });
+                checks.push(DoctorCheck {
+                    name: "voice.tts".into(),
+                    ok,
+                    detail: if ok {
+                        "Windows SAPI available".into()
+                    } else {
+                        "Windows SAPI requires Windows with PowerShell".into()
+                    },
+                });
             }
-            "say" => checks.push(DoctorCheck { name: "voice.tts".into(), ok: companion_voice::MacSayTts::is_supported_platform(), detail: "macOS say".into() }),
-            "espeak" => checks.push(DoctorCheck { name: "voice.tts".into(), ok: companion_voice::EspeakTts::new().binary().is_some(), detail: "espeak-ng binary".into() }),
-            "piper" => checks.push(DoctorCheck { name: "voice.tts".into(), ok: true, detail: "piper CLI (configure model path in your piper installation)".into() }),
+            "say" => checks.push(DoctorCheck {
+                name: "voice.tts".into(),
+                ok: companion_voice::MacSayTts::is_supported_platform(),
+                detail: "macOS say".into(),
+            }),
+            "espeak" => checks.push(DoctorCheck {
+                name: "voice.tts".into(),
+                ok: companion_voice::EspeakTts::new().binary().is_some(),
+                detail: "espeak-ng binary".into(),
+            }),
+            "piper" => checks.push(DoctorCheck {
+                name: "voice.tts".into(),
+                ok: true,
+                detail: "piper CLI (configure model path in your piper installation)".into(),
+            }),
             "openai_compatible" => {
-                let configured = config.voice.tts_base_url.is_some() && config.voice.tts_model.is_some();
+                let configured =
+                    config.voice.tts_base_url.is_some() && config.voice.tts_model.is_some();
                 checks.push(DoctorCheck {
                     name: "voice.tts".into(),
                     ok: configured,
-                    detail: if configured { "OpenAI-compatible TTS endpoint configured".into() } else { "set ttsBaseUrl and ttsModel in Settings → Voice".into() },
+                    detail: if configured {
+                        "OpenAI-compatible TTS endpoint configured".into()
+                    } else {
+                        "set ttsBaseUrl and ttsModel in Settings → Voice".into()
+                    },
                 });
             }
-            other => checks.push(DoctorCheck { name: "voice.tts".into(), ok: false, detail: format!("unknown TTS engine '{other}'") }),
+            other => checks.push(DoctorCheck {
+                name: "voice.tts".into(),
+                ok: false,
+                detail: format!("unknown TTS engine '{other}'"),
+            }),
         }
 
         let ocr_detail = if companion_perception::TesseractCliOcr::detect().is_some() {
@@ -848,13 +1224,24 @@ impl Companion {
         } else {
             "Tesseract not found; Windows OCR adapter is experimental/unavailable. Install Tesseract for OCR.".to_string()
         };
-        checks.push(DoctorCheck { name: "ocr".into(), ok: true, detail: ocr_detail });
+        checks.push(DoctorCheck {
+            name: "ocr".into(),
+            ok: true,
+            detail: ocr_detail,
+        });
 
         let opencode = self.opencode_status().await;
         checks.push(DoctorCheck {
             name: "opencode".into(),
             ok: true,
-            detail: if opencode.available { format!("reachable at {}", opencode.base_url.clone().unwrap_or_default()) } else { format!("not connected: {}", opencode.detail) },
+            detail: if opencode.available {
+                format!(
+                    "reachable at {}",
+                    opencode.base_url.clone().unwrap_or_default()
+                )
+            } else {
+                format!("not connected: {}", opencode.detail)
+            },
         });
 
         let plugin_count = self.plugins().len();
@@ -862,18 +1249,44 @@ impl Companion {
         checks.push(DoctorCheck {
             name: "plugins".into(),
             ok: true,
-            detail: format!("{plugin_count} extension manifest(s) loaded{}", if plugin_errors.is_empty() { String::new() } else { format!("; {} load error(s): {}", plugin_errors.len(), plugin_errors.join(" | ")) }),
+            detail: format!(
+                "{plugin_count} extension manifest(s) loaded{}",
+                if plugin_errors.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; {} load error(s): {}",
+                        plugin_errors.len(),
+                        plugin_errors.join(" | ")
+                    )
+                }
+            ),
         });
 
         let caps_summary = format!(
             "{} {} backend={} accessibility={} capture={} input={} windows={} clipboard={}",
-            caps.platform, caps.os_version, caps.backend, caps.accessibility_tree.label(), caps.screen_capture.label(), caps.input_injection.label(), caps.window_management.label(), caps.clipboard.label()
+            caps.platform,
+            caps.os_version,
+            caps.backend,
+            caps.accessibility_tree.label(),
+            caps.screen_capture.label(),
+            caps.input_injection.label(),
+            caps.window_management.label(),
+            caps.clipboard.label()
         );
-        checks.push(DoctorCheck { name: "platform".into(), ok: true, detail: caps_summary });
+        checks.push(DoctorCheck {
+            name: "platform".into(),
+            ok: true,
+            detail: caps_summary,
+        });
 
         let ok = checks.iter().all(|c| c.ok);
         let providers = self.providers_status();
-        let storage_path = self.base_dir.join("opendive.db").to_string_lossy().to_string();
+        let storage_path = self
+            .base_dir
+            .join("opendive.db")
+            .to_string_lossy()
+            .to_string();
         DoctorReport {
             ok,
             platform: caps,
@@ -887,7 +1300,12 @@ impl Companion {
                 actions: stats.actions,
                 memories: stats.memories,
             },
-            voice: DoctorVoiceStatus { inputs, asr_engine, tts_engine, notes: voice_notes },
+            voice: DoctorVoiceStatus {
+                inputs,
+                asr_engine,
+                tts_engine,
+                notes: voice_notes,
+            },
             profile: self.profile().label().to_string(),
             checks,
             version: crate::VERSION.to_string(),
@@ -902,19 +1320,31 @@ fn parse_guide_specs(args: &serde_json::Value) -> RuntimeResult<Vec<GuideStepSpe
         .ok_or_else(|| RuntimeError::Message("guide tool call is missing 'steps'".into()))?;
     let mut specs = Vec::new();
     for (i, step) in steps.iter().enumerate() {
-        let Some(text) = step.get("text").and_then(|v| v.as_str()).map(|s| s.trim().to_string()) else {
+        let Some(text) = step
+            .get("text")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+        else {
             continue;
         };
         if text.is_empty() {
             continue;
         }
-        let shape = match step.get("shape").and_then(|v| v.as_str()).unwrap_or("highlight") {
+        let shape = match step
+            .get("shape")
+            .and_then(|v| v.as_str())
+            .unwrap_or("highlight")
+        {
             "arrow" => GuideShape::Arrow,
             "circle" => GuideShape::Circle,
             "dim_outside" => GuideShape::DimOutside,
             _ => GuideShape::Highlight,
         };
-        let runtime_id = step.get("runtime_id").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let runtime_id = step
+            .get("runtime_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let target = if let Some(runtime_id) = runtime_id {
             GuideTarget::Element { runtime_id }
         } else if let Some(rect) = step.get("rect") {
@@ -923,7 +1353,10 @@ fn parse_guide_specs(args: &serde_json::Value) -> RuntimeResult<Vec<GuideStepSpe
             let width = rect.get("width").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             let height = rect.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             if width <= 0 || height <= 0 {
-                return Err(RuntimeError::Message(format!("guide step {} has an empty rect", i + 1)));
+                return Err(RuntimeError::Message(format!(
+                    "guide step {} has an empty rect",
+                    i + 1
+                )));
             }
             GuideTarget::Rect(Rect::new(x, y, width, height))
         } else {
@@ -932,29 +1365,53 @@ fn parse_guide_specs(args: &serde_json::Value) -> RuntimeResult<Vec<GuideStepSpe
                 i + 1
             )));
         };
-        specs.push(GuideStepSpec { text, shape, target });
+        specs.push(GuideStepSpec {
+            text,
+            shape,
+            target,
+        });
         if specs.len() >= 8 {
             break;
         }
     }
     if specs.is_empty() {
-        return Err(RuntimeError::Message("guide tool call returned no usable steps".into()));
+        return Err(RuntimeError::Message(
+            "guide tool call returned no usable steps".into(),
+        ));
     }
     Ok(specs)
 }
 
-fn summarize_action_result(action: &Action, description: &str, data: &serde_json::Value, message: &str) -> String {
+fn summarize_action_result(
+    action: &Action,
+    description: &str,
+    data: &serde_json::Value,
+    message: &str,
+) -> String {
     match action {
         Action::ListWindows => {
-            let Some(items) = data.as_array() else { return description.to_string() };
+            let Some(items) = data.as_array() else {
+                return description.to_string();
+            };
             if items.is_empty() {
                 return "No visible windows are open.".into();
             }
             let mut out = format!("Open windows ({}):\n", items.len());
             for w in items.iter().take(12) {
-                let title = w.get("title").and_then(|v| v.as_str()).unwrap_or("(untitled)");
+                let title = w
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("(untitled)");
                 let id = w.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
-                let fg = if w.get("isForeground").and_then(|v| v.as_bool()).unwrap_or(false) { " (foreground)" } else { "" };
+                let fg = if w
+                    .get("isForeground")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    " (foreground)"
+                } else {
+                    ""
+                };
                 out.push_str(&format!("- {title} — id {id}{fg}\n"));
             }
             out.trim_end().to_string()
@@ -963,11 +1420,25 @@ fn summarize_action_result(action: &Action, description: &str, data: &serde_json
             let items = data.as_array().cloned().unwrap_or_default();
             let mut names: Vec<String> = items
                 .iter()
-                .filter_map(|p| p.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                .filter_map(|p| {
+                    p.get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
                 .collect();
             names.sort();
             names.dedup();
-            format!("{} processes are running ({} unique names), e.g. {}", items.len(), names.len(), names.iter().take(10).cloned().collect::<Vec<_>>().join(", "))
+            format!(
+                "{} processes are running ({} unique names), e.g. {}",
+                items.len(),
+                names.len(),
+                names
+                    .iter()
+                    .take(10)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         }
         Action::SearchFiles { .. } => {
             let items = data.as_array().cloned().unwrap_or_default();
@@ -983,16 +1454,26 @@ fn summarize_action_result(action: &Action, description: &str, data: &serde_json
             out.trim_end().to_string()
         }
         Action::ReadSystemInfo => {
-            let os = data.get("os").and_then(|v| v.as_str()).unwrap_or("unknown OS");
+            let os = data
+                .get("os")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown OS");
             let version = data.get("osVersion").and_then(|v| v.as_str()).unwrap_or("");
             let host = data.get("hostname").and_then(|v| v.as_str()).unwrap_or("");
             let mem = data.get("totalMemoryMb").and_then(|v| v.as_u64());
             let avail = data.get("availableMemoryMb").and_then(|v| v.as_u64());
-            let monitors = data.get("monitors").and_then(|v| v.as_array()).map(|m| m.len()).unwrap_or(0);
+            let monitors = data
+                .get("monitors")
+                .and_then(|v| v.as_array())
+                .map(|m| m.len())
+                .unwrap_or(0);
             format!(
                 "System: {os} {version} on {host}; memory: {}{}; monitors: {monitors}.",
-                mem.map(|m| format!("{m} MB total")).unwrap_or_else(|| "unknown".into()),
-                avail.map(|m| format!(", {m} MB available")).unwrap_or_default()
+                mem.map(|m| format!("{m} MB total"))
+                    .unwrap_or_else(|| "unknown".into()),
+                avail
+                    .map(|m| format!(", {m} MB available"))
+                    .unwrap_or_default()
             )
         }
         Action::ReadClipboard => {
@@ -1001,7 +1482,11 @@ fn summarize_action_result(action: &Action, description: &str, data: &serde_json
                 "The clipboard does not contain text.".into()
             } else {
                 let shown: String = text.chars().take(2000).collect();
-                format!("Clipboard text ({} characters):\n{}", text.chars().count(), shown)
+                format!(
+                    "Clipboard text ({} characters):\n{}",
+                    text.chars().count(),
+                    shown
+                )
             }
         }
         Action::OcrScreen { .. } => {
@@ -1017,4 +1502,3 @@ fn summarize_action_result(action: &Action, description: &str, data: &serde_json
         _ => description.to_string(),
     }
 }
-

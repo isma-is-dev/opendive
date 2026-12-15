@@ -70,14 +70,19 @@ pub trait PlatformBackend: Send + Sync {
         window_id: Option<u64>,
         options: &AxTreeOptions,
     ) -> PlatformResult<AxTree>;
-    async fn invoke_element(&self, window_id: u64, runtime_id: &str) -> PlatformResult<ActionResult>;
+    async fn invoke_element(
+        &self,
+        window_id: u64,
+        runtime_id: &str,
+    ) -> PlatformResult<ActionResult>;
     async fn set_element_value(
         &self,
         window_id: u64,
         runtime_id: &str,
         value: &str,
     ) -> PlatformResult<ActionResult>;
-    async fn focus_element(&self, window_id: u64, runtime_id: &str) -> PlatformResult<ActionResult>;
+    async fn focus_element(&self, window_id: u64, runtime_id: &str)
+        -> PlatformResult<ActionResult>;
 
     // Clipboard and files
     async fn read_clipboard(&self) -> PlatformResult<String>;

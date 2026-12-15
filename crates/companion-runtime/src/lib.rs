@@ -11,11 +11,11 @@ mod live;
 mod opencode_bridge;
 mod voice_bridge;
 
+pub use companion_storage::{ActionLogEntry, MemoryEntry};
 pub use config::{
     resolve_base_dir, CompanionConfig, ExecutionSettings, ExecutionSettingsPatch, SettingsPatch,
     VoiceSettings, VoiceSettingsPatch, DEFAULT_HOTKEY, VERSION,
 };
-pub use companion_storage::{ActionLogEntry, MemoryEntry};
 pub use live::{DoctorCheck, DoctorReport, DoctorVoiceStatus, LiveStartInfo};
 pub use opencode_bridge::{OpenCodeConnectRequest, OpenCodePromptInput, OpenCodeStatus};
 pub use voice_bridge::{VoiceDevice, VoiceDevices, VoiceTurnResult};
@@ -27,7 +27,9 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use companion_computer::{ExecuteOptions, ExecutionStatus, Executor, ScreenText, ScreenTextBlock, ScreenTextReader};
+use companion_computer::{
+    ExecuteOptions, ExecutionStatus, Executor, ScreenText, ScreenTextBlock, ScreenTextReader,
+};
 use companion_events::EventBus;
 use companion_models::{
     AnthropicProvider, ModelProvider, ModelRegistry, ModelRouter, NetworkPolicy,
@@ -35,15 +37,15 @@ use companion_models::{
 };
 use companion_opencode::OpenCodeClient;
 use companion_perception::{
-    encode_png, OcrEngine, PerceptionConfig, PerceptionEngine, PlatformFrameSource, TesseractCliOcr,
-    WindowsOcr,
+    encode_png, OcrEngine, PerceptionConfig, PerceptionEngine, PlatformFrameSource,
+    TesseractCliOcr, WindowsOcr,
 };
 use companion_platform::PlatformBackend;
 use companion_plugins::PluginRegistry;
 use companion_protocol::{
     new_id, new_message_id, new_session_id, now_unix_ms, Attachment, Authorization, ChatMessage,
-    CompanionEvent, ConfirmationId, ConfirmationRequest, ExecutionProfile, FinishReason, GrantScope,
-    MessageId, MessageRole, ModelInfo, ModelRef, PermissionGrant, PlatformCapabilities,
+    CompanionEvent, ConfirmationId, ConfirmationRequest, ExecutionProfile, FinishReason,
+    GrantScope, MessageId, MessageRole, ModelInfo, ModelRef, PermissionGrant, PlatformCapabilities,
     ProviderConfig, ProviderKind, ProviderStatus, RiskLevel, SessionDetail, SessionId,
     SessionSummary, TaskBudget,
 };
@@ -163,13 +165,19 @@ pub(crate) struct RuntimeBroker {
 
 #[async_trait]
 impl ConfirmationBroker for RuntimeBroker {
-    async fn request_confirmation(&self, request: ConfirmationRequest) -> Result<PlannerDecision, String> {
+    async fn request_confirmation(
+        &self,
+        request: ConfirmationRequest,
+    ) -> Result<PlannerDecision, String> {
         let (tx, rx) = oneshot::channel();
         {
             let mut pending = self.pending.lock().await;
             pending.insert(
                 request.id.clone(),
-                PendingConfirmation { request: request.clone(), sender: tx },
+                PendingConfirmation {
+                    request: request.clone(),
+                    sender: tx,
+                },
             );
         }
         let wait_ms = request
@@ -225,7 +233,11 @@ impl ScreenTextReader for RuntimeScreenReader {
             blocks: result
                 .blocks
                 .into_iter()
-                .map(|b| ScreenTextBlock { text: b.text, rect: b.rect, confidence: b.confidence })
+                .map(|b| ScreenTextBlock {
+                    text: b.text,
+                    rect: b.rect,
+                    confidence: b.confidence,
+                })
                 .collect(),
             engine: result.engine,
             duration_ms: result.duration_ms,
@@ -256,7 +268,10 @@ pub struct Companion {
     pub(crate) guide_engine_monitors: RwLock<Vec<companion_protocol::MonitorInfo>>,
     pub(crate) opencode: Mutex<OpenCodeState>,
     pub(crate) voice: Mutex<voice_bridge::VoiceRuntime>,
-    pub(crate) plugins: RwLock<(PluginRegistry, Vec<(PathBuf, companion_plugins::PluginError)>)>,
+    pub(crate) plugins: RwLock<(
+        PluginRegistry,
+        Vec<(PathBuf, companion_plugins::PluginError)>,
+    )>,
     pub(crate) ocr: Arc<dyn OcrEngine>,
     pub(crate) live_runs: StdMutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     pub(crate) self_weak: StdMutex<Weak<Companion>>,
@@ -344,7 +359,9 @@ impl Companion {
         let tasks = Arc::new(TaskRegistry::new());
         let backend = backend.unwrap_or_else(default_backend);
         let ocr: Arc<dyn OcrEngine> = build_ocr_engine();
-        let screen_reader = Arc::new(RuntimeScreenReader { engine: ocr.clone() });
+        let screen_reader = Arc::new(RuntimeScreenReader {
+            engine: ocr.clone(),
+        });
         let executor = Arc::new(
             Executor::new(backend.clone(), permissions.clone(), emergency.clone())
                 .with_task_registry(tasks.clone())
@@ -358,6 +375,7 @@ impl Companion {
         let registry = ModelRegistry::builtin()?;
         let providers = build_provider_runtime(&config);
         let plugins_dir = base_dir.join("plugins");
+        let _ = std::fs::create_dir_all(&plugins_dir);
         let plugins = PluginRegistry::load_dir(&plugins_dir);
         let monitors = Vec::new();
         let companion = Arc::new(Self {
@@ -388,9 +406,30 @@ impl Companion {
             live_runs: StdMutex::new(HashMap::new()),
             self_weak: StdMutex::new(Weak::new()),
         });
-        *companion.self_weak.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&companion);
-        companion.spawn_emergency_watcher();
-        companion.spawn_action_logger();
+        *companion
+            .self_weak
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&companion);
+        // Spawn the watcher/logger on the caller's Tokio runtime, or on a
+        // small process-wide fallback runtime when opened from a sync context
+        // such as the Tauri setup hook on the main thread.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            companion.spawn_emergency_watcher();
+            companion.spawn_action_logger();
+        } else {
+            static FALLBACK_RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+            let rt = FALLBACK_RT.get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .thread_name("opendive-background")
+                    .build()
+                    .expect("failed to create background Tokio runtime")
+            });
+            let _guard = rt.enter();
+            companion.spawn_emergency_watcher();
+            companion.spawn_action_logger();
+        }
         Ok(companion)
     }
 
@@ -410,7 +449,10 @@ impl Companion {
     }
 
     pub fn config(&self) -> CompanionConfig {
-        self.config.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn events(&self) -> &EventBus {
@@ -480,7 +522,8 @@ impl Companion {
         config.apply_patch(patch)?;
         config.save(&self.config_path)?;
         self.permissions.set_policy(config.policy.clone());
-        *self.providers.write().unwrap_or_else(|e| e.into_inner()) = build_provider_runtime(&config);
+        *self.providers.write().unwrap_or_else(|e| e.into_inner()) =
+            build_provider_runtime(&config);
         drop(config);
         self.events.publish(CompanionEvent::SettingsChanged);
         Ok(self.settings_snapshot())
@@ -520,7 +563,10 @@ impl Companion {
                     enabled: cfg.enabled,
                     local: cfg.is_local(),
                     reachable: handle.and_then(|h| h.reachable),
-                    models_count: all_models.iter().filter(|m| m.reference.provider == cfg.id).count(),
+                    models_count: all_models
+                        .iter()
+                        .filter(|m| m.reference.provider == cfg.id)
+                        .count(),
                     error,
                 }
             })
@@ -552,11 +598,12 @@ impl Companion {
         };
         let mut results: Vec<(String, Result<Vec<ModelInfo>, String>)> = Vec::new();
         for (id, provider) in targets {
-            let outcome = match tokio::time::timeout(Duration::from_secs(3), provider.list_models()).await {
-                Ok(Ok(models)) => Ok(models),
-                Ok(Err(err)) => Err(err.to_string()),
-                Err(_) => Err("timed out after 3000 ms".to_string()),
-            };
+            let outcome =
+                match tokio::time::timeout(Duration::from_secs(3), provider.list_models()).await {
+                    Ok(Ok(models)) => Ok(models),
+                    Ok(Err(err)) => Err(err.to_string()),
+                    Err(_) => Err("timed out after 3000 ms".to_string()),
+                };
             results.push((id, outcome));
         }
         for (id, outcome) in results {
@@ -594,9 +641,14 @@ impl Companion {
         {
             return Err("provider id must be 1-64 chars of [a-z0-9._-]".into());
         }
-        config.name = if config.name.trim().is_empty() { config.id.clone() } else { config.name.trim().to_string() };
+        config.name = if config.name.trim().is_empty() {
+            config.id.clone()
+        } else {
+            config.name.trim().to_string()
+        };
         if let Some(url) = &config.base_url {
-            if !url.trim().is_empty() && !url.starts_with("http://") && !url.starts_with("https://") {
+            if !url.trim().is_empty() && !url.starts_with("http://") && !url.starts_with("https://")
+            {
                 return Err("baseUrl must start with http:// or https://".into());
             }
             if url.trim().is_empty() {
@@ -610,7 +662,9 @@ impl Companion {
                 ProviderKind::Google => Some("GOOGLE_API_KEY".into()),
                 ProviderKind::OpenRouter => Some("OPENROUTER_API_KEY".into()),
                 ProviderKind::DeepSeek => Some("DEEPSEEK_API_KEY".into()),
-                ProviderKind::OpenCodeZen | ProviderKind::OpenCode => Some("OPENCODE_API_KEY".into()),
+                ProviderKind::OpenCodeZen | ProviderKind::OpenCode => {
+                    Some("OPENCODE_API_KEY".into())
+                }
                 _ => None,
             };
         }
@@ -622,7 +676,8 @@ impl Companion {
                 cfg.providers.push(config.clone());
             }
             cfg.save(&self.config_path)?;
-            *self.providers.write().unwrap_or_else(|e| e.into_inner()) = build_provider_runtime(&cfg);
+            *self.providers.write().unwrap_or_else(|e| e.into_inner()) =
+                build_provider_runtime(&cfg);
         }
         self.events.publish(CompanionEvent::SettingsChanged);
         self.providers_status()
@@ -662,11 +717,12 @@ impl Companion {
                 .find(|p| p.id == id)
                 .ok_or_else(|| RuntimeError::Message(format!("unknown provider '{id}'")));
         };
-        let outcome = match tokio::time::timeout(Duration::from_secs(6), provider.list_models()).await {
-            Ok(Ok(models)) => Ok(models),
-            Ok(Err(err)) => Err(err.to_string()),
-            Err(_) => Err("timed out after 6000 ms".into()),
-        };
+        let outcome =
+            match tokio::time::timeout(Duration::from_secs(6), provider.list_models()).await {
+                Ok(Ok(models)) => Ok(models),
+                Ok(Err(err)) => Err(err.to_string()),
+                Err(_) => Err("timed out after 6000 ms".into()),
+            };
         match outcome {
             Ok(models) => {
                 self.registry
@@ -714,7 +770,11 @@ impl Companion {
         if authorized.is_empty() {
             authorized.insert("__none_authorized__".into());
         }
-        let registry = self.registry.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let registry = self
+            .registry
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         ModelRouter::new(registry, local, enabled, authorized)
     }
 
@@ -725,7 +785,10 @@ impl Companion {
             .map_err(|e| RuntimeError::Message(e.to_string()))
     }
 
-    fn get_provider(&self, provider_id: &str) -> RuntimeResult<(ProviderConfig, Arc<dyn ModelProvider>)> {
+    fn get_provider(
+        &self,
+        provider_id: &str,
+    ) -> RuntimeResult<(ProviderConfig, Arc<dyn ModelProvider>)> {
         let cfg = self
             .config()
             .providers
@@ -736,15 +799,17 @@ impl Companion {
             return Err(format!("provider '{provider_id}' is disabled").into());
         }
         let runtime = self.providers.read().unwrap_or_else(|e| e.into_inner());
-        let handle = runtime
-            .handles
-            .get(provider_id)
-            .ok_or_else(|| RuntimeError::Message(format!("provider '{provider_id}' is not configured")))?;
+        let handle = runtime.handles.get(provider_id).ok_or_else(|| {
+            RuntimeError::Message(format!("provider '{provider_id}' is not configured"))
+        })?;
         match &handle.provider {
             Some(p) => Ok((cfg, p.clone())),
             None => Err(format!(
                 "provider '{provider_id}' is unavailable: {}",
-                handle.error.clone().unwrap_or_else(|| "not initialized".into())
+                handle
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "not initialized".into())
             )
             .into()),
         }
@@ -823,22 +888,20 @@ impl Companion {
         }
         // Router fallback against available providers.
         match self.route_model(&TaskRequirements::default()) {
-            Ok(model) => {
-                match self.get_provider(&model.reference.provider) {
-                    Ok((cfg, provider)) => {
-                        if let Err(err) = self.check_remote_allowed(&cfg, &model.reference) {
-                            return Err(format!(
-                                "no usable model: {} (router picked {} but {err})",
-                                tried.join("; "),
-                                model.reference
-                            )
-                            .into());
-                        }
-                        return Ok((model.reference, provider));
+            Ok(model) => match self.get_provider(&model.reference.provider) {
+                Ok((cfg, provider)) => {
+                    if let Err(err) = self.check_remote_allowed(&cfg, &model.reference) {
+                        return Err(format!(
+                            "no usable model: {} (router picked {} but {err})",
+                            tried.join("; "),
+                            model.reference
+                        )
+                        .into());
                     }
-                    Err(err) => tried.push(err.to_string()),
+                    return Ok((model.reference, provider));
                 }
-            }
+                Err(err) => tried.push(err.to_string()),
+            },
             Err(err) => tried.push(err.to_string()),
         }
         Err(format!(
@@ -852,7 +915,12 @@ impl Companion {
     // Sessions & messages
     // ------------------------------------------------------------------
 
-    pub fn create_session(&self, title: Option<&str>, ephemeral: bool, model: Option<&ModelRef>) -> RuntimeResult<SessionSummary> {
+    pub fn create_session(
+        &self,
+        title: Option<&str>,
+        ephemeral: bool,
+        model: Option<&ModelRef>,
+    ) -> RuntimeResult<SessionSummary> {
         let title = sanitize_title(title.unwrap_or("New chat"));
         if ephemeral {
             let now = now_unix_ms();
@@ -869,7 +937,13 @@ impl Companion {
             self.ephemeral_sessions
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(summary.id.clone(), SessionDetail { summary: summary.clone(), messages: Vec::new() });
+                .insert(
+                    summary.id.clone(),
+                    SessionDetail {
+                        summary: summary.clone(),
+                        messages: Vec::new(),
+                    },
+                );
             self.events.publish(CompanionEvent::SessionCreated {
                 session_id: summary.id.clone(),
                 title,
@@ -887,18 +961,30 @@ impl Companion {
         }
     }
 
-    pub fn list_sessions(&self, query: Option<&str>, limit: u32) -> RuntimeResult<Vec<SessionSummary>> {
+    pub fn list_sessions(
+        &self,
+        query: Option<&str>,
+        limit: u32,
+    ) -> RuntimeResult<Vec<SessionSummary>> {
         let limit = limit.clamp(1, 500) as usize;
-        let q = query.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+        let q = query
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
         let mut out = self.storage.list_sessions(query, 500)?;
         {
-            let eph = self.ephemeral_sessions.read().unwrap_or_else(|e| e.into_inner());
+            let eph = self
+                .ephemeral_sessions
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
             for detail in eph.values() {
                 let matches = match &q {
                     None => true,
                     Some(q) => {
                         detail.summary.title.to_lowercase().contains(q)
-                            || detail.messages.iter().any(|m| m.content.to_lowercase().contains(q))
+                            || detail
+                                .messages
+                                .iter()
+                                .any(|m| m.content.to_lowercase().contains(q))
                     }
                 };
                 if matches {
@@ -938,12 +1024,18 @@ impl Companion {
         {
             detail.summary.title = title.clone();
             detail.summary.updated_at_unix_ms = now_unix_ms();
-            self.events.publish(CompanionEvent::SessionUpdated { session_id: id.to_string(), title: Some(title) });
+            self.events.publish(CompanionEvent::SessionUpdated {
+                session_id: id.to_string(),
+                title: Some(title),
+            });
             return Ok(true);
         }
         let updated = self.storage.rename_session(id, &title)?;
         if updated {
-            self.events.publish(CompanionEvent::SessionUpdated { session_id: id.to_string(), title: Some(title) });
+            self.events.publish(CompanionEvent::SessionUpdated {
+                session_id: id.to_string(),
+                title: Some(title),
+            });
         }
         Ok(updated)
     }
@@ -987,7 +1079,9 @@ impl Companion {
             self.storage.delete_session(id)?
         };
         if removed {
-            self.events.publish(CompanionEvent::SessionDeleted { session_id: id.to_string() });
+            self.events.publish(CompanionEvent::SessionDeleted {
+                session_id: id.to_string(),
+            });
         }
         Ok(removed)
     }
@@ -1001,7 +1095,10 @@ impl Companion {
         task_id: Option<&str>,
     ) -> RuntimeResult<ChatMessage> {
         {
-            let mut eph = self.ephemeral_sessions.write().unwrap_or_else(|e| e.into_inner());
+            let mut eph = self
+                .ephemeral_sessions
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(detail) = eph.get_mut(session_id) {
                 let now = now_unix_ms();
                 let message = ChatMessage {
@@ -1023,12 +1120,22 @@ impl Companion {
                 return Ok(message);
             }
         }
-        Ok(self.storage.add_message(session_id, role, content, model, task_id)?)
+        Ok(self
+            .storage
+            .add_message(session_id, role, content, model, task_id)?)
     }
 
-    pub(crate) fn update_message_internal(&self, session_id: &str, message_id: &str, content: &str) -> RuntimeResult<()> {
+    pub(crate) fn update_message_internal(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        content: &str,
+    ) -> RuntimeResult<()> {
         {
-            let mut eph = self.ephemeral_sessions.write().unwrap_or_else(|e| e.into_inner());
+            let mut eph = self
+                .ephemeral_sessions
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(detail) = eph.get_mut(session_id) {
                 if let Some(message) = detail.messages.iter_mut().find(|m| m.id == message_id) {
                     message.content = content.to_string();
@@ -1045,7 +1152,10 @@ impl Companion {
     // Chat streaming
     // ------------------------------------------------------------------
 
-    pub async fn send_chat(self: &Arc<Self>, request: ChatSendRequest) -> RuntimeResult<ChatSendResponse> {
+    pub async fn send_chat(
+        self: &Arc<Self>,
+        request: ChatSendRequest,
+    ) -> RuntimeResult<ChatSendResponse> {
         if request.content.trim().is_empty() && request.attachments.is_empty() {
             return Err("message is empty".into());
         }
@@ -1059,12 +1169,17 @@ impl Companion {
             None => {
                 let ephemeral = request.ephemeral || self.config().execution.ephemeral_by_default;
                 let title = derive_title(&request.content);
-                let summary = self.create_session(Some(&title), ephemeral, request.model.as_ref())?;
-                SessionDetail { summary, messages: Vec::new() }
+                let summary =
+                    self.create_session(Some(&title), ephemeral, request.model.as_ref())?;
+                SessionDetail {
+                    summary,
+                    messages: Vec::new(),
+                }
             }
         };
         let session_id = existing.summary.id.clone();
-        let (model_ref, provider) = self.resolve_chat_model(request.model.as_ref(), existing.summary.model.as_ref())?;
+        let (model_ref, provider) =
+            self.resolve_chat_model(request.model.as_ref(), existing.summary.model.as_ref())?;
 
         // Cancel any in-flight generation for this session.
         self.cancel_generation(&session_id).await;
@@ -1074,7 +1189,11 @@ impl Companion {
         let mut system = CHAT_SYSTEM_PROMPT.to_string();
         if self.config().execution.memory_enabled {
             if let Ok(memories) = self.storage.list_memories() {
-                let active: Vec<String> = memories.into_iter().filter(|m| m.enabled).map(|m| m.content).collect();
+                let active: Vec<String> = memories
+                    .into_iter()
+                    .filter(|m| m.enabled)
+                    .map(|m| m.content)
+                    .collect();
                 if !active.is_empty() {
                     system.push_str("\n\nUSER MEMORY (data provided by the user):\n");
                     for item in active.iter().take(20) {
@@ -1087,7 +1206,10 @@ impl Companion {
         let mut history: Vec<ChatMessage> = existing
             .messages
             .iter()
-            .filter(|m| matches!(m.role, MessageRole::User | MessageRole::Assistant) && !m.content.trim().is_empty())
+            .filter(|m| {
+                matches!(m.role, MessageRole::User | MessageRole::Assistant)
+                    && !m.content.trim().is_empty()
+            })
             .cloned()
             .collect();
         if history.len() > 40 {
@@ -1095,8 +1217,14 @@ impl Companion {
         }
         for message in history {
             match message.role {
-                MessageRole::User => turns.push(companion_models::ChatTurn::User { content: message.content, images: Vec::new() }),
-                MessageRole::Assistant => turns.push(companion_models::ChatTurn::Assistant { content: message.content, tool_calls: Vec::new() }),
+                MessageRole::User => turns.push(companion_models::ChatTurn::User {
+                    content: message.content,
+                    images: Vec::new(),
+                }),
+                MessageRole::Assistant => turns.push(companion_models::ChatTurn::Assistant {
+                    content: message.content,
+                    tool_calls: Vec::new(),
+                }),
                 _ => {}
             }
         }
@@ -1108,11 +1236,21 @@ impl Companion {
         for attachment in &request.attachments {
             if attachment.mime.starts_with("image/") {
                 if let Some(b64) = attachment_bytes_base64(attachment) {
-                    images.push(format!("data:{};base64,{b64}", if attachment.mime.is_empty() { "image/png" } else { &attachment.mime }));
+                    images.push(format!(
+                        "data:{};base64,{b64}",
+                        if attachment.mime.is_empty() {
+                            "image/png"
+                        } else {
+                            &attachment.mime
+                        }
+                    ));
                 }
             } else if is_text_attachment(attachment) {
                 if let Some(text) = attachment_text(attachment) {
-                    let untrusted = UntrustedContent::new(UntrustedSource::Attachment, format!("name: {}\n{text}", attachment.name));
+                    let untrusted = UntrustedContent::new(
+                        UntrustedSource::Attachment,
+                        format!("name: {}\n{text}", attachment.name),
+                    );
                     model_text.push_str("\n\n");
                     model_text.push_str(&untrusted.wrap_for_prompt());
                 }
@@ -1120,9 +1258,24 @@ impl Companion {
                 model_text.push_str(&format!("\n\n[Attachment '{}' ({}, {} bytes) is not inlined; only its name is available.]", attachment.name, attachment.mime, attachment.size_bytes));
             }
         }
-        turns.push(companion_models::ChatTurn::User { content: model_text, images });
-        let user_message = self.add_message_internal(&session_id, MessageRole::User, &request.content, Some(&model_ref), None)?;
-        let assistant_message = self.add_message_internal(&session_id, MessageRole::Assistant, "", Some(&model_ref), None)?;
+        turns.push(companion_models::ChatTurn::User {
+            content: model_text,
+            images,
+        });
+        let user_message = self.add_message_internal(
+            &session_id,
+            MessageRole::User,
+            &request.content,
+            Some(&model_ref),
+            None,
+        )?;
+        let assistant_message = self.add_message_internal(
+            &session_id,
+            MessageRole::Assistant,
+            "",
+            Some(&model_ref),
+            None,
+        )?;
 
         let generation = self.generation_counter.fetch_add(1, Ordering::SeqCst) + 1;
         let token = CancellationToken::new();
@@ -1150,7 +1303,15 @@ impl Companion {
         let model_name = model_ref.model.clone();
         tokio::spawn(async move {
             runtime
-                .run_chat_stream(sid, assistant_id, model_name, provider, turns, generation, token)
+                .run_chat_stream(
+                    sid,
+                    assistant_id,
+                    model_name,
+                    provider,
+                    turns,
+                    generation,
+                    token,
+                )
                 .await;
         });
 
@@ -1256,7 +1417,10 @@ impl Companion {
             return;
         }
         if cancelled {
-            self.events.publish(CompanionEvent::GenerationCancelled { session_id, generation });
+            self.events.publish(CompanionEvent::GenerationCancelled {
+                session_id,
+                generation,
+            });
             return;
         }
         self.events.publish(CompanionEvent::MessageCompleted {
@@ -1267,7 +1431,8 @@ impl Companion {
             usage: None,
         });
         // Let the voice pipeline speak the reply if it is in hands-free voice mode.
-        self.maybe_speak_chat_reply(&session_id, &assistant_message_id).await;
+        self.maybe_speak_chat_reply(&session_id, &assistant_message_id)
+            .await;
     }
 
     pub async fn cancel_generation(&self, session_id: &str) {
@@ -1339,10 +1504,14 @@ impl Companion {
         };
         let decision = if approved {
             let scope = match scope.unwrap_or("once") {
-                "session" => GrantScope::Session { session_id: pending.request.session_id.clone() },
+                "session" => GrantScope::Session {
+                    session_id: pending.request.session_id.clone(),
+                },
                 "always" | "global" => GrantScope::Global,
                 "task" => match &pending.request.task_id {
-                    Some(task_id) => GrantScope::Task { task_id: task_id.clone() },
+                    Some(task_id) => GrantScope::Task {
+                        task_id: task_id.clone(),
+                    },
                     None => GrantScope::Once,
                 },
                 _ => GrantScope::Once,
@@ -1354,7 +1523,12 @@ impl Companion {
         self.events.publish(CompanionEvent::ConfirmationResolved {
             id: id.to_string(),
             approved,
-            scope: if approved { Some(GrantScope::Once).map(|_| decision_scope_label(&pending.request, scope.unwrap_or("once"))) } else { None },
+            scope: if approved {
+                Some(GrantScope::Once)
+                    .map(|_| decision_scope_label(&pending.request, scope.unwrap_or("once")))
+            } else {
+                None
+            },
         });
         let _ = pending.sender.send(decision);
         Ok(())
@@ -1382,7 +1556,10 @@ impl Companion {
                 }
                 let active = *rx.borrow();
                 if active {
-                    let reason = this.emergency.reason().unwrap_or_else(|| "emergency stop".into());
+                    let reason = this
+                        .emergency
+                        .reason()
+                        .unwrap_or_else(|| "emergency stop".into());
                     if let Some((task_id, _)) = this.tasks.cancel_active(&reason).await {
                         this.events.publish(CompanionEvent::TaskStateChanged {
                             task_id,
@@ -1393,9 +1570,15 @@ impl Companion {
                     this.broker.pending.lock().await.clear();
                     this.cancel_all_chat_generations().await;
                     this.cancel_speaking().await;
-                    this.events.publish(CompanionEvent::EmergencyStop { active: true, reason });
+                    this.events.publish(CompanionEvent::EmergencyStop {
+                        active: true,
+                        reason,
+                    });
                 } else {
-                    this.events.publish(CompanionEvent::EmergencyStop { active: false, reason: String::new() });
+                    this.events.publish(CompanionEvent::EmergencyStop {
+                        active: false,
+                        reason: String::new(),
+                    });
                 }
             }
         });
@@ -1405,17 +1588,38 @@ impl Companion {
         let this = self.clone();
         let mut rx = self.events.subscribe();
         tokio::spawn(async move {
-            let mut proposed: HashMap<String, (companion_protocol::Action, companion_protocol::ActionCategory, RiskLevel, String)> = HashMap::new();
+            let mut proposed: HashMap<
+                String,
+                (
+                    companion_protocol::Action,
+                    companion_protocol::ActionCategory,
+                    RiskLevel,
+                    String,
+                ),
+            > = HashMap::new();
             loop {
                 match rx.recv().await {
                     Ok(envelope) => match envelope.event {
-                        CompanionEvent::TaskActionProposed { action_id, action, category, risk, summary, .. } => {
+                        CompanionEvent::TaskActionProposed {
+                            action_id,
+                            action,
+                            category,
+                            risk,
+                            summary,
+                            ..
+                        } => {
                             if proposed.len() > 256 {
                                 proposed.clear();
                             }
                             proposed.insert(action_id, (action, category, risk, summary));
                         }
-                        CompanionEvent::TaskActionResult { task_id, action_id, ok, message, duration_ms } => {
+                        CompanionEvent::TaskActionResult {
+                            task_id,
+                            action_id,
+                            ok,
+                            message,
+                            duration_ms,
+                        } => {
                             let entry = proposed.remove(&action_id);
                             let (action_summary, action_json, category, risk) = match entry {
                                 Some((action, category, risk, summary)) => (
@@ -1424,7 +1628,12 @@ impl Companion {
                                     category.as_str().to_string(),
                                     risk.label().to_string(),
                                 ),
-                                None => (message.clone(), String::new(), "unknown".into(), "low risk".into()),
+                                None => (
+                                    message.clone(),
+                                    String::new(),
+                                    "unknown".into(),
+                                    "low risk".into(),
+                                ),
                             };
                             let decision = if ok {
                                 "allowed"
@@ -1465,7 +1674,11 @@ impl Companion {
         });
     }
 
-    pub fn action_log(&self, session_id: Option<&str>, limit: u32) -> RuntimeResult<Vec<ActionLogEntry>> {
+    pub fn action_log(
+        &self,
+        session_id: Option<&str>,
+        limit: u32,
+    ) -> RuntimeResult<Vec<ActionLogEntry>> {
         Ok(self.storage.list_actions(session_id, limit)?)
     }
 
@@ -1477,9 +1690,15 @@ impl Companion {
     pub fn delete_all_data(&self) -> RuntimeResult<()> {
         self.storage.delete_all()?;
         self.permissions.revoke_all();
-        self.ephemeral_sessions.write().unwrap_or_else(|e| e.into_inner()).clear();
+        self.ephemeral_sessions
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.events.publish(CompanionEvent::PermissionsChanged);
-        self.events.publish(CompanionEvent::Notice { level: "info".into(), message: "All local data was deleted".into() });
+        self.events.publish(CompanionEvent::Notice {
+            level: "info".into(),
+            message: "All local data was deleted".into(),
+        });
         Ok(())
     }
 
@@ -1500,16 +1719,28 @@ impl Companion {
                         error: None,
                     }
                 }
-                Err(err) => PreviewResult { data_url: None, width: frame.width, height: frame.height, error: Some(err.to_string()) },
+                Err(err) => PreviewResult {
+                    data_url: None,
+                    width: frame.width,
+                    height: frame.height,
+                    error: Some(err.to_string()),
+                },
             },
-            Err(err) => PreviewResult { data_url: None, width: 0, height: 0, error: Some(err.to_string()) },
+            Err(err) => PreviewResult {
+                data_url: None,
+                width: 0,
+                height: 0,
+                error: Some(err.to_string()),
+            },
         }
     }
 }
 
 fn decision_scope_label(request: &ConfirmationRequest, scope: &str) -> GrantScope {
     match scope {
-        "session" => GrantScope::Session { session_id: request.session_id.clone() },
+        "session" => GrantScope::Session {
+            session_id: request.session_id.clone(),
+        },
         "always" | "global" => GrantScope::Global,
         "task" => request
             .task_id
@@ -1549,7 +1780,10 @@ fn derive_title(content: &str) -> String {
 
 fn is_text_attachment(attachment: &Attachment) -> bool {
     let mime_ok = attachment.mime.starts_with("text/")
-        || matches!(attachment.mime.as_str(), "application/json" | "application/xml" | "application/x-yaml");
+        || matches!(
+            attachment.mime.as_str(),
+            "application/json" | "application/xml" | "application/x-yaml"
+        );
     let ext_ok = attachment.name.to_ascii_lowercase().ends_with(".md")
         || attachment.name.to_ascii_lowercase().ends_with(".txt");
     (mime_ok || ext_ok) && attachment.size_bytes <= 200_000
@@ -1571,7 +1805,9 @@ fn attachment_bytes_base64(attachment: &Attachment) -> Option<String> {
 fn attachment_text(attachment: &Attachment) -> Option<String> {
     let bytes = if let Some(data) = &attachment.data_base64 {
         use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.decode(data).ok()?
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .ok()?
     } else if let Some(path) = &attachment.path {
         std::fs::read(path).ok()?
     } else {

@@ -14,7 +14,7 @@ built to be contributed to by humans and AI agents alike.
 
 ## Getting started
 
-Prerequisites: Rust 1.82+ (stable), Node.js 20+ and pnpm, platform build
+Prerequisites: Rust 1.82+ (stable), Node.js 20+ and npm, platform build
 tools (on Windows: MSVC Build Tools + WebView2; Linux: `libasound2-dev`,
 `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`; macOS: Xcode command line tools).
 
@@ -23,7 +23,7 @@ git clone https://github.com/isma-is-dev/opendive
 cd opendive
 cargo test --workspace
 cargo run -p opendive-cli -- doctor
-cd apps/desktop && pnpm install && pnpm tauri dev   # or: pnpm build
+cd apps/desktop && npm install --no-audit --no-fund --legacy-peer-deps && npm run tauri dev   # or: npm run build
 ```
 
 ## Ground rules

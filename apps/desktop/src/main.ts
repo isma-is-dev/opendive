@@ -157,6 +157,21 @@ function modelOptions(select: HTMLSelectElement, selected: string | null, allowN
 // ---------------------------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------------------------
+async function snapshotWithRetry(): Promise<T.AppSnapshot> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    try {
+      return await api.snapshot();
+    } catch (err) {
+      lastError = err;
+      const message = errorMessage(err);
+      if (!message.includes("state not managed") && !message.includes("not managed")) break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  throw lastError ?? new Error("snapshot unavailable");
+}
+
 async function bootstrap(): Promise<void> {
   if (!isTauri()) {
     const root = $("#app")!;
@@ -166,7 +181,7 @@ async function bootstrap(): Promise<void> {
   if (WINDOW_VIEW === "overlay") { await initOverlay(); return; }
   if (WINDOW_VIEW === "guide") { await initGuideOverlay(); return; }
   try {
-    const snapshot = await api.snapshot();
+    const snapshot = await snapshotWithRetry();
     state.snapshot = snapshot;
     state.models = snapshot.models;
     state.sessions = snapshot.sessions;
@@ -761,7 +776,8 @@ function renderChatView(): HTMLElement {
   ));
   view.append(strip, composerWrap);
   updateVoiceStrip();
-  void renderMessages();
+  // Defer until the view is attached to the document (renderMessages queries it by id).
+  setTimeout(() => void renderMessages(), 0);
 
   async function addFiles(files: FileList | null): Promise<void> {
     if (!files) return;
@@ -1588,7 +1604,7 @@ function settingsDoctor(): HTMLElement[] {
 // ---------------------------------------------------------------------------
 async function initOverlay(): Promise<void> {
   document.body.classList.add("overlay-body");
-  const snap = await api.snapshot();
+  const snap = await snapshotWithRetry();
   state.snapshot = snap;
   state.models = snap.models;
   applyAppearance();
@@ -1710,7 +1726,7 @@ async function initGuideOverlay(): Promise<void> {
   $("#app")!.replaceChildren(canvas);
   let guide: T.GuideSession | null = null;
   try {
-    const snap = await api.snapshot();
+    const snap = await snapshotWithRetry();
     state.snapshot = snap;
     applyAppearance();
     guide = snap.guide ?? null;

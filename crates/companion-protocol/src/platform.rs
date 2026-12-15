@@ -11,7 +11,12 @@ pub struct Rect {
 
 impl Rect {
     pub fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self { x, y, width, height }
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     pub fn contains(&self, px: i32, py: i32) -> bool {
@@ -168,7 +173,11 @@ impl AxTree {
                 bounds,
                 enabled,
                 node.automation_id.as_deref().unwrap_or("-"),
-                if node.patterns.is_empty() { String::new() } else { format!(" patterns={}", node.patterns.join(",")) }
+                if node.patterns.is_empty() {
+                    String::new()
+                } else {
+                    format!(" patterns={}", node.patterns.join(","))
+                }
             ));
         }
         out
@@ -184,7 +193,10 @@ pub struct AxTreeOptions {
 
 impl Default for AxTreeOptions {
     fn default() -> Self {
-        Self { max_depth: 12, max_nodes: 400 }
+        Self {
+            max_depth: 12,
+            max_nodes: 400,
+        }
     }
 }
 
@@ -225,7 +237,9 @@ impl ScreenFrame {
             return None;
         }
         let idx = ((y * self.width + x) * 4) as usize;
-        self.rgba.get(idx..idx + 4).map(|p| [p[0], p[1], p[2], p[3]])
+        self.rgba
+            .get(idx..idx + 4)
+            .map(|p| [p[0], p[1], p[2], p[3]])
     }
 
     /// Screenshot coordinates are physical pixels; map from logical to physical

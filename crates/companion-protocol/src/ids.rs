@@ -45,7 +45,10 @@ pub struct ModelRef {
 
 impl ModelRef {
     pub fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
-        Self { provider: provider.into(), model: model.into() }
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+        }
     }
 
     pub fn parse(value: &str) -> Result<Self, String> {
@@ -54,7 +57,9 @@ impl ModelRef {
             .split_once('/')
             .ok_or_else(|| format!("invalid model reference '{value}': expected provider/model"))?;
         if provider.is_empty() || model.is_empty() {
-            return Err(format!("invalid model reference '{value}': empty provider or model"));
+            return Err(format!(
+                "invalid model reference '{value}': empty provider or model"
+            ));
         }
         Ok(Self::new(provider, model))
     }

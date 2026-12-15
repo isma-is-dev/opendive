@@ -82,7 +82,10 @@ pub struct AuthContext {
 
 impl AuthContext {
     pub fn session(session_id: impl Into<String>) -> Self {
-        Self { session_id: session_id.into(), ..Default::default() }
+        Self {
+            session_id: session_id.into(),
+            ..Default::default()
+        }
     }
 
     pub fn now(&self) -> u64 {
@@ -112,7 +115,10 @@ impl AuthContext {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfirmationOutcome {
-    Approved { grant_id: Option<String>, scope: GrantScope },
+    Approved {
+        grant_id: Option<String>,
+        scope: GrantScope,
+    },
     Denied,
 }
 
@@ -141,7 +147,10 @@ impl PermissionEngine {
     }
 
     pub fn policy(&self) -> PolicyConfig {
-        self.policy.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.policy
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn set_policy(&self, policy: PolicyConfig) {
@@ -153,11 +162,16 @@ impl PermissionEngine {
     pub fn authorize(&self, ctx: &AuthContext, action: &Action) -> Authorization {
         let category = action.category();
         if let Err(err) = action.validate() {
-            return Authorization::Deny { reason: format!("invalid action: {err}") };
+            return Authorization::Deny {
+                reason: format!("invalid action: {err}"),
+            };
         }
         if category.is_always_blocked() {
             return Authorization::Deny {
-                reason: format!("'{}' is blocked by security policy and cannot be granted", category.as_str()),
+                reason: format!(
+                    "'{}' is blocked by security policy and cannot be granted",
+                    category.as_str()
+                ),
             };
         }
 
@@ -170,13 +184,19 @@ impl PermissionEngine {
         {
             let mut grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
             grants.retain(|g| g.expires_at_unix_ms.map(|exp| exp > now).unwrap_or(true));
-            if let Some(idx) = find_matching_grant(&grants, ctx, action, category, risk, &digest, &policy) {
+            if let Some(idx) =
+                find_matching_grant(&grants, ctx, action, category, risk, &digest, &policy)
+            {
                 let grant = grants[idx].clone();
                 if grant.single_use {
                     grants.remove(idx);
                 }
                 return Authorization::Allow {
-                    reason: format!("granted by permission {} ({})", grant.id, grant.scope.label()),
+                    reason: format!(
+                        "granted by permission {} ({})",
+                        grant.id,
+                        grant.scope.label()
+                    ),
                 };
             }
         }
@@ -189,7 +209,10 @@ impl PermissionEngine {
     /// confirmation flow; this API exists for settings UI and tests.
     pub fn add_grant(&self, grant: PermissionGrant) -> Result<(), SecurityError> {
         validate_grant(&grant)?;
-        self.grants.lock().unwrap_or_else(|e| e.into_inner()).push(grant);
+        self.grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(grant);
         Ok(())
     }
 
@@ -209,7 +232,10 @@ impl PermissionEngine {
     }
 
     pub fn revoke_all(&self) {
-        self.grants.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     /// Create a specific confirmation request for an action that policy says
@@ -227,7 +253,9 @@ impl PermissionEngine {
                 )));
             }
             Authorization::Deny { reason } => {
-                return Err(SecurityError::InvalidRequest(format!("action is denied: {reason}")));
+                return Err(SecurityError::InvalidRequest(format!(
+                    "action is denied: {reason}"
+                )));
             }
         }
         let policy = self.policy();
@@ -250,7 +278,11 @@ impl PermissionEngine {
         let mut confirmations = self.confirmations.lock().unwrap_or_else(|e| e.into_inner());
         confirmations.insert(
             request.id.clone(),
-            ConfirmationRecord { request: request.clone(), digest, resolution: None },
+            ConfirmationRecord {
+                request: request.clone(),
+                digest,
+                resolution: None,
+            },
         );
         Ok(request)
     }
@@ -274,7 +306,9 @@ impl PermissionEngine {
             return Err(SecurityError::AlreadyResolved(confirmation_id.to_string()));
         }
         if now > record.request.expires_at_unix_ms {
-            return Err(SecurityError::ConfirmationExpired(confirmation_id.to_string()));
+            return Err(SecurityError::ConfirmationExpired(
+                confirmation_id.to_string(),
+            ));
         }
         if !approved {
             record.resolution = Some(ConfirmationOutcome::Denied);
@@ -301,7 +335,11 @@ impl PermissionEngine {
             note: Some(format!("confirmation {}", request.id)),
             // One-time approvals are bound to the exact action; broader scopes
             // explicitly grant the confirmed category within that scope.
-            action_digest: if matches!(scope, GrantScope::Once) { Some(digest) } else { None },
+            action_digest: if matches!(scope, GrantScope::Once) {
+                Some(digest)
+            } else {
+                None
+            },
         };
         validate_grant(&grant)?;
         // Verify the grant actually authorizes the confirmed action before
@@ -336,7 +374,9 @@ impl PermissionEngine {
 
 fn validate_grant(grant: &PermissionGrant) -> Result<(), SecurityError> {
     if grant.categories.is_empty() {
-        return Err(SecurityError::InvalidGrant("grant has no categories".into()));
+        return Err(SecurityError::InvalidGrant(
+            "grant has no categories".into(),
+        ));
     }
     if grant.categories.iter().any(|c| c.is_always_blocked()) {
         return Err(SecurityError::InvalidGrant(
@@ -345,11 +385,14 @@ fn validate_grant(grant: &PermissionGrant) -> Result<(), SecurityError> {
     }
     if grant.risk_max >= RiskLevel::Privileged && !matches!(grant.scope, GrantScope::Once) {
         return Err(SecurityError::InvalidGrant(
-            "privileged actions can only be approved explicitly once, never granted persistently".into(),
+            "privileged actions can only be approved explicitly once, never granted persistently"
+                .into(),
         ));
     }
     if matches!(grant.scope, GrantScope::Once) && !grant.single_use {
-        return Err(SecurityError::InvalidGrant("'once' grants must be single-use".into()));
+        return Err(SecurityError::InvalidGrant(
+            "'once' grants must be single-use".into(),
+        ));
     }
     Ok(())
 }
@@ -408,7 +451,10 @@ fn find_matching_grant(
         }
         // File operations granted through a directory must still respect the
         // protected-path list.
-        if matches!(category, ActionCategory::MoveFile | ActionCategory::DeleteFile) {
+        if matches!(
+            category,
+            ActionCategory::MoveFile | ActionCategory::DeleteFile
+        ) {
             let protected = action_paths(action)
                 .iter()
                 .any(|p| is_protected_path(&normalize_path(p)));
@@ -443,19 +489,22 @@ fn baseline(
                 };
             }
             if !policy.allowed_applications.is_empty()
-                && !policy
-                    .allowed_applications
-                    .iter()
-                    .any(|a| a.to_ascii_lowercase() == name || name.contains(&a.to_ascii_lowercase()))
+                && !policy.allowed_applications.iter().any(|a| {
+                    a.to_ascii_lowercase() == name || name.contains(&a.to_ascii_lowercase())
+                })
             {
                 return Authorization::Confirm {
                     reason: format!("application '{name}' is not in the allowed applications list"),
                 };
             }
             if policy.auto_allow_low_risk {
-                Authorization::Allow { reason: "low-risk application launch".into() }
+                Authorization::Allow {
+                    reason: "low-risk application launch".into(),
+                }
             } else {
-                Authorization::Confirm { reason: "low-risk actions require confirmation in this policy".into() }
+                Authorization::Confirm {
+                    reason: "low-risk actions require confirmation in this policy".into(),
+                }
             }
         }
         ActionCategory::MoveFile => {
@@ -463,9 +512,13 @@ fn baseline(
                 return Authorization::Deny { reason };
             }
             if policy.allow_move_files {
-                Authorization::Allow { reason: "policy allows moving files in authorized directories".into() }
+                Authorization::Allow {
+                    reason: "policy allows moving files in authorized directories".into(),
+                }
             } else {
-                Authorization::Confirm { reason: "moving files is a modifying operation".into() }
+                Authorization::Confirm {
+                    reason: "moving files is a modifying operation".into(),
+                }
             }
         }
         ActionCategory::DeleteFile => {
@@ -473,7 +526,13 @@ fn baseline(
                 return Authorization::Deny { reason };
             }
             Authorization::Confirm {
-                reason: if matches!(action, Action::DeleteFile { permanent: true, .. }) {
+                reason: if matches!(
+                    action,
+                    Action::DeleteFile {
+                        permanent: true,
+                        ..
+                    }
+                ) {
                     "permanent deletion is destructive".into()
                 } else {
                     "deleting files requires confirmation".into()
@@ -482,38 +541,64 @@ fn baseline(
         }
         ActionCategory::CloseWindow => {
             if policy.allow_close_window {
-                Authorization::Allow { reason: "policy allows closing windows".into() }
+                Authorization::Allow {
+                    reason: "policy allows closing windows".into(),
+                }
             } else {
-                Authorization::Confirm { reason: "closing a window may lose unsaved work".into() }
+                Authorization::Confirm {
+                    reason: "closing a window may lose unsaved work".into(),
+                }
             }
         }
         ActionCategory::WriteClipboard => {
             if policy.allow_write_clipboard {
-                Authorization::Allow { reason: "policy allows writing to the clipboard".into() }
+                Authorization::Allow {
+                    reason: "policy allows writing to the clipboard".into(),
+                }
             } else {
-                Authorization::Confirm { reason: "replacing the clipboard overwrites user data".into() }
+                Authorization::Confirm {
+                    reason: "replacing the clipboard overwrites user data".into(),
+                }
             }
         }
         ActionCategory::CustomTool => {
             if policy.allow_custom_tools {
-                Authorization::Allow { reason: "policy allows custom extension tools".into() }
+                Authorization::Allow {
+                    reason: "policy allows custom extension tools".into(),
+                }
             } else {
-                Authorization::Confirm { reason: "extension tools run third-party code".into() }
+                Authorization::Confirm {
+                    reason: "extension tools run third-party code".into(),
+                }
             }
         }
         _ => match risk {
-            RiskLevel::ReadOnly => Authorization::Allow { reason: "read-only operation".into() },
+            RiskLevel::ReadOnly => Authorization::Allow {
+                reason: "read-only operation".into(),
+            },
             RiskLevel::Low => {
                 if policy.auto_allow_low_risk {
-                    Authorization::Allow { reason: "low-risk interaction".into() }
+                    Authorization::Allow {
+                        reason: "low-risk interaction".into(),
+                    }
                 } else {
-                    Authorization::Confirm { reason: "low-risk actions require confirmation in this policy".into() }
+                    Authorization::Confirm {
+                        reason: "low-risk actions require confirmation in this policy".into(),
+                    }
                 }
             }
-            RiskLevel::Modifying => Authorization::Confirm { reason: "modifying operation".into() },
-            RiskLevel::Sensitive => Authorization::Confirm { reason: "sensitive operation".into() },
-            RiskLevel::Destructive => Authorization::Confirm { reason: "destructive operation".into() },
-            RiskLevel::Privileged => Authorization::Confirm { reason: "privileged operation".into() },
+            RiskLevel::Modifying => Authorization::Confirm {
+                reason: "modifying operation".into(),
+            },
+            RiskLevel::Sensitive => Authorization::Confirm {
+                reason: "sensitive operation".into(),
+            },
+            RiskLevel::Destructive => Authorization::Confirm {
+                reason: "destructive operation".into(),
+            },
+            RiskLevel::Privileged => Authorization::Confirm {
+                reason: "privileged operation".into(),
+            },
         },
     }
 }
@@ -523,12 +608,19 @@ fn action_paths(action: &Action) -> Vec<String> {
         Action::MoveFile { from, to } => vec![from.clone(), to.clone()],
         Action::DeleteFile { path, .. } => vec![path.clone()],
         Action::OpenPath { path } => vec![path.clone()],
-        Action::SearchFiles { directory: Some(dir), .. } => vec![dir.clone()],
+        Action::SearchFiles {
+            directory: Some(dir),
+            ..
+        } => vec![dir.clone()],
         _ => Vec::new(),
     }
 }
 
-fn check_file_paths(policy: &PolicyConfig, ctx: &AuthContext, action: &Action) -> Result<(), String> {
+fn check_file_paths(
+    policy: &PolicyConfig,
+    ctx: &AuthContext,
+    action: &Action,
+) -> Result<(), String> {
     for raw in action_paths(action) {
         let norm = normalize_path(&raw);
         if norm.is_empty() {
@@ -562,7 +654,9 @@ fn is_in_allowed_root(norm: &str, policy: &PolicyConfig, ctx: &AuthContext) -> b
     for dir in &policy.allowed_directories {
         roots.push(normalize_path(dir));
     }
-    roots.iter().any(|root| !root.is_empty() && is_within(norm, root))
+    roots
+        .iter()
+        .any(|root| !root.is_empty() && is_within(norm, root))
 }
 
 /// Lexically normalise a path into a lowercase, forward-slash form for policy
@@ -577,7 +671,11 @@ pub fn normalize_path(raw: &str) -> String {
         prefix.push('/');
     }
     for (i, seg) in replaced.split('/').enumerate() {
-        if i == 0 && seg.len() == 2 && seg.as_bytes()[1] == b':' && seg.as_bytes()[0].is_ascii_alphabetic() {
+        if i == 0
+            && seg.len() == 2
+            && seg.as_bytes()[1] == b':'
+            && seg.as_bytes()[0].is_ascii_alphabetic()
+        {
             prefix = format!("{}/", seg.to_ascii_lowercase());
             continue;
         }
@@ -653,7 +751,9 @@ mod tests {
     }
 
     fn home_file(name: &str) -> String {
-        let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| "C:\\Users\\test".into());
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap_or_else(|_| "C:\\Users\\test".into());
         format!("{home}\\Documents\\{name}")
     }
 
@@ -661,11 +761,47 @@ mod tests {
     fn read_only_and_low_risk_actions_are_allowed_by_default() {
         let engine = PermissionEngine::new(PolicyConfig::default());
         let c = ctx();
-        assert!(matches!(engine.authorize(&c, &Action::ListWindows), Authorization::Allow { .. }));
-        assert!(matches!(engine.authorize(&c, &Action::ReadSystemInfo), Authorization::Allow { .. }));
-        assert!(matches!(engine.authorize(&c, &Action::OpenApplication { name: "firefox".into(), args: vec![] }), Authorization::Allow { .. }));
-        assert!(matches!(engine.authorize(&c, &Action::CaptureScreen { monitor: None, window_id: None, region: None }), Authorization::Allow { .. }));
-        assert!(matches!(engine.authorize(&c, &Action::Click { x: 10, y: 20, button: companion_protocol::MouseButton::Left, count: 1 }), Authorization::Allow { .. }));
+        assert!(matches!(
+            engine.authorize(&c, &Action::ListWindows),
+            Authorization::Allow { .. }
+        ));
+        assert!(matches!(
+            engine.authorize(&c, &Action::ReadSystemInfo),
+            Authorization::Allow { .. }
+        ));
+        assert!(matches!(
+            engine.authorize(
+                &c,
+                &Action::OpenApplication {
+                    name: "firefox".into(),
+                    args: vec![]
+                }
+            ),
+            Authorization::Allow { .. }
+        ));
+        assert!(matches!(
+            engine.authorize(
+                &c,
+                &Action::CaptureScreen {
+                    monitor: None,
+                    window_id: None,
+                    region: None
+                }
+            ),
+            Authorization::Allow { .. }
+        ));
+        assert!(matches!(
+            engine.authorize(
+                &c,
+                &Action::Click {
+                    x: 10,
+                    y: 20,
+                    button: companion_protocol::MouseButton::Left,
+                    count: 1
+                }
+            ),
+            Authorization::Allow { .. }
+        ));
     }
 
     #[test]
@@ -691,10 +827,17 @@ mod tests {
         let engine = PermissionEngine::new(PolicyConfig::default());
         let c = ctx();
         for action in [
-            Action::DisableSecurityControl { control: "firewall".into() },
-            Action::CaptureCredentials { target: "browser password store".into() },
+            Action::DisableSecurityControl {
+                control: "firewall".into(),
+            },
+            Action::CaptureCredentials {
+                target: "browser password store".into(),
+            },
         ] {
-            assert!(matches!(engine.authorize(&c, &action), Authorization::Deny { .. }));
+            assert!(matches!(
+                engine.authorize(&c, &action),
+                Authorization::Deny { .. }
+            ));
             assert!(engine.create_confirmation(&c, &action).is_err());
         }
         let bad = PermissionGrant {
@@ -726,7 +869,10 @@ mod tests {
             .unwrap();
         assert!(matches!(outcome, ConfirmationOutcome::Approved { .. }));
         engine_ctx.now_unix_ms = Some(1_000_002);
-        assert!(matches!(engine.authorize(&engine_ctx, &action), Authorization::Allow { .. }));
+        assert!(matches!(
+            engine.authorize(&engine_ctx, &action),
+            Authorization::Allow { .. }
+        ));
 
         // One-time grant is consumed and does not authorize anything else.
         let second = engine.authorize(&engine_ctx, &action);
@@ -736,7 +882,10 @@ mod tests {
             recipient: "attacker@example.com".into(),
             text: "Hello Jane".into(),
         };
-        assert!(matches!(engine.authorize(&engine_ctx, &other), Authorization::Confirm { .. }));
+        assert!(matches!(
+            engine.authorize(&engine_ctx, &other),
+            Authorization::Confirm { .. }
+        ));
     }
 
     #[test]
@@ -749,18 +898,38 @@ mod tests {
         };
         let req = engine.create_confirmation(&ctx(), &action).unwrap();
         engine
-            .resolve_confirmation(&req.id, true, Some(GrantScope::Session { session_id: "ses_test".into() }), Some(1_000_001))
+            .resolve_confirmation(
+                &req.id,
+                true,
+                Some(GrantScope::Session {
+                    session_id: "ses_test".into(),
+                }),
+                Some(1_000_001),
+            )
             .unwrap();
         let mut c = ctx();
         c.now_unix_ms = Some(1_000_002);
-        let other = Action::SendMessage { channel: "chat".into(), recipient: "other".into(), text: "hello".into() };
-        assert!(matches!(engine.authorize(&c, &other), Authorization::Allow { .. }));
+        let other = Action::SendMessage {
+            channel: "chat".into(),
+            recipient: "other".into(),
+            text: "hello".into(),
+        };
+        assert!(matches!(
+            engine.authorize(&c, &other),
+            Authorization::Allow { .. }
+        ));
         let other_session = AuthContext::session("ses_other").at(1_000_002);
-        assert!(matches!(engine.authorize(&other_session, &other), Authorization::Confirm { .. }));
+        assert!(matches!(
+            engine.authorize(&other_session, &other),
+            Authorization::Confirm { .. }
+        ));
         assert_eq!(engine.list_grants().len(), 1);
         let id = engine.list_grants()[0].id.clone();
         assert!(engine.revoke_grant(&id));
-        assert!(matches!(engine.authorize(&c, &other), Authorization::Confirm { .. }));
+        assert!(matches!(
+            engine.authorize(&c, &other),
+            Authorization::Confirm { .. }
+        ));
     }
 
     #[test]
@@ -768,10 +937,17 @@ mod tests {
         let engine = PermissionEngine::new(PolicyConfig::default());
         let action = Action::CloseWindow { window_id: 42 };
         let req = engine.create_confirmation(&ctx(), &action).unwrap();
-        let outcome = engine.resolve_confirmation(&req.id, false, None, Some(1_000_001)).unwrap();
+        let outcome = engine
+            .resolve_confirmation(&req.id, false, None, Some(1_000_001))
+            .unwrap();
         assert_eq!(outcome, ConfirmationOutcome::Denied);
-        assert!(matches!(engine.authorize(&ctx(), &action), Authorization::Confirm { .. }));
-        assert!(engine.resolve_confirmation(&req.id, true, None, Some(1_000_002)).is_err());
+        assert!(matches!(
+            engine.authorize(&ctx(), &action),
+            Authorization::Confirm { .. }
+        ));
+        assert!(engine
+            .resolve_confirmation(&req.id, true, None, Some(1_000_002))
+            .is_err());
     }
 
     #[test]
@@ -780,21 +956,29 @@ mod tests {
         let action = Action::CloseWindow { window_id: 1 };
         let req = engine.create_confirmation(&ctx(), &action).unwrap();
         let late = req.expires_at_unix_ms + 1;
-        let err = engine.resolve_confirmation(&req.id, true, None, Some(late)).unwrap_err();
+        let err = engine
+            .resolve_confirmation(&req.id, true, None, Some(late))
+            .unwrap_err();
         assert!(matches!(err, SecurityError::ConfirmationExpired(_)));
     }
 
     #[test]
     fn privileged_actions_cannot_be_granted_persistently() {
         let engine = PermissionEngine::new(PolicyConfig::default());
-        let action = Action::Purchase { vendor: "shop".into(), item: "laptop".into(), amount: Some("1200 EUR".into()) };
+        let action = Action::Purchase {
+            vendor: "shop".into(),
+            item: "laptop".into(),
+            amount: Some("1200 EUR".into()),
+        };
         let req = engine.create_confirmation(&ctx(), &action).unwrap();
         let err = engine
             .resolve_confirmation(&req.id, true, Some(GrantScope::Global), Some(1_000_001))
             .unwrap_err();
         assert!(matches!(err, SecurityError::InvalidGrant(_)));
         // The same confirmation can still be approved once.
-        let ok = engine.resolve_confirmation(&req.id, true, Some(GrantScope::Once), Some(1_000_002)).unwrap();
+        let ok = engine
+            .resolve_confirmation(&req.id, true, Some(GrantScope::Once), Some(1_000_002))
+            .unwrap();
         assert!(matches!(ok, ConfirmationOutcome::Approved { .. }));
     }
 
@@ -802,17 +986,36 @@ mod tests {
     fn deleting_outside_home_is_denied_and_inside_home_requires_confirmation() {
         let engine = PermissionEngine::new(PolicyConfig::default());
         let c = ctx();
-        let outside = if cfg!(windows) { "C:\\Windows\\System32\\drivers\\etc\\hosts" } else { "/etc/hosts" };
-        assert!(matches!(engine.authorize(&c, &Action::DeleteFile { path: outside.into(), permanent: true }), Authorization::Deny { .. }));
+        let outside = if cfg!(windows) {
+            "C:\\Windows\\System32\\drivers\\etc\\hosts"
+        } else {
+            "/etc/hosts"
+        };
+        assert!(matches!(
+            engine.authorize(
+                &c,
+                &Action::DeleteFile {
+                    path: outside.into(),
+                    permanent: true
+                }
+            ),
+            Authorization::Deny { .. }
+        ));
 
-        let inside = Action::DeleteFile { path: home_file("report.pdf"), permanent: true };
+        let inside = Action::DeleteFile {
+            path: home_file("report.pdf"),
+            permanent: true,
+        };
         match engine.authorize(&c, &inside) {
             Authorization::Confirm { .. } => {}
             other => panic!("expected confirm, got {other:?}"),
         }
         let req = engine.create_confirmation(&c, &inside).unwrap();
         assert!(req.consequences.contains("cannot be undone"));
-        let soft = Action::DeleteFile { path: home_file("report.pdf"), permanent: false };
+        let soft = Action::DeleteFile {
+            path: home_file("report.pdf"),
+            permanent: false,
+        };
         assert_eq!(soft.risk(), RiskLevel::Sensitive);
     }
 
@@ -821,72 +1024,188 @@ mod tests {
         let c = ctx();
         let from = home_file("a.txt");
         let to = home_file("b.txt");
-        let action = Action::MoveFile { from: from.clone(), to: to.clone() };
+        let action = Action::MoveFile {
+            from: from.clone(),
+            to: to.clone(),
+        };
         let strict = PermissionEngine::new(PolicyConfig::default());
-        assert!(matches!(strict.authorize(&c, &action), Authorization::Confirm { .. }));
-        let permissive = PermissionEngine::new(PolicyConfig { allow_move_files: true, ..Default::default() });
-        assert!(matches!(permissive.authorize(&c, &action), Authorization::Allow { .. }));
-        let escape = Action::MoveFile { from, to: if cfg!(windows) { "D:\\Outside\\b.txt".into() } else { "/opt/out/b.txt".into() } };
-        assert!(matches!(strict.authorize(&c, &escape), Authorization::Deny { .. }));
-        let protected = Action::MoveFile { from: home_file("a.txt"), to: if cfg!(windows) { "C:\\Windows\\a.txt".into() } else { "/etc/a.txt".into() } };
-        assert!(matches!(permissive.authorize(&c, &protected), Authorization::Deny { .. }));
+        assert!(matches!(
+            strict.authorize(&c, &action),
+            Authorization::Confirm { .. }
+        ));
+        let permissive = PermissionEngine::new(PolicyConfig {
+            allow_move_files: true,
+            ..Default::default()
+        });
+        assert!(matches!(
+            permissive.authorize(&c, &action),
+            Authorization::Allow { .. }
+        ));
+        let escape = Action::MoveFile {
+            from,
+            to: if cfg!(windows) {
+                "D:\\Outside\\b.txt".into()
+            } else {
+                "/opt/out/b.txt".into()
+            },
+        };
+        assert!(matches!(
+            strict.authorize(&c, &escape),
+            Authorization::Deny { .. }
+        ));
+        let protected = Action::MoveFile {
+            from: home_file("a.txt"),
+            to: if cfg!(windows) {
+                "C:\\Windows\\a.txt".into()
+            } else {
+                "/etc/a.txt".into()
+            },
+        };
+        assert!(matches!(
+            permissive.authorize(&c, &protected),
+            Authorization::Deny { .. }
+        ));
     }
 
     #[test]
     fn application_allow_and_block_lists_are_enforced() {
         let c = ctx();
         let blocked = PermissionEngine::new(PolicyConfig::default());
-        assert!(matches!(blocked.authorize(&c, &Action::OpenApplication { name: "regedit".into(), args: vec![] }), Authorization::Deny { .. }));
+        assert!(matches!(
+            blocked.authorize(
+                &c,
+                &Action::OpenApplication {
+                    name: "regedit".into(),
+                    args: vec![]
+                }
+            ),
+            Authorization::Deny { .. }
+        ));
 
         let allowlist = PermissionEngine::new(PolicyConfig {
             allowed_applications: vec!["firefox".into(), "notepad".into()],
             ..Default::default()
         });
-        assert!(matches!(allowlist.authorize(&c, &Action::OpenApplication { name: "notepad".into(), args: vec![] }), Authorization::Allow { .. }));
-        assert!(matches!(allowlist.authorize(&c, &Action::OpenApplication { name: "unknownapp".into(), args: vec![] }), Authorization::Confirm { .. }));
+        assert!(matches!(
+            allowlist.authorize(
+                &c,
+                &Action::OpenApplication {
+                    name: "notepad".into(),
+                    args: vec![]
+                }
+            ),
+            Authorization::Allow { .. }
+        ));
+        assert!(matches!(
+            allowlist.authorize(
+                &c,
+                &Action::OpenApplication {
+                    name: "unknownapp".into(),
+                    args: vec![]
+                }
+            ),
+            Authorization::Confirm { .. }
+        ));
     }
 
     #[test]
     fn invalid_actions_are_denied() {
         let engine = PermissionEngine::new(PolicyConfig::default());
-        let bad = Action::Click { x: 1, y: 1, button: companion_protocol::MouseButton::Left, count: 0 };
-        assert!(matches!(engine.authorize(&ctx(), &bad), Authorization::Deny { .. }));
+        let bad = Action::Click {
+            x: 1,
+            y: 1,
+            button: companion_protocol::MouseButton::Left,
+            count: 0,
+        };
+        assert!(matches!(
+            engine.authorize(&ctx(), &bad),
+            Authorization::Deny { .. }
+        ));
     }
 
     #[test]
     fn session_and_task_scoped_grants_match_correct_context() {
         let engine = PermissionEngine::new(PolicyConfig::default());
         let action = Action::CloseWindow { window_id: 7 };
-        let req = engine.create_confirmation(&ctx().with_task("task_1"), &action).unwrap();
-        engine.resolve_confirmation(&req.id, true, Some(GrantScope::Task { task_id: "task_1".into() }), Some(1_000_001)).unwrap();
+        let req = engine
+            .create_confirmation(&ctx().with_task("task_1"), &action)
+            .unwrap();
+        engine
+            .resolve_confirmation(
+                &req.id,
+                true,
+                Some(GrantScope::Task {
+                    task_id: "task_1".into(),
+                }),
+                Some(1_000_001),
+            )
+            .unwrap();
         let mut in_task = ctx().with_task("task_1");
         in_task.now_unix_ms = Some(1_000_002);
-        assert!(matches!(engine.authorize(&in_task, &action), Authorization::Allow { .. }));
+        assert!(matches!(
+            engine.authorize(&in_task, &action),
+            Authorization::Allow { .. }
+        ));
         let mut other_task = ctx().with_task("task_2");
         other_task.now_unix_ms = Some(1_000_002);
-        assert!(matches!(engine.authorize(&other_task, &action), Authorization::Confirm { .. }));
+        assert!(matches!(
+            engine.authorize(&other_task, &action),
+            Authorization::Confirm { .. }
+        ));
     }
 
     #[test]
     fn directory_scope_grant_matches_only_inside_directory() {
         let engine = PermissionEngine::new(PolicyConfig::default());
-        let dir = std::env::temp_dir().join(format!("companion_policy_test_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("companion_policy_test_{}", std::process::id()));
         let target_inside = dir.join("x.txt").to_string_lossy().to_string();
         let target_outside = home_file("outside.txt");
-        let action = Action::DeleteFile { path: target_inside.clone(), permanent: false };
+        let action = Action::DeleteFile {
+            path: target_inside.clone(),
+            permanent: false,
+        };
         let req = engine.create_confirmation(&ctx(), &action).unwrap();
         engine
-            .resolve_confirmation(&req.id, true, Some(GrantScope::Directory { path: dir.to_string_lossy().to_string() }), Some(1_000_001))
+            .resolve_confirmation(
+                &req.id,
+                true,
+                Some(GrantScope::Directory {
+                    path: dir.to_string_lossy().to_string(),
+                }),
+                Some(1_000_001),
+            )
             .unwrap();
         let mut c = ctx();
         c.now_unix_ms = Some(1_000_002);
-        assert!(matches!(engine.authorize(&c, &Action::DeleteFile { path: target_inside, permanent: false }), Authorization::Allow { .. }));
-        assert!(matches!(engine.authorize(&c, &Action::DeleteFile { path: target_outside, permanent: false }), Authorization::Confirm { .. }));
+        assert!(matches!(
+            engine.authorize(
+                &c,
+                &Action::DeleteFile {
+                    path: target_inside,
+                    permanent: false
+                }
+            ),
+            Authorization::Allow { .. }
+        ));
+        assert!(matches!(
+            engine.authorize(
+                &c,
+                &Action::DeleteFile {
+                    path: target_outside,
+                    permanent: false
+                }
+            ),
+            Authorization::Confirm { .. }
+        ));
     }
 
     #[test]
     fn path_normalisation_handles_dots_and_case() {
-        assert_eq!(normalize_path("C:\\Users\\Foo\\..\\Bar\\baz.txt"), "c:/users/bar/baz.txt");
+        assert_eq!(
+            normalize_path("C:\\Users\\Foo\\..\\Bar\\baz.txt"),
+            "c:/users/bar/baz.txt"
+        );
         assert!(path_within("C:/Users/Foo/Documents/a.txt", "c:/users/foo"));
         assert!(!path_within("C:/Users/Foobar/a.txt", "c:/users/foo"));
         assert!(path_is_protected("/etc/passwd"));

@@ -28,12 +28,8 @@ pub use engine::{
     FrameSource, PerceptionConfig, PerceptionEngine, PerceptionMetrics, PerceptionSnapshot,
     PlatformFrameSource,
 };
-pub use grounding::{
-    locate_with_ocr, GroundingBox, GroundingEngine, OpenAiCompatibleGrounder,
-};
-pub use ocr::{
-    encode_png, MockOcr, OcrBlock, OcrEngine, OcrResult, TesseractCliOcr, WindowsOcr,
-};
+pub use grounding::{locate_with_ocr, GroundingBox, GroundingEngine, OpenAiCompatibleGrounder};
+pub use ocr::{encode_png, MockOcr, OcrBlock, OcrEngine, OcrResult, TesseractCliOcr, WindowsOcr};
 pub use store::{ObservationStore, StoredObservation};
 
 use thiserror::Error;

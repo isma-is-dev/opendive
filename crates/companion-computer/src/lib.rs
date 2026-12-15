@@ -18,8 +18,8 @@ pub mod executor;
 pub mod testing;
 
 pub use executor::{
-    requires_fresh_context, CurrentContext, ExecuteOptions, ExecuteOutcome, ExecutionStatus, Executor,
-    ExecutorError, FreshnessProvider, PlatformFreshnessProvider, ScreenText, ScreenTextBlock,
-    ScreenTextReader,
+    requires_fresh_context, CurrentContext, ExecuteOptions, ExecuteOutcome, ExecutionStatus,
+    Executor, ExecutorError, FreshnessProvider, PlatformFreshnessProvider, ScreenText,
+    ScreenTextBlock, ScreenTextReader,
 };
 pub use testing::{MockPlatform, MockWindow};

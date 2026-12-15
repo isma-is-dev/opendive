@@ -16,7 +16,9 @@ use companion_protocol::{
     now_unix_ms, CaptureRequest, ConfirmationRequest, FinishReason, GrantScope, ObservationToken,
     TaskBudget, TaskState, ToolCall,
 };
-use companion_security::{EmergencyStop, PermissionEngine, PolicyConfig, UntrustedContent, UntrustedSource};
+use companion_security::{
+    EmergencyStop, PermissionEngine, PolicyConfig, UntrustedContent, UntrustedSource,
+};
 use companion_task::TaskRegistry;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
@@ -35,7 +37,10 @@ fn tool_script(calls: Vec<(&str, Value)>) -> Vec<StreamEvent> {
 }
 
 fn finish_script(summary: &str, success: bool) -> Vec<StreamEvent> {
-    tool_script(vec![("finish_task", json!({ "summary": summary, "success": success }))])
+    tool_script(vec![(
+        "finish_task",
+        json!({ "summary": summary, "success": success }),
+    )])
 }
 
 struct TestObservations {
@@ -47,22 +52,39 @@ struct TestObservations {
 
 impl TestObservations {
     fn new(backend: Arc<MockPlatform>) -> Self {
-        Self { backend, extra_text: None, mutate_after_observe: false, observe_count: AtomicUsize::new(0) }
+        Self {
+            backend,
+            extra_text: None,
+            mutate_after_observe: false,
+            observe_count: AtomicUsize::new(0),
+        }
     }
 }
 
 #[async_trait]
 impl ObservationProvider for TestObservations {
-    async fn observe(&self, _task_id: &str, _generation: u64, _want_screen: bool) -> Result<ObservationBundle, String> {
+    async fn observe(
+        &self,
+        _task_id: &str,
+        _generation: u64,
+        _want_screen: bool,
+    ) -> Result<ObservationBundle, String> {
         self.observe_count.fetch_add(1, Ordering::SeqCst);
         let active = self.backend.active_window().await.ok().flatten();
-        let frame = self.backend.capture_screen(&CaptureRequest::default()).await.map_err(|e| e.to_string())?;
+        let frame = self
+            .backend
+            .capture_screen(&CaptureRequest::default())
+            .await
+            .map_err(|e| e.to_string())?;
         let mut items = vec![UntrustedContent::new(
             UntrustedSource::Screen,
             "AX tree: [42,11] Button \"Save\" id=saveButton",
         )];
         if let Some(extra) = &self.extra_text {
-            items.push(UntrustedContent::new(UntrustedSource::WebPage, extra.clone()));
+            items.push(UntrustedContent::new(
+                UntrustedSource::WebPage,
+                extra.clone(),
+            ));
         }
         let token = ObservationToken {
             frame_hash: frame.content_hash.clone(),
@@ -89,15 +111,26 @@ struct TestBroker {
 
 impl TestBroker {
     fn new(decisions: Vec<ConfirmationDecision>) -> Self {
-        Self { decisions: Mutex::new(decisions.into()), requests: Mutex::new(Vec::new()) }
+        Self {
+            decisions: Mutex::new(decisions.into()),
+            requests: Mutex::new(Vec::new()),
+        }
     }
 }
 
 #[async_trait]
 impl ConfirmationBroker for TestBroker {
-    async fn request_confirmation(&self, request: ConfirmationRequest) -> Result<ConfirmationDecision, String> {
+    async fn request_confirmation(
+        &self,
+        request: ConfirmationRequest,
+    ) -> Result<ConfirmationDecision, String> {
         self.requests.lock().unwrap().push(request);
-        Ok(self.decisions.lock().unwrap().pop_front().unwrap_or(ConfirmationDecision::Denied))
+        Ok(self
+            .decisions
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(ConfirmationDecision::Denied))
     }
 }
 
@@ -128,13 +161,26 @@ impl Harness {
         let observations = Arc::new(observations);
         let broker = Arc::new(TestBroker::new(decisions));
         let events = EventBus::new(256);
-        Self { backend, permissions, emergency, tasks, provider, observations, broker, events }
+        Self {
+            backend,
+            permissions,
+            emergency,
+            tasks,
+            provider,
+            observations,
+            broker,
+            events,
+        }
     }
 
     fn planner(&self, retries: u32) -> AgentPlanner {
-        let executor = Executor::new(self.backend.clone(), self.permissions.clone(), self.emergency.clone())
-            .with_task_registry(self.tasks.clone())
-            .with_events(self.events.clone());
+        let executor = Executor::new(
+            self.backend.clone(),
+            self.permissions.clone(),
+            self.emergency.clone(),
+        )
+        .with_task_registry(self.tasks.clone())
+        .with_events(self.events.clone());
         AgentPlanner::new(
             Arc::new(self.provider.clone()),
             "test-model",
@@ -146,14 +192,23 @@ impl Harness {
             self.broker.clone(),
             Some(self.events.clone()),
             companion_protocol::ExecutionProfile::Free,
-            PlannerConfig { max_provider_retries: retries, retry_delay_ms: 1, ..Default::default() },
+            PlannerConfig {
+                max_provider_retries: retries,
+                retry_delay_ms: 1,
+                ..Default::default()
+            },
         )
     }
 
     async fn run(&self, planner: &AgentPlanner, objective: &str) -> (TaskRunOutcome, String) {
-        let task = self.tasks.interrupt_and_start("ses_test", objective, TaskBudget::default(), "").await;
+        let task = self
+            .tasks
+            .interrupt_and_start("ses_test", objective, TaskBudget::default(), "")
+            .await;
         let id = task.id().await;
-        let outcome = planner.run_task("ses_test", task, objective, CancellationToken::new()).await;
+        let outcome = planner
+            .run_task("ses_test", task, objective, CancellationToken::new())
+            .await;
         (outcome, id)
     }
 }
@@ -171,7 +226,12 @@ async fn happy_path_executes_tool_and_finishes_completed() {
     let planner = h.planner(0);
     let (outcome, id) = h.run(&planner, "Which windows are open?").await;
     match outcome {
-        TaskRunOutcome::Completed { success, actions_executed, actions_failed, .. } => {
+        TaskRunOutcome::Completed {
+            success,
+            actions_executed,
+            actions_failed,
+            ..
+        } => {
             assert!(success);
             assert_eq!(actions_executed, 1);
             assert_eq!(actions_failed, 0);
@@ -183,7 +243,10 @@ async fn happy_path_executes_tool_and_finishes_completed() {
     let requests = h.provider.recorded_requests();
     assert_eq!(requests.len(), 2);
     // System prompt plus user objective are present and properly separated.
-    assert!(matches!(requests[0].turns.first(), Some(companion_models::ChatTurn::System { .. })));
+    assert!(matches!(
+        requests[0].turns.first(),
+        Some(companion_models::ChatTurn::System { .. })
+    ));
     match &requests[0].turns[1] {
         companion_models::ChatTurn::User { content, .. } => {
             assert!(content.contains("USER OBJECTIVE (authoritative)"));
@@ -199,7 +262,10 @@ async fn happy_path_executes_tool_and_finishes_completed() {
 async fn confirmation_denied_is_reported_and_success_is_overridden() {
     let h = Harness::new(
         vec![
-            Ok(tool_script(vec![("close_window", json!({ "window_id": 200 }))])),
+            Ok(tool_script(vec![(
+                "close_window",
+                json!({ "window_id": 200 }),
+            )])),
             Ok(finish_script("Closed the browser", true)),
         ],
         vec![ConfirmationDecision::Denied],
@@ -208,20 +274,37 @@ async fn confirmation_denied_is_reported_and_success_is_overridden() {
     let planner = h.planner(0);
     let (outcome, id) = h.run(&planner, "Close the browser window").await;
     match outcome {
-        TaskRunOutcome::Completed { success, actions_executed, actions_failed, .. } => {
-            assert!(!success, "planner must not claim success after a denied action");
+        TaskRunOutcome::Completed {
+            success,
+            actions_executed,
+            actions_failed,
+            ..
+        } => {
+            assert!(
+                !success,
+                "planner must not claim success after a denied action"
+            );
             assert_eq!(actions_executed, 0);
             assert_eq!(actions_failed, 1);
         }
         other => panic!("unexpected outcome: {other:?}"),
     }
     // The window is still there.
-    assert!(h.backend.windows().await.unwrap().iter().any(|w| w.id == 200));
+    assert!(h
+        .backend
+        .windows()
+        .await
+        .unwrap()
+        .iter()
+        .any(|w| w.id == 200));
     let requests = h.broker.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].summary.to_lowercase().contains("close"));
     assert_eq!(h.permissions.pending_confirmation_count(), 0);
-    assert_eq!(h.tasks.get(&id).unwrap().state().await, TaskState::Completed);
+    assert_eq!(
+        h.tasks.get(&id).unwrap().state().await,
+        TaskState::Completed
+    );
     // Tool result told the model the user denied it.
     let recorded = h.provider.recorded_requests();
     let denied_text = recorded[1]
@@ -240,23 +323,41 @@ async fn confirmation_denied_is_reported_and_success_is_overridden() {
 async fn confirmation_approved_once_executes_action() {
     let h = Harness::new(
         vec![
-            Ok(tool_script(vec![("close_window", json!({ "window_id": 200 }))])),
+            Ok(tool_script(vec![(
+                "close_window",
+                json!({ "window_id": 200 }),
+            )])),
             Ok(finish_script("Closed the browser", true)),
         ],
-        vec![ConfirmationDecision::Approved { scope: GrantScope::Once }],
+        vec![ConfirmationDecision::Approved {
+            scope: GrantScope::Once,
+        }],
         |_| {},
     );
     let planner = h.planner(0);
     let (outcome, _) = h.run(&planner, "Close the browser window").await;
     match outcome {
-        TaskRunOutcome::Completed { success, actions_executed, .. } => {
+        TaskRunOutcome::Completed {
+            success,
+            actions_executed,
+            ..
+        } => {
             assert!(success);
             assert_eq!(actions_executed, 1);
         }
         other => panic!("unexpected outcome: {other:?}"),
     }
-    assert!(h.backend.windows().await.unwrap().iter().all(|w| w.id != 200));
-    assert!(h.permissions.list_grants().is_empty(), "one-time grant must be consumed");
+    assert!(h
+        .backend
+        .windows()
+        .await
+        .unwrap()
+        .iter()
+        .all(|w| w.id != 200));
+    assert!(
+        h.permissions.list_grants().is_empty(),
+        "one-time grant must be consumed"
+    );
 }
 
 #[tokio::test]
@@ -272,13 +373,20 @@ async fn stale_screen_invalidates_click_and_success_is_not_invented() {
     let planner = h.planner(0);
     let (outcome, _) = h.run(&planner, "Click the Save button").await;
     match outcome {
-        TaskRunOutcome::Completed { success, actions_failed, .. } => {
+        TaskRunOutcome::Completed {
+            success,
+            actions_failed,
+            ..
+        } => {
             assert!(!success);
             assert_eq!(actions_failed, 1);
         }
         other => panic!("unexpected outcome: {other:?}"),
     }
-    assert!(h.backend.input_log().is_empty(), "stale click must never reach input injection");
+    assert!(
+        h.backend.input_log().is_empty(),
+        "stale click must never reach input injection"
+    );
 }
 
 #[tokio::test]
@@ -291,10 +399,16 @@ async fn emergency_stop_prevents_any_model_call_or_action() {
     h.emergency.trigger("voice: para");
     let planner = h.planner(0);
     let (outcome, id) = h.run(&planner, "List windows").await;
-    assert!(matches!(outcome, TaskRunOutcome::Cancelled { .. }), "outcome: {outcome:?}");
+    assert!(
+        matches!(outcome, TaskRunOutcome::Cancelled { .. }),
+        "outcome: {outcome:?}"
+    );
     assert_eq!(h.provider.request_count(), 0);
     assert_eq!(h.backend.input_log().len(), 0);
-    assert_eq!(h.tasks.get(&id).unwrap().state().await, TaskState::Cancelled);
+    assert_eq!(
+        h.tasks.get(&id).unwrap().state().await,
+        TaskState::Cancelled
+    );
     h.emergency.clear();
 }
 
@@ -302,11 +416,17 @@ async fn emergency_stop_prevents_any_model_call_or_action() {
 async fn pre_cancelled_token_aborts_before_planning() {
     let h = Harness::new(vec![Ok(finish_script("done", true))], vec![], |_| {});
     let planner = h.planner(0);
-    let task = h.tasks.interrupt_and_start("ses_test", "obj", TaskBudget::default(), "").await;
+    let task = h
+        .tasks
+        .interrupt_and_start("ses_test", "obj", TaskBudget::default(), "")
+        .await;
     let cancel = CancellationToken::new();
     cancel.cancel();
     let outcome = planner.run_task("ses_test", task, "obj", cancel).await;
-    assert!(matches!(outcome, TaskRunOutcome::Cancelled { .. }), "outcome: {outcome:?}");
+    assert!(
+        matches!(outcome, TaskRunOutcome::Cancelled { .. }),
+        "outcome: {outcome:?}"
+    );
     assert_eq!(h.provider.request_count(), 0);
 }
 
@@ -314,9 +434,18 @@ async fn pre_cancelled_token_aborts_before_planning() {
 async fn repeated_failing_action_triggers_loop_detection() {
     let h = Harness::new(
         vec![
-            Ok(tool_script(vec![("focus_window", json!({ "window_id": 9999 }))])),
-            Ok(tool_script(vec![("focus_window", json!({ "window_id": 9999 }))])),
-            Ok(tool_script(vec![("focus_window", json!({ "window_id": 9999 }))])),
+            Ok(tool_script(vec![(
+                "focus_window",
+                json!({ "window_id": 9999 }),
+            )])),
+            Ok(tool_script(vec![(
+                "focus_window",
+                json!({ "window_id": 9999 }),
+            )])),
+            Ok(tool_script(vec![(
+                "focus_window",
+                json!({ "window_id": 9999 }),
+            )])),
             Ok(finish_script("should never be reached", true)),
         ],
         vec![],
@@ -325,7 +454,10 @@ async fn repeated_failing_action_triggers_loop_detection() {
     let planner = h.planner(0);
     let (outcome, id) = h.run(&planner, "Focus a missing window").await;
     match outcome {
-        TaskRunOutcome::Failed { reason } => assert!(reason.contains("loop") || reason.contains("progress"), "reason: {reason}"),
+        TaskRunOutcome::Failed { reason } => assert!(
+            reason.contains("loop") || reason.contains("progress"),
+            "reason: {reason}"
+        ),
         other => panic!("expected failure, got {other:?}"),
     }
     assert_eq!(h.tasks.get(&id).unwrap().state().await, TaskState::Failed);
@@ -345,17 +477,26 @@ async fn unknown_tool_is_reported_without_execution() {
     let planner = h.planner(0);
     let (outcome, _) = h.run(&planner, "Do something").await;
     match outcome {
-        TaskRunOutcome::Completed { success, actions_executed, .. } => {
+        TaskRunOutcome::Completed {
+            success,
+            actions_executed,
+            ..
+        } => {
             assert!(success);
             assert_eq!(actions_executed, 0);
         }
         other => panic!("unexpected outcome: {other:?}"),
     }
     let requests = h.provider.recorded_requests();
-    let tool_msg = requests[1].turns.iter().rev().find_map(|t| match t {
-        companion_models::ChatTurn::Tool { content, .. } => Some(content.clone()),
-        _ => None,
-    }).unwrap();
+    let tool_msg = requests[1]
+        .turns
+        .iter()
+        .rev()
+        .find_map(|t| match t {
+            companion_models::ChatTurn::Tool { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .unwrap();
     assert!(tool_msg.contains("invalid tool call"));
 }
 
@@ -369,7 +510,10 @@ async fn provider_error_fails_task_honestly() {
     let planner = h.planner(0);
     let (outcome, id) = h.run(&planner, "Say hello").await;
     match outcome {
-        TaskRunOutcome::Failed { reason } => assert!(reason.contains("unauthorized") || reason.contains("provider error"), "reason: {reason}"),
+        TaskRunOutcome::Failed { reason } => assert!(
+            reason.contains("unauthorized") || reason.contains("provider error"),
+            "reason: {reason}"
+        ),
         other => panic!("expected failure, got {other:?}"),
     }
     assert_eq!(h.tasks.get(&id).unwrap().state().await, TaskState::Failed);
@@ -387,7 +531,10 @@ async fn transient_provider_error_is_retried() {
     );
     let planner = h.planner(1);
     let (outcome, _) = h.run(&planner, "Say hello").await;
-    assert!(matches!(outcome, TaskRunOutcome::Completed { success: true, .. }), "outcome: {outcome:?}");
+    assert!(
+        matches!(outcome, TaskRunOutcome::Completed { success: true, .. }),
+        "outcome: {outcome:?}"
+    );
     assert_eq!(h.provider.request_count(), 2);
 }
 
@@ -432,12 +579,20 @@ async fn injection_in_observation_is_wrapped_and_flagged() {
 #[tokio::test]
 async fn ask_user_pauses_task_and_returns_question() {
     let h = Harness::new(
-        vec![Ok(tool_script(vec![("ask_user", json!({ "question": "Which folder should I use?" }))]))],
+        vec![Ok(tool_script(vec![(
+            "ask_user",
+            json!({ "question": "Which folder should I use?" }),
+        )]))],
         vec![],
         |_| {},
     );
     let planner = h.planner(0);
     let (outcome, id) = h.run(&planner, "Organise my files").await;
-    assert_eq!(outcome, TaskRunOutcome::NeedsInput { question: "Which folder should I use?".into() });
+    assert_eq!(
+        outcome,
+        TaskRunOutcome::NeedsInput {
+            question: "Which folder should I use?".into()
+        }
+    );
     assert_eq!(h.tasks.get(&id).unwrap().state().await, TaskState::Paused);
 }

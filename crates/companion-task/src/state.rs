@@ -58,7 +58,11 @@ pub struct TaskMachine {
 }
 
 impl TaskMachine {
-    pub fn new(session_id: impl Into<String>, objective: impl Into<String>, budget: TaskBudget) -> Self {
+    pub fn new(
+        session_id: impl Into<String>,
+        objective: impl Into<String>,
+        budget: TaskBudget,
+    ) -> Self {
         let now = now_unix_ms();
         Self {
             id: new_task_id(),
@@ -163,14 +167,18 @@ impl TaskMachine {
         let (to, detail, bump_generation) = match (&from, &input) {
             // Universal cancellation paths
             (_, TaskTransition::Cancel { reason }) => (TaskState::Cancelled, reason.clone(), true),
-            (_, TaskTransition::Interrupt { reason }) => (TaskState::Interrupted, reason.clone(), true),
+            (_, TaskTransition::Interrupt { reason }) => {
+                (TaskState::Interrupted, reason.clone(), true)
+            }
             (_, TaskTransition::Fail { reason }) => (TaskState::Failed, reason.clone(), false),
 
             // Created
             (TaskState::Created, TaskTransition::BeginObservation) => {
                 (TaskState::Observing, "observation started".into(), false)
             }
-            (TaskState::Created, TaskTransition::Pause) => (TaskState::Paused, "paused".into(), false),
+            (TaskState::Created, TaskTransition::Pause) => {
+                (TaskState::Paused, "paused".into(), false)
+            }
             (TaskState::Created, TaskTransition::Complete { summary }) => {
                 (TaskState::Completed, summary.clone(), false)
             }
@@ -182,22 +190,28 @@ impl TaskMachine {
             (TaskState::Observing, TaskTransition::BeginObservation) => {
                 (TaskState::Observing, "re-observing".into(), false)
             }
-            (TaskState::Observing, TaskTransition::Pause) => (TaskState::Paused, "paused".into(), false),
+            (TaskState::Observing, TaskTransition::Pause) => {
+                (TaskState::Paused, "paused".into(), false)
+            }
             (TaskState::Observing, TaskTransition::Complete { summary }) => {
                 (TaskState::Completed, summary.clone(), false)
             }
 
             // Planning
-            (TaskState::Planning, TaskTransition::RequestPermission) => {
-                (TaskState::AwaitingPermission, "confirmation required".into(), false)
-            }
+            (TaskState::Planning, TaskTransition::RequestPermission) => (
+                TaskState::AwaitingPermission,
+                "confirmation required".into(),
+                false,
+            ),
             (TaskState::Planning, TaskTransition::BeginExecution) => {
                 (TaskState::Executing, "executing action".into(), false)
             }
             (TaskState::Planning, TaskTransition::BeginObservation) => {
                 (TaskState::Observing, "re-observing".into(), false)
             }
-            (TaskState::Planning, TaskTransition::Pause) => (TaskState::Paused, "paused".into(), false),
+            (TaskState::Planning, TaskTransition::Pause) => {
+                (TaskState::Paused, "paused".into(), false)
+            }
             (TaskState::Planning, TaskTransition::Complete { summary }) => {
                 (TaskState::Completed, summary.clone(), false)
             }
@@ -225,9 +239,11 @@ impl TaskMachine {
             (TaskState::Verifying, TaskTransition::VerificationPassed) => {
                 (TaskState::Observing, "verification passed".into(), false)
             }
-            (TaskState::Verifying, TaskTransition::VerificationFailed { reason }) => {
-                (TaskState::Planning, format!("verification failed: {reason}"), false)
-            }
+            (TaskState::Verifying, TaskTransition::VerificationFailed { reason }) => (
+                TaskState::Planning,
+                format!("verification failed: {reason}"),
+                false,
+            ),
             (TaskState::Verifying, TaskTransition::RequestReplan { reason }) => {
                 (TaskState::Planning, reason.clone(), false)
             }
@@ -299,13 +315,37 @@ mod tests {
     fn happy_path_reaches_completed() {
         let mut m = machine();
         assert_eq!(m.state(), TaskState::Created);
-        assert_eq!(m.apply(TaskTransition::BeginObservation).unwrap(), TaskState::Observing);
-        assert_eq!(m.apply(TaskTransition::BeginPlanning).unwrap(), TaskState::Planning);
-        assert_eq!(m.apply(TaskTransition::RequestPermission).unwrap(), TaskState::AwaitingPermission);
-        assert_eq!(m.apply(TaskTransition::PermissionGranted).unwrap(), TaskState::Executing);
-        assert_eq!(m.apply(TaskTransition::BeginVerification).unwrap(), TaskState::Verifying);
-        assert_eq!(m.apply(TaskTransition::VerificationPassed).unwrap(), TaskState::Observing);
-        assert_eq!(m.apply(TaskTransition::Complete { summary: "done".into() }).unwrap(), TaskState::Completed);
+        assert_eq!(
+            m.apply(TaskTransition::BeginObservation).unwrap(),
+            TaskState::Observing
+        );
+        assert_eq!(
+            m.apply(TaskTransition::BeginPlanning).unwrap(),
+            TaskState::Planning
+        );
+        assert_eq!(
+            m.apply(TaskTransition::RequestPermission).unwrap(),
+            TaskState::AwaitingPermission
+        );
+        assert_eq!(
+            m.apply(TaskTransition::PermissionGranted).unwrap(),
+            TaskState::Executing
+        );
+        assert_eq!(
+            m.apply(TaskTransition::BeginVerification).unwrap(),
+            TaskState::Verifying
+        );
+        assert_eq!(
+            m.apply(TaskTransition::VerificationPassed).unwrap(),
+            TaskState::Observing
+        );
+        assert_eq!(
+            m.apply(TaskTransition::Complete {
+                summary: "done".into()
+            })
+            .unwrap(),
+            TaskState::Completed
+        );
         assert!(m.state().is_terminal());
         assert_eq!(m.info().summary.as_deref(), Some("done"));
         assert!(m.apply(TaskTransition::BeginObservation).is_err());
@@ -326,13 +366,19 @@ mod tests {
         let mut m = machine();
         m.apply(TaskTransition::BeginObservation).unwrap();
         let g0 = m.generation();
-        m.apply(TaskTransition::Interrupt { reason: "user spoke".into() }).unwrap();
+        m.apply(TaskTransition::Interrupt {
+            reason: "user spoke".into(),
+        })
+        .unwrap();
         assert_eq!(m.state(), TaskState::Interrupted);
         assert_eq!(m.generation(), g0 + 1);
         m.apply(TaskTransition::NewObjective).unwrap();
         assert_eq!(m.state(), TaskState::Observing);
         assert_eq!(m.generation(), g0 + 1);
-        m.apply(TaskTransition::Cancel { reason: "stop".into() }).unwrap();
+        m.apply(TaskTransition::Cancel {
+            reason: "stop".into(),
+        })
+        .unwrap();
         assert_eq!(m.state(), TaskState::Cancelled);
         assert_eq!(m.generation(), g0 + 2);
         assert!(m.apply(TaskTransition::NewObjective).is_err());
@@ -358,18 +404,40 @@ mod tests {
         m.apply(TaskTransition::BeginPlanning).unwrap();
         m.apply(TaskTransition::BeginExecution).unwrap();
         m.apply(TaskTransition::BeginVerification).unwrap();
-        assert_eq!(m.apply(TaskTransition::VerificationFailed { reason: "dialog appeared".into() }).unwrap(), TaskState::Planning);
-        assert!(m.history().last().unwrap().detail.contains("dialog appeared"));
+        assert_eq!(
+            m.apply(TaskTransition::VerificationFailed {
+                reason: "dialog appeared".into()
+            })
+            .unwrap(),
+            TaskState::Planning
+        );
+        assert!(m
+            .history()
+            .last()
+            .unwrap()
+            .detail
+            .contains("dialog appeared"));
     }
 
     #[test]
     fn step_and_action_budgets_are_enforced() {
-        let mut m = TaskMachine::new("ses", "x", TaskBudget { max_steps: 2, max_actions: 1, ..Default::default() });
+        let mut m = TaskMachine::new(
+            "ses",
+            "x",
+            TaskBudget {
+                max_steps: 2,
+                max_actions: 1,
+                ..Default::default()
+            },
+        );
         m.apply(TaskTransition::BeginObservation).unwrap();
         assert_eq!(m.record_step().unwrap(), 1);
         assert_eq!(m.record_step().unwrap(), 2);
         assert!(matches!(m.record_step(), Err(TaskError::BudgetExceeded(_))));
         assert_eq!(m.record_action().unwrap(), 1);
-        assert!(matches!(m.record_action(), Err(TaskError::BudgetExceeded(_))));
+        assert!(matches!(
+            m.record_action(),
+            Err(TaskError::BudgetExceeded(_))
+        ));
     }
 }

@@ -57,13 +57,23 @@ impl Companion {
                     let mut state = self.opencode.lock().await;
                     state.available = true;
                     state.detail = detail.clone();
-                    return OpenCodeStatus { available: true, base_url: Some(client.base_url().to_string()), detail, cli_version: state.cli_version.clone() };
+                    return OpenCodeStatus {
+                        available: true,
+                        base_url: Some(client.base_url().to_string()),
+                        detail,
+                        cli_version: state.cli_version.clone(),
+                    };
                 }
                 _ => {
                     let mut state = self.opencode.lock().await;
                     state.available = false;
                     state.detail = "OpenCode server is not responding".into();
-                    return OpenCodeStatus { available: false, base_url: Some(client.base_url().to_string()), detail: state.detail.clone(), cli_version: state.cli_version.clone() };
+                    return OpenCodeStatus {
+                        available: false,
+                        base_url: Some(client.base_url().to_string()),
+                        detail: state.detail.clone(),
+                        cli_version: state.cli_version.clone(),
+                    };
                 }
             }
         }
@@ -75,8 +85,15 @@ impl Companion {
                     candidate.base_url(),
                     health.version.clone().unwrap_or_else(|| "unknown".into())
                 );
-                let cli = OpenCodeClient::detect_cli().await.map(|c| c.version.unwrap_or_default());
-                OpenCodeStatus { available: true, base_url: Some(candidate.base_url().to_string()), detail, cli_version: cli }
+                let cli = OpenCodeClient::detect_cli()
+                    .await
+                    .map(|c| c.version.unwrap_or_default());
+                OpenCodeStatus {
+                    available: true,
+                    base_url: Some(candidate.base_url().to_string()),
+                    detail,
+                    cli_version: cli,
+                }
             }
             other => {
                 let cli = OpenCodeClient::detect_cli().await;
@@ -87,33 +104,64 @@ impl Companion {
                     _ => "unhealthy".into(),
                 };
                 let detail = match &cli {
-                    Some(info) => format!("not reachable at {} ({reason}); CLI found at {} ({})", candidate.base_url(), info.path.display(), info.version.clone().unwrap_or_else(|| "unknown version".into())),
-                    None => format!("not reachable at {} ({reason}); `opencode` CLI not found in PATH", candidate.base_url()),
+                    Some(info) => format!(
+                        "not reachable at {} ({reason}); CLI found at {} ({})",
+                        candidate.base_url(),
+                        info.path.display(),
+                        info.version
+                            .clone()
+                            .unwrap_or_else(|| "unknown version".into())
+                    ),
+                    None => format!(
+                        "not reachable at {} ({reason}); `opencode` CLI not found in PATH",
+                        candidate.base_url()
+                    ),
                 };
-                OpenCodeStatus { available: false, base_url: None, detail, cli_version }
+                OpenCodeStatus {
+                    available: false,
+                    base_url: None,
+                    detail,
+                    cli_version,
+                }
             }
         }
     }
 
-    pub async fn opencode_connect(&self, request: OpenCodeConnectRequest) -> RuntimeResult<OpenCodeStatus> {
-        let mut client = match request.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    pub async fn opencode_connect(
+        &self,
+        request: OpenCodeConnectRequest,
+    ) -> RuntimeResult<OpenCodeStatus> {
+        let mut client = match request
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(url) => OpenCodeClient::new(url),
             None => OpenCodeClient::from_env_with_auth(),
         };
         if let Some(password) = request.password.as_deref().filter(|s| !s.is_empty()) {
             client = client.with_password(password);
         }
-        if let Some(directory) = request.directory.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(directory) = request
+            .directory
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
             client = client.with_directory(directory);
         }
         let health = tokio::time::timeout(Duration::from_secs(5), client.health())
             .await
-            .map_err(|_| RuntimeError::Message("OpenCode server did not respond within 5 seconds".into()))?
+            .map_err(|_| {
+                RuntimeError::Message("OpenCode server did not respond within 5 seconds".into())
+            })?
             .map_err(map_err)?;
         if !health.healthy {
             return Err("OpenCode server reported unhealthy".into());
         }
-        let cli_version = OpenCodeClient::detect_cli().await.map(|c| c.version.unwrap_or_default());
+        let cli_version = OpenCodeClient::detect_cli()
+            .await
+            .map(|c| c.version.unwrap_or_default());
         let detail = format!(
             "connected to {} (OpenCode {})",
             client.base_url(),
@@ -177,7 +225,12 @@ impl Companion {
             base_url: Some(base_url.clone()),
             detail: detail.clone(),
         });
-        Ok(OpenCodeStatus { available: true, base_url: Some(base_url), detail, cli_version })
+        Ok(OpenCodeStatus {
+            available: true,
+            base_url: Some(base_url),
+            detail,
+            cli_version,
+        })
     }
 
     async fn opencode_client(&self) -> RuntimeResult<OpenCodeClient> {
@@ -185,7 +238,8 @@ impl Companion {
         if let Some(client) = existing {
             return Ok(client);
         }
-        self.opencode_connect(OpenCodeConnectRequest::default()).await?;
+        self.opencode_connect(OpenCodeConnectRequest::default())
+            .await?;
         self.opencode
             .lock()
             .await
@@ -202,9 +256,15 @@ impl Companion {
             .map_err(map_err)
     }
 
-    pub async fn opencode_create_session(&self, title: Option<String>) -> RuntimeResult<OpenCodeSession> {
+    pub async fn opencode_create_session(
+        &self,
+        title: Option<String>,
+    ) -> RuntimeResult<OpenCodeSession> {
         let client = self.opencode_client().await?;
-        client.create_session(title.as_deref()).await.map_err(map_err)
+        client
+            .create_session(title.as_deref())
+            .await
+            .map_err(map_err)
     }
 
     pub async fn opencode_messages(&self, session_id: &str) -> RuntimeResult<Vec<OpenCodeMessage>> {
@@ -215,8 +275,14 @@ impl Companion {
     pub async fn opencode_prompt(&self, request: OpenCodePromptInput) -> RuntimeResult<()> {
         let client = self.opencode_client().await?;
         let model = match (&request.provider_id, &request.model_id) {
-            (Some(provider_id), Some(model_id)) if !provider_id.trim().is_empty() && !model_id.trim().is_empty() => {
-                Some(OpenCodeModelRef { provider_id: provider_id.clone(), model_id: model_id.clone(), variant: request.variant.clone().filter(|v| !v.trim().is_empty()) })
+            (Some(provider_id), Some(model_id))
+                if !provider_id.trim().is_empty() && !model_id.trim().is_empty() =>
+            {
+                Some(OpenCodeModelRef {
+                    provider_id: provider_id.clone(),
+                    model_id: model_id.clone(),
+                    variant: request.variant.clone().filter(|v| !v.trim().is_empty()),
+                })
             }
             _ => None,
         };
@@ -228,13 +294,19 @@ impl Companion {
             resume: None,
             files: Vec::new(),
         };
-        client.send_prompt(&request.session_id, prompt).await.map_err(map_err)?;
+        client
+            .send_prompt(&request.session_id, prompt)
+            .await
+            .map_err(map_err)?;
         Ok(())
     }
 
     pub async fn opencode_interrupt(&self, session_id: &str) -> RuntimeResult<()> {
         let client = self.opencode_client().await?;
-        client.interrupt_session(session_id, false).await.map_err(map_err)?;
+        client
+            .interrupt_session(session_id, false)
+            .await
+            .map_err(map_err)?;
         Ok(())
     }
 

@@ -149,7 +149,9 @@ impl PluginManifest {
             return Err(PluginError::InvalidManifest("plugin name is empty".into()));
         }
         if self.description.trim().is_empty() {
-            return Err(PluginError::InvalidManifest("plugin description is empty".into()));
+            return Err(PluginError::InvalidManifest(
+                "plugin description is empty".into(),
+            ));
         }
         if !version_regex().is_match(&self.version) {
             return Err(PluginError::InvalidManifest(format!(
@@ -246,12 +248,13 @@ impl From<serde_json::Error> for PluginError {
 
 /// Load and validate a plugin manifest from a file path.
 pub fn load_manifest(path: &Path) -> Result<PluginManifest, PluginError> {
-    let bytes = std::fs::read(path).map_err(|e| PluginError::Io(format!("{}: {e}", path.display())))?;
+    let bytes =
+        std::fs::read(path).map_err(|e| PluginError::Io(format!("{}: {e}", path.display())))?;
     let manifest: PluginManifest = serde_json::from_slice(&bytes)
         .map_err(|e| PluginError::Parse(format!("{}: {e}", path.display())))?;
-    manifest.validate().map_err(|e| {
-        PluginError::InvalidManifest(format!("{}: {e}", path.display()))
-    })?;
+    manifest
+        .validate()
+        .map_err(|e| PluginError::InvalidManifest(format!("{}: {e}", path.display())))?;
     Ok(manifest)
 }
 
@@ -302,10 +305,7 @@ mod tests {
     fn bad_schema_version_rejected() {
         let mut m = valid_manifest();
         m.schema_version = 2;
-        assert!(matches!(
-            m.validate(),
-            Err(PluginError::InvalidManifest(_))
-        ));
+        assert!(matches!(m.validate(), Err(PluginError::InvalidManifest(_))));
     }
 
     #[test]
@@ -344,7 +344,10 @@ mod tests {
         for version in ["1.2", "v1.2.3", "1.2.3.4", "abc", ""] {
             let mut m = valid_manifest();
             m.version = version.to_string();
-            assert!(m.validate().is_err(), "version {version:?} should be invalid");
+            assert!(
+                m.validate().is_err(),
+                "version {version:?} should be invalid"
+            );
         }
     }
 
@@ -369,7 +372,10 @@ mod tests {
     #[test]
     fn empty_command_rejected() {
         let mut m = valid_manifest();
-        if let PluginEntry::StdioMcp { ref mut command, .. } = m.entry {
+        if let PluginEntry::StdioMcp {
+            ref mut command, ..
+        } = m.entry
+        {
             *command = "".into();
         }
         assert!(m.validate().is_err());
@@ -385,10 +391,7 @@ mod tests {
             risk: RiskLevel::ReadOnly,
             requires_confirmation: false,
         });
-        assert!(matches!(
-            m.validate(),
-            Err(PluginError::InvalidManifest(_))
-        ));
+        assert!(matches!(m.validate(), Err(PluginError::InvalidManifest(_))));
     }
 
     #[test]
@@ -414,10 +417,7 @@ mod tests {
             risk: RiskLevel::ReadOnly,
             requires_confirmation: false,
         });
-        assert!(matches!(
-            m.validate(),
-            Err(PluginError::InvalidManifest(_))
-        ));
+        assert!(matches!(m.validate(), Err(PluginError::InvalidManifest(_))));
     }
 
     #[test]
@@ -448,9 +448,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("plugin.json");
         std::fs::write(&path, "{ not json").unwrap();
-        assert!(matches!(
-            load_manifest(&path),
-            Err(PluginError::Parse(_))
-        ));
+        assert!(matches!(load_manifest(&path), Err(PluginError::Parse(_))));
     }
 }

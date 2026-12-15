@@ -12,8 +12,8 @@ pub mod prompt;
 pub mod tools;
 
 pub use agent::{
-    AgentPlanner, ConfirmationBroker, ConfirmationDecision, ObservationBundle,
-    ObservationProvider, PlannerConfig, TaskRunOutcome,
+    AgentPlanner, ConfirmationBroker, ConfirmationDecision, ObservationBundle, ObservationProvider,
+    PlannerConfig, TaskRunOutcome,
 };
 pub use guide::{GuideEngine, GuideStepSpec, GuideTarget};
 pub use intent::{DirectIntent, IntentRouter};

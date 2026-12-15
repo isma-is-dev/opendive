@@ -58,7 +58,7 @@ see what your platform/backend can actually do.
 
 ## Quick start (Windows)
 
-1. Install [Rust](https://rustup.rs), Node.js 20+, pnpm and (for the UI)
+1. Install [Rust](https://rustup.rs), Node.js 20+, npm and (for the UI)
    MSVC build tools + WebView2.
 2. Clone and test:
    ```powershell
@@ -70,10 +70,10 @@ see what your platform/backend can actually do.
 4. Run the desktop app:
    ```powershell
    cd apps/desktop
-   pnpm install
-   pnpm tauri dev
+   npm install --no-audit --no-fund --legacy-peer-deps
+   npm run tauri dev
    ```
-   Build an installer with `pnpm tauri build` (NSIS/MSI requires the Tauri
+   Build an installer with `npm run tauri build` (NSIS/MSI requires the Tauri
    bundler tools; unsigned builds are produced by CI).
 
 No account, subscription or API key is required to start: configure a local
@@ -193,7 +193,7 @@ verification dates: [docs/research/](docs/research/). Architecture and ADRs:
 cargo test --workspace
 cargo run -p opendive-cli -- doctor
 cargo run -p opendive-cli -- bench latency
-cd apps/desktop && pnpm install && pnpm build
+cd apps/desktop && npm install --no-audit --no-fund --legacy-peer-deps && npm run build
 ```
 
 ## Extensions

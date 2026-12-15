@@ -92,7 +92,10 @@ impl Default for EmergencyMatcher {
 impl EmergencyMatcher {
     pub fn new() -> Self {
         Self {
-            phrases: DEFAULT_EMERGENCY_PHRASES.iter().map(|p| p.to_string()).collect(),
+            phrases: DEFAULT_EMERGENCY_PHRASES
+                .iter()
+                .map(|p| p.to_string())
+                .collect(),
         }
     }
 
@@ -192,7 +195,11 @@ impl EmergencyStop {
             return None;
         }
         let guard = self.inner.reason.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_empty() { None } else { Some(guard.clone()) }
+        if guard.is_empty() {
+            None
+        } else {
+            Some(guard.clone())
+        }
     }
 
     pub fn subscribe(&self) -> watch::Receiver<bool> {
@@ -208,9 +215,15 @@ mod tests {
     fn matches_spanish_emergency_commands_with_accents_and_punctuation() {
         assert_eq!(match_emergency("¡Para!"), Some("para"));
         assert_eq!(match_emergency("Detente ya."), Some("detente ya"));
-        assert_eq!(match_emergency("Devuélveme el control"), Some("devuelveme el control"));
+        assert_eq!(
+            match_emergency("Devuélveme el control"),
+            Some("devuelveme el control")
+        );
         assert_eq!(match_emergency("No hagas eso"), Some("no hagas eso"));
-        assert_eq!(match_emergency("deja de escuchar"), Some("deja de escuchar"));
+        assert_eq!(
+            match_emergency("deja de escuchar"),
+            Some("deja de escuchar")
+        );
     }
 
     #[test]
@@ -223,7 +236,10 @@ mod tests {
     #[test]
     fn does_not_match_regular_sentences_containing_keywords() {
         assert_eq!(match_emergency("para abrir firefox pulsa el icono"), None);
-        assert_eq!(match_emergency("cancela la suscripción del correo cuando puedas"), None);
+        assert_eq!(
+            match_emergency("cancela la suscripción del correo cuando puedas"),
+            None
+        );
         assert_eq!(match_emergency("stop the music and open notes"), None);
         assert_eq!(match_emergency(""), None);
         assert_eq!(match_emergency("   ...   "), None);
@@ -232,7 +248,10 @@ mod tests {
     #[test]
     fn matcher_supports_extra_phrases() {
         let matcher = EmergencyMatcher::new().with_extra_phrases(["corta todo", "Freeze!"]);
-        assert_eq!(matcher.matches("¡Corta todo!").as_deref(), Some("corta todo"));
+        assert_eq!(
+            matcher.matches("¡Corta todo!").as_deref(),
+            Some("corta todo")
+        );
         assert_eq!(matcher.matches("freeze").as_deref(), Some("freeze"));
         assert!(matcher.matches("open freeze app").is_none());
     }

@@ -61,7 +61,11 @@ impl GuideEngine {
         if let Some((id, _)) = best {
             return Some(id);
         }
-        self.monitors.iter().find(|m| m.is_primary).or_else(|| self.monitors.first()).map(|m| m.id)
+        self.monitors
+            .iter()
+            .find(|m| m.is_primary)
+            .or_else(|| self.monitors.first())
+            .map(|m| m.id)
     }
 
     /// Clamp a rectangle to the bounds of its monitor so annotations never
@@ -69,7 +73,10 @@ impl GuideEngine {
     pub fn clamp_to_monitor(&self, rect: Rect, monitor_id: Option<u32>) -> Rect {
         let monitor = monitor_id
             .and_then(|id| self.monitors.iter().find(|m| m.id == id))
-            .or_else(|| self.monitor_for_rect(rect).and_then(|id| self.monitors.iter().find(|m| m.id == id)));
+            .or_else(|| {
+                self.monitor_for_rect(rect)
+                    .and_then(|id| self.monitors.iter().find(|m| m.id == id))
+            });
         let Some(m) = monitor else {
             return rect;
         };
@@ -87,7 +94,12 @@ impl GuideEngine {
     /// Resolve declarative specs against an accessibility tree (when targets
     /// are elements). Unresolved elements produce a stale step with an empty
     /// rectangle instead of guessing a position.
-    pub fn resolve_steps(&self, specs: &[GuideStepSpec], tree: Option<&AxTree>, window_id: Option<u64>) -> Vec<GuideStep> {
+    pub fn resolve_steps(
+        &self,
+        specs: &[GuideStepSpec],
+        tree: Option<&AxTree>,
+        window_id: Option<u64>,
+    ) -> Vec<GuideStep> {
         let mut steps = Vec::new();
         for (index, spec) in specs.iter().enumerate() {
             match &spec.target {
@@ -107,7 +119,8 @@ impl GuideEngine {
                     });
                 }
                 GuideTarget::Element { runtime_id } => {
-                    let node = tree.and_then(|t| t.nodes.iter().find(|n| &n.runtime_id == runtime_id));
+                    let node =
+                        tree.and_then(|t| t.nodes.iter().find(|n| &n.runtime_id == runtime_id));
                     match node.and_then(|n| n.bounds.map(|b| (b, n.offscreen))) {
                         Some((rect, false)) => {
                             let monitor_id = self.monitor_for_rect(rect);
@@ -143,7 +156,15 @@ impl GuideEngine {
     }
 
     /// Create a guide session from specs and a tree.
-    pub fn create_session(&self, id: impl Into<String>, instruction: impl Into<String>, specs: &[GuideStepSpec], tree: Option<&AxTree>, window_id: Option<u64>, now_unix_ms: u64) -> GuideSession {
+    pub fn create_session(
+        &self,
+        id: impl Into<String>,
+        instruction: impl Into<String>,
+        specs: &[GuideStepSpec],
+        tree: Option<&AxTree>,
+        window_id: Option<u64>,
+        now_unix_ms: u64,
+    ) -> GuideSession {
         let steps = self.resolve_steps(specs, tree, window_id);
         let active = !steps.is_empty();
         GuideSession {
@@ -160,10 +181,20 @@ impl GuideEngine {
     /// window or monitor layout changed. Element-anchored steps follow their
     /// element; missing/offscreen elements are marked stale; rects are clamped
     /// to the current monitor geometry.
-    pub fn rebind(&self, guide: &GuideSession, tree: Option<&AxTree>, monitors: Option<&[MonitorInfo]>, now_unix_ms: u64) -> GuideSession {
+    pub fn rebind(
+        &self,
+        guide: &GuideSession,
+        tree: Option<&AxTree>,
+        monitors: Option<&[MonitorInfo]>,
+        now_unix_ms: u64,
+    ) -> GuideSession {
         let engine = match monitors {
-            Some(m) => GuideEngine { monitors: m.to_vec() },
-            None => GuideEngine { monitors: self.monitors.clone() },
+            Some(m) => GuideEngine {
+                monitors: m.to_vec(),
+            },
+            None => GuideEngine {
+                monitors: self.monitors.clone(),
+            },
         };
         let mut updated = guide.clone();
         updated.updated_at_unix_ms = now_unix_ms;
@@ -234,8 +265,22 @@ mod tests {
 
     fn monitors() -> Vec<MonitorInfo> {
         vec![
-            MonitorInfo { id: 1, name: "Left".into(), bounds: Rect::new(0, 0, 1920, 1080), work_area: Rect::new(0, 0, 1920, 1040), scale_factor: 1.0, is_primary: true },
-            MonitorInfo { id: 2, name: "Right 4K".into(), bounds: Rect::new(1920, 0, 3840, 2160), work_area: Rect::new(1920, 0, 3840, 2120), scale_factor: 2.0, is_primary: false },
+            MonitorInfo {
+                id: 1,
+                name: "Left".into(),
+                bounds: Rect::new(0, 0, 1920, 1080),
+                work_area: Rect::new(0, 0, 1920, 1040),
+                scale_factor: 1.0,
+                is_primary: true,
+            },
+            MonitorInfo {
+                id: 2,
+                name: "Right 4K".into(),
+                bounds: Rect::new(1920, 0, 3840, 2160),
+                work_area: Rect::new(1920, 0, 3840, 2120),
+                scale_factor: 2.0,
+                is_primary: false,
+            },
         ]
     }
 
@@ -244,8 +289,36 @@ mod tests {
             window_id: Some(77),
             title: "Settings".into(),
             nodes: vec![
-                AxNode { runtime_id: "1,1".into(), role: "Window".into(), name: "Settings".into(), value: None, description: None, automation_id: None, class_name: None, bounds: Some(Rect::new(100, 100, 1200, 800)), enabled: true, focused: true, offscreen: false, depth: 0, patterns: vec![] },
-                AxNode { runtime_id: "1,2".into(), role: "Button".into(), name: "Save".into(), value: None, description: None, automation_id: Some("save".into()), class_name: None, bounds: Some(button_at), enabled: true, focused: false, offscreen: button_offscreen, depth: 1, patterns: vec!["invoke".into()] },
+                AxNode {
+                    runtime_id: "1,1".into(),
+                    role: "Window".into(),
+                    name: "Settings".into(),
+                    value: None,
+                    description: None,
+                    automation_id: None,
+                    class_name: None,
+                    bounds: Some(Rect::new(100, 100, 1200, 800)),
+                    enabled: true,
+                    focused: true,
+                    offscreen: false,
+                    depth: 0,
+                    patterns: vec![],
+                },
+                AxNode {
+                    runtime_id: "1,2".into(),
+                    role: "Button".into(),
+                    name: "Save".into(),
+                    value: None,
+                    description: None,
+                    automation_id: Some("save".into()),
+                    class_name: None,
+                    bounds: Some(button_at),
+                    enabled: true,
+                    focused: false,
+                    offscreen: button_offscreen,
+                    depth: 1,
+                    patterns: vec!["invoke".into()],
+                },
             ],
             truncated: false,
             captured_at_unix_ms: 1,
@@ -256,10 +329,29 @@ mod tests {
     fn resolves_element_targets_and_uses_window_from_tree() {
         let engine = GuideEngine::new(monitors());
         let specs = vec![
-            GuideStepSpec { text: "Click Save".into(), shape: GuideShape::Highlight, target: GuideTarget::Element { runtime_id: "1,2".into() } },
-            GuideStepSpec { text: "Or use the menu".into(), shape: GuideShape::Arrow, target: GuideTarget::Element { runtime_id: "9,9".into() } },
+            GuideStepSpec {
+                text: "Click Save".into(),
+                shape: GuideShape::Highlight,
+                target: GuideTarget::Element {
+                    runtime_id: "1,2".into(),
+                },
+            },
+            GuideStepSpec {
+                text: "Or use the menu".into(),
+                shape: GuideShape::Arrow,
+                target: GuideTarget::Element {
+                    runtime_id: "9,9".into(),
+                },
+            },
         ];
-        let session = engine.create_session("g1", "How do I save?", &specs, Some(&tree(Rect::new(200, 300, 80, 30), false)), None, 1000);
+        let session = engine.create_session(
+            "g1",
+            "How do I save?",
+            &specs,
+            Some(&tree(Rect::new(200, 300, 80, 30), false)),
+            None,
+            1000,
+        );
         assert_eq!(session.steps.len(), 2);
         assert_eq!(session.steps[0].rect, Rect::new(200, 300, 80, 30));
         assert_eq!(session.steps[0].window_id, Some(77));
@@ -275,10 +367,27 @@ mod tests {
     fn rebind_follows_moved_window_and_element_changes() {
         let engine = GuideEngine::new(monitors());
         let specs = vec![
-            GuideStepSpec { text: "Click Save".into(), shape: GuideShape::Highlight, target: GuideTarget::Element { runtime_id: "1,2".into() } },
-            GuideStepSpec { text: "Second monitor".into(), shape: GuideShape::Circle, target: GuideTarget::Rect(Rect::new(2000, 100, 200, 100)) },
+            GuideStepSpec {
+                text: "Click Save".into(),
+                shape: GuideShape::Highlight,
+                target: GuideTarget::Element {
+                    runtime_id: "1,2".into(),
+                },
+            },
+            GuideStepSpec {
+                text: "Second monitor".into(),
+                shape: GuideShape::Circle,
+                target: GuideTarget::Rect(Rect::new(2000, 100, 200, 100)),
+            },
         ];
-        let mut session = engine.create_session("g1", "Save", &specs, Some(&tree(Rect::new(200, 300, 80, 30), false)), Some(77), 1000);
+        let mut session = engine.create_session(
+            "g1",
+            "Save",
+            &specs,
+            Some(&tree(Rect::new(200, 300, 80, 30), false)),
+            Some(77),
+            1000,
+        );
         assert_eq!(session.steps[1].monitor_id, Some(2));
         // Window moved to the second monitor and button moved with it.
         let moved = tree(Rect::new(2400, 500, 80, 30), false);
@@ -296,11 +405,22 @@ mod tests {
     #[test]
     fn rebind_handles_resolution_and_monitor_layout_changes() {
         let engine = GuideEngine::new(monitors());
-        let specs = vec![GuideStepSpec { text: "Area".into(), shape: GuideShape::DimOutside, target: GuideTarget::Rect(Rect::new(2500, 1500, 300, 300)) }];
+        let specs = vec![GuideStepSpec {
+            text: "Area".into(),
+            shape: GuideShape::DimOutside,
+            target: GuideTarget::Rect(Rect::new(2500, 1500, 300, 300)),
+        }];
         let mut session = engine.create_session("g1", "Look here", &specs, None, None, 1);
         assert_eq!(session.steps[0].monitor_id, Some(2));
         // Monitor 2 removed and layout shrinks to a single 1366x768 screen.
-        let new_monitors = vec![MonitorInfo { id: 1, name: "Laptop".into(), bounds: Rect::new(0, 0, 1366, 768), work_area: Rect::new(0, 0, 1366, 728), scale_factor: 1.25, is_primary: true }];
+        let new_monitors = vec![MonitorInfo {
+            id: 1,
+            name: "Laptop".into(),
+            bounds: Rect::new(0, 0, 1366, 768),
+            work_area: Rect::new(0, 0, 1366, 728),
+            scale_factor: 1.25,
+            is_primary: true,
+        }];
         session = engine.rebind(&session, None, Some(&new_monitors), 5000);
         let step = &session.steps[0];
         assert_eq!(step.monitor_id, Some(1));
@@ -320,8 +440,16 @@ mod tests {
     fn advance_marks_steps_completed_and_deactivates_at_end() {
         let engine = GuideEngine::new(monitors());
         let specs = vec![
-            GuideStepSpec { text: "One".into(), shape: GuideShape::Highlight, target: GuideTarget::Rect(Rect::new(0, 0, 10, 10)) },
-            GuideStepSpec { text: "Two".into(), shape: GuideShape::Highlight, target: GuideTarget::Rect(Rect::new(0, 0, 10, 10)) },
+            GuideStepSpec {
+                text: "One".into(),
+                shape: GuideShape::Highlight,
+                target: GuideTarget::Rect(Rect::new(0, 0, 10, 10)),
+            },
+            GuideStepSpec {
+                text: "Two".into(),
+                shape: GuideShape::Highlight,
+                target: GuideTarget::Rect(Rect::new(0, 0, 10, 10)),
+            },
         ];
         let mut session = engine.create_session("g", "x", &specs, None, None, 1);
         assert!(engine.advance(&mut session));

@@ -14,12 +14,16 @@ use companion_runtime::{
     VoiceSettingsPatch, VoiceTurnResult,
 };
 use companion_security::{match_emergency, scan_untrusted, PermissionEngine, PolicyConfig};
-use companion_task::{TaskMachine, TaskError};
+use companion_task::{TaskError, TaskMachine};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 #[derive(Parser)]
-#[command(name = "opendive", version, about = "OpenDive CLI — any model, any desktop, your voice, your rules")]
+#[command(
+    name = "opendive",
+    version,
+    about = "OpenDive CLI — any model, any desktop, your voice, your rules"
+)]
 struct Cli {
     /// Override the data/config directory (defaults to COMPANION_HOME or user data dir)
     #[arg(long, global = true)]
@@ -109,9 +113,7 @@ enum Command {
         command: DataCommand,
     },
     /// Guide Mode: generate visual guidance steps for an instruction
-    Guide {
-        instruction: Vec<String>,
-    },
+    Guide { instruction: Vec<String> },
     /// Run reproducible local latency benchmarks
     Bench {
         #[command(subcommand)]
@@ -163,8 +165,12 @@ enum ProvidersCommand {
         #[arg(long)]
         disable: bool,
     },
-    Test { id: String },
-    Remove { id: String },
+    Test {
+        id: String,
+    },
+    Remove {
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -175,8 +181,12 @@ enum SessionsCommand {
         #[arg(long, default_value_t = 50)]
         limit: u32,
     },
-    Show { id: String },
-    Delete { id: String },
+    Show {
+        id: String,
+    },
+    Delete {
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -226,7 +236,9 @@ fn parse_voice_mode(s: &str) -> Result<VoiceMode, String> {
     match s.to_ascii_lowercase().replace('-', "_").as_str() {
         "push_to_talk" | "ptt" | "push" => Ok(VoiceMode::PushToTalk),
         "hands_free" | "handsfree" | "hands" => Ok(VoiceMode::HandsFree),
-        other => Err(format!("invalid voice mode '{other}' (use push_to_talk or hands_free)")),
+        other => Err(format!(
+            "invalid voice mode '{other}' (use push_to_talk or hands_free)"
+        )),
     }
 }
 
@@ -250,11 +262,18 @@ fn parse_kind(s: &str) -> Result<ProviderKind, String> {
 }
 
 fn open(cli: &Cli) -> Result<Arc<Companion>, String> {
-    let backend = if cli.mock { Some(Arc::new(MockPlatform::new()) as Arc<dyn companion_platform::PlatformBackend>) } else { None };
+    let backend = if cli.mock {
+        Some(Arc::new(MockPlatform::new()) as Arc<dyn companion_platform::PlatformBackend>)
+    } else {
+        None
+    };
     Companion::open_with_backend(cli.home.clone(), backend).map_err(|e| e.to_string())
 }
 
-fn require_model(cli: &Cli, model: &Option<String>) -> Result<Option<companion_protocol::ModelRef>, String> {
+fn require_model(
+    cli: &Cli,
+    model: &Option<String>,
+) -> Result<Option<companion_protocol::ModelRef>, String> {
     match model {
         None => Ok(None),
         Some(raw) => companion_protocol::ModelRef::parse(raw).map(Some),
@@ -273,10 +292,35 @@ async fn main() {
 async fn run(cli: &Cli) -> Result<(), String> {
     match &cli.command {
         Command::Doctor => cmd_doctor(cli).await,
-        Command::Chat { session, model, ephemeral, prompt } => cmd_chat(cli, session.clone(), model.clone(), *ephemeral, prompt.clone()).await,
-        Command::Ask { prompt, model, ephemeral } => cmd_ask(cli, prompt.clone(), model.clone(), *ephemeral).await,
-        Command::Live { objective, session } => cmd_live(cli, objective.clone(), session.clone()).await,
-        Command::Voice { simulate, devices, mode, language } => cmd_voice(cli, simulate.clone(), *devices, *mode, language.clone()).await,
+        Command::Chat {
+            session,
+            model,
+            ephemeral,
+            prompt,
+        } => {
+            cmd_chat(
+                cli,
+                session.clone(),
+                model.clone(),
+                *ephemeral,
+                prompt.clone(),
+            )
+            .await
+        }
+        Command::Ask {
+            prompt,
+            model,
+            ephemeral,
+        } => cmd_ask(cli, prompt.clone(), model.clone(), *ephemeral).await,
+        Command::Live { objective, session } => {
+            cmd_live(cli, objective.clone(), session.clone()).await
+        }
+        Command::Voice {
+            simulate,
+            devices,
+            mode,
+            language,
+        } => cmd_voice(cli, simulate.clone(), *devices, *mode, language.clone()).await,
         Command::Models { command } => cmd_models(cli, command).await,
         Command::Providers { command } => cmd_providers(cli, command),
         Command::Sessions { command } => cmd_sessions(cli, command),
@@ -295,22 +339,45 @@ async fn cmd_doctor(cli: &Cli) -> Result<(), String> {
     let companion = open(cli)?;
     let report = companion.doctor().await;
     if cli.json {
-        println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
         return Ok(());
     }
     println!("OpenDive {} — profile: {}", report.version, report.profile);
-    println!("Platform: {} {} ({})", report.platform.platform, report.platform.os_version, report.platform.backend);
+    println!(
+        "Platform: {} {} ({})",
+        report.platform.platform, report.platform.os_version, report.platform.backend
+    );
     println!("Data dir: {}", report.storage_path);
     println!();
     for check in &report.checks {
-        println!("  [{}] {}: {}", if check.ok { "ok" } else { "!!" }, check.name, check.detail);
+        println!(
+            "  [{}] {}: {}",
+            if check.ok { "ok" } else { "!!" },
+            check.name,
+            check.detail
+        );
     }
     println!();
-    println!("Overall: {}", if report.ok { "all checks passed" } else { "some checks need attention" });
+    println!(
+        "Overall: {}",
+        if report.ok {
+            "all checks passed"
+        } else {
+            "some checks need attention"
+        }
+    );
     Ok(())
 }
 
-async fn wait_chat_turn(companion: &Arc<Companion>, rx: &mut tokio::sync::broadcast::Receiver<companion_protocol::EventEnvelope>, session_id: &str, quiet: bool) -> Result<String, String> {
+async fn wait_chat_turn(
+    companion: &Arc<Companion>,
+    rx: &mut tokio::sync::broadcast::Receiver<companion_protocol::EventEnvelope>,
+    session_id: &str,
+    quiet: bool,
+) -> Result<String, String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -319,14 +386,22 @@ async fn wait_chat_turn(companion: &Arc<Companion>, rx: &mut tokio::sync::broadc
         }
         match tokio::time::timeout(remaining, rx.recv()).await {
             Ok(Ok(env)) => match env.event {
-                CompanionEvent::MessageDelta { session_id: sid, delta, .. } if sid == session_id => {
+                CompanionEvent::MessageDelta {
+                    session_id: sid,
+                    delta,
+                    ..
+                } if sid == session_id => {
                     if !quiet {
                         print!("{delta}");
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
                     }
                 }
-                CompanionEvent::MessageCompleted { session_id: sid, content, .. } if sid == session_id => {
+                CompanionEvent::MessageCompleted {
+                    session_id: sid,
+                    content,
+                    ..
+                } if sid == session_id => {
                     if !quiet {
                         if content.contains('\n') || true {
                             // If deltas were printed, finish the line.
@@ -335,10 +410,16 @@ async fn wait_chat_turn(companion: &Arc<Companion>, rx: &mut tokio::sync::broadc
                     }
                     return Ok(content);
                 }
-                CompanionEvent::MessageFailed { session_id: sid, error, .. } if sid == session_id => {
+                CompanionEvent::MessageFailed {
+                    session_id: sid,
+                    error,
+                    ..
+                } if sid == session_id => {
                     return Err(error);
                 }
-                CompanionEvent::GenerationCancelled { session_id: sid, .. } if sid == session_id => {
+                CompanionEvent::GenerationCancelled {
+                    session_id: sid, ..
+                } if sid == session_id => {
                     return Err("generation cancelled".into());
                 }
                 _ => {}
@@ -350,7 +431,12 @@ async fn wait_chat_turn(companion: &Arc<Companion>, rx: &mut tokio::sync::broadc
     }
 }
 
-async fn cmd_ask(cli: &Cli, prompt: Vec<String>, model: Option<String>, ephemeral: bool) -> Result<(), String> {
+async fn cmd_ask(
+    cli: &Cli,
+    prompt: Vec<String>,
+    model: Option<String>,
+    ephemeral: bool,
+) -> Result<(), String> {
     let content = prompt.join(" ");
     if content.trim().is_empty() {
         return Err("prompt is empty".into());
@@ -359,18 +445,33 @@ async fn cmd_ask(cli: &Cli, prompt: Vec<String>, model: Option<String>, ephemera
     let model_ref = require_model(cli, &model)?;
     let mut rx = companion.events().subscribe();
     let response = companion
-        .send_chat(ChatSendRequest { session_id: None, content, attachments: vec![], model: model_ref, ephemeral })
+        .send_chat(ChatSendRequest {
+            session_id: None,
+            content,
+            attachments: vec![],
+            model: model_ref,
+            ephemeral,
+        })
         .await
         .map_err(|e| e.to_string())?;
     let quiet = cli.json;
     let reply = wait_chat_turn(&companion, &mut rx, &response.session_id, quiet).await?;
     if cli.json {
-        println!("{}", json!({ "sessionId": response.session_id, "reply": reply }));
+        println!(
+            "{}",
+            json!({ "sessionId": response.session_id, "reply": reply })
+        );
     }
     Ok(())
 }
 
-async fn cmd_chat(cli: &Cli, session: Option<String>, model: Option<String>, ephemeral: bool, prompt: Vec<String>) -> Result<(), String> {
+async fn cmd_chat(
+    cli: &Cli,
+    session: Option<String>,
+    model: Option<String>,
+    ephemeral: bool,
+    prompt: Vec<String>,
+) -> Result<(), String> {
     let companion = open(cli)?;
     let model_ref = require_model(cli, &model)?;
     let mut current_session = session;
@@ -391,7 +492,13 @@ async fn cmd_chat(cli: &Cli, session: Option<String>, model: Option<String>, eph
             Some(summary.id)
         };
         let response = companion
-            .send_chat(ChatSendRequest { session_id, content, attachments: vec![], model: model_ref.clone(), ephemeral: is_ephemeral })
+            .send_chat(ChatSendRequest {
+                session_id,
+                content,
+                attachments: vec![],
+                model: model_ref.clone(),
+                ephemeral: is_ephemeral,
+            })
             .await
             .map_err(|e| e.to_string())?;
         wait_chat_turn(&companion, &mut rx, &response.session_id, false).await?;
@@ -403,7 +510,9 @@ async fn cmd_chat(cli: &Cli, session: Option<String>, model: Option<String>, eph
         print!("› ");
         use std::io::Write;
         let _ = std::io::stdout().flush();
-        let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? else { break };
+        let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? else {
+            break;
+        };
         let line = line.trim().to_string();
         if line.is_empty() {
             continue;
@@ -417,8 +526,16 @@ async fn cmd_chat(cli: &Cli, session: Option<String>, model: Option<String>, eph
             continue;
         }
         if line == "/sessions" {
-            for s in companion.list_sessions(None, 20).map_err(|e| e.to_string())? {
-                println!("  {} {} ({})", s.id, s.title, if s.ephemeral { "ephemeral" } else { "saved" });
+            for s in companion
+                .list_sessions(None, 20)
+                .map_err(|e| e.to_string())?
+            {
+                println!(
+                    "  {} {} ({})",
+                    s.id,
+                    s.title,
+                    if s.ephemeral { "ephemeral" } else { "saved" }
+                );
             }
             continue;
         }
@@ -452,11 +569,19 @@ async fn cmd_chat(cli: &Cli, session: Option<String>, model: Option<String>, eph
             }
         };
         match companion
-            .send_chat(ChatSendRequest { session_id, content: line, attachments: vec![], model: model_ref.clone(), ephemeral: is_ephemeral })
+            .send_chat(ChatSendRequest {
+                session_id,
+                content: line,
+                attachments: vec![],
+                model: model_ref.clone(),
+                ephemeral: is_ephemeral,
+            })
             .await
         {
             Ok(response) => {
-                if let Err(err) = wait_chat_turn(&companion, &mut rx, &response.session_id, false).await {
+                if let Err(err) =
+                    wait_chat_turn(&companion, &mut rx, &response.session_id, false).await
+                {
                     println!("error: {err}");
                 }
             }
@@ -466,18 +591,32 @@ async fn cmd_chat(cli: &Cli, session: Option<String>, model: Option<String>, eph
     Ok(())
 }
 
-async fn cmd_live(cli: &Cli, objective: Vec<String>, session: Option<String>) -> Result<(), String> {
+async fn cmd_live(
+    cli: &Cli,
+    objective: Vec<String>,
+    session: Option<String>,
+) -> Result<(), String> {
     let text = objective.join(" ");
     if text.trim().is_empty() {
         return Err("objective is empty".into());
     }
     let companion = open(cli)?;
     let mut rx = companion.events().subscribe();
-    let started = companion.start_live(session, text).await.map_err(|e| e.to_string())?;
+    let started = companion
+        .start_live(session, text)
+        .await
+        .map_err(|e| e.to_string())?;
     println!(
         "task {} started ({})",
         started.task.id,
-        if started.direct { "deterministic".to_string() } else { format!("planner model: {}", started.model.clone().unwrap_or_default()) }
+        if started.direct {
+            "deterministic".to_string()
+        } else {
+            format!(
+                "planner model: {}",
+                started.model.clone().unwrap_or_default()
+            )
+        }
     );
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
@@ -545,12 +684,21 @@ async fn cmd_live(cli: &Cli, objective: Vec<String>, session: Option<String>) ->
     Ok(())
 }
 
-async fn cmd_voice(cli: &Cli, simulate: Option<String>, devices: bool, mode: VoiceMode, language: Option<String>) -> Result<(), String> {
+async fn cmd_voice(
+    cli: &Cli,
+    simulate: Option<String>,
+    devices: bool,
+    mode: VoiceMode,
+    language: Option<String>,
+) -> Result<(), String> {
     let companion = open(cli)?;
     if devices {
         let devices = companion.voice_devices();
         if cli.json {
-            println!("{}", serde_json::to_string_pretty(&devices).map_err(|e| e.to_string())?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&devices).map_err(|e| e.to_string())?
+            );
         } else if devices.inputs.is_empty() {
             println!("No input devices reported.");
         } else {
@@ -561,19 +709,28 @@ async fn cmd_voice(cli: &Cli, simulate: Option<String>, devices: bool, mode: Voi
         return Ok(());
     }
     if let Some(text) = simulate {
-        let outcome = companion.process_voice_transcript(&text).await.map_err(|e| e.to_string())?;
+        let outcome = companion
+            .process_voice_transcript(&text)
+            .await
+            .map_err(|e| e.to_string())?;
         match &outcome {
             VoiceTurnResult::Emergency { phrase } => println!("emergency: {phrase}"),
             VoiceTurnResult::Reply { text } => println!("{text}"),
             VoiceTurnResult::Empty => println!("(no actionable transcript)"),
         }
         if cli.json {
-            println!("{}", serde_json::to_string(&outcome).map_err(|e| e.to_string())?);
+            println!(
+                "{}",
+                serde_json::to_string(&outcome).map_err(|e| e.to_string())?
+            );
         }
         return Ok(());
     }
     let mut rx = companion.events().subscribe();
-    companion.voice_start(mode, language).await.map_err(|e| e.to_string())?;
+    companion
+        .voice_start(mode, language)
+        .await
+        .map_err(|e| e.to_string())?;
     println!("Voice Mode listening ({mode:?}). Press Ctrl+C to stop. Emergency phrases: para, detente, cancela, stop.");
     loop {
         tokio::select! {
@@ -605,31 +762,61 @@ async fn cmd_voice(cli: &Cli, simulate: Option<String>, devices: bool, mode: Voi
 async fn cmd_models(cli: &Cli, command: &ModelsCommand) -> Result<(), String> {
     let companion = open(cli)?;
     match command {
-        ModelsCommand::List { local, free, vision, tools, provider, refresh } => {
+        ModelsCommand::List {
+            local,
+            free,
+            vision,
+            tools,
+            provider,
+            refresh,
+        } => {
             let mut models = companion.list_models(*refresh).await;
             models.retain(|m| {
                 (!*local || m.local)
                     && (!*free || m.free == Some(true))
                     && (!*vision || m.capabilities.vision)
                     && (!*tools || m.capabilities.tool_calling)
-                    && provider.as_ref().map(|p| &m.reference.provider == p).unwrap_or(true)
+                    && provider
+                        .as_ref()
+                        .map(|p| &m.reference.provider == p)
+                        .unwrap_or(true)
             });
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&models).map_err(|e| e.to_string())?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&models).map_err(|e| e.to_string())?
+                );
             } else if models.is_empty() {
                 println!("No models match. Run `opendive providers test <id>` after starting a local runtime, or configure a provider.");
             } else {
                 for m in &models {
                     let tags: Vec<&str> = [
                         if m.local { Some("local") } else { None },
-                        if m.free == Some(true) { Some("free") } else { None },
-                        if m.capabilities.tool_calling { Some("tools") } else { None },
-                        if m.capabilities.vision { Some("vision") } else { None },
+                        if m.free == Some(true) {
+                            Some("free")
+                        } else {
+                            None
+                        },
+                        if m.capabilities.tool_calling {
+                            Some("tools")
+                        } else {
+                            None
+                        },
+                        if m.capabilities.vision {
+                            Some("vision")
+                        } else {
+                            None
+                        },
                     ]
                     .into_iter()
                     .flatten()
                     .collect();
-                    println!("{:<48} {:<28} [{}]", m.reference.to_string(), m.name, tags.join(", "));
+                    println!(
+                        "{:<48} {:<28} [{}]",
+                        m.reference.to_string(),
+                        m.name,
+                        tags.join(", ")
+                    );
                 }
             }
         }
@@ -643,7 +830,10 @@ fn cmd_providers(cli: &Cli, command: &ProvidersCommand) -> Result<(), String> {
         ProvidersCommand::List => {
             let statuses = companion.providers_status();
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&statuses).map_err(|e| e.to_string())?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&statuses).map_err(|e| e.to_string())?
+                );
             } else {
                 for s in statuses {
                     let reach = match s.reachable {
@@ -663,7 +853,16 @@ fn cmd_providers(cli: &Cli, command: &ProvidersCommand) -> Result<(), String> {
                 }
             }
         }
-        ProvidersCommand::Add { id, kind, name, base_url, api_key_env, local, remote_authorized, disable } => {
+        ProvidersCommand::Add {
+            id,
+            kind,
+            name,
+            base_url,
+            api_key_env,
+            local,
+            remote_authorized,
+            disable,
+        } => {
             let kind = parse_kind(kind)?;
             let config = ProviderConfig {
                 id: id.clone(),
@@ -680,7 +879,15 @@ fn cmd_providers(cli: &Cli, command: &ProvidersCommand) -> Result<(), String> {
                 remote_authorized: if *remote_authorized { Some(true) } else { None },
             };
             let status = companion.save_provider(config).map_err(|e| e.to_string())?;
-            println!("saved provider '{}' ({})", status.id, if status.enabled { "enabled" } else { "disabled" });
+            println!(
+                "saved provider '{}' ({})",
+                status.id,
+                if status.enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                }
+            );
         }
         ProvidersCommand::Remove { id } => {
             companion.remove_provider(id).map_err(|e| e.to_string())?;
@@ -688,8 +895,13 @@ fn cmd_providers(cli: &Cli, command: &ProvidersCommand) -> Result<(), String> {
         }
         ProvidersCommand::Test { id } => {
             let rt = tokio::runtime::Handle::current();
-            let status = rt.block_on(companion.test_provider(id)).map_err(|e| e.to_string())?;
-            println!("{}: reachable={:?} models={} error={:?}", status.id, status.reachable, status.models_count, status.error);
+            let status = rt
+                .block_on(companion.test_provider(id))
+                .map_err(|e| e.to_string())?;
+            println!(
+                "{}: reachable={:?} models={} error={:?}",
+                status.id, status.reachable, status.models_count, status.error
+            );
         }
     }
     Ok(())
@@ -699,25 +911,53 @@ fn cmd_sessions(cli: &Cli, command: &SessionsCommand) -> Result<(), String> {
     let companion = open(cli)?;
     match command {
         SessionsCommand::List { query, limit } => {
-            let sessions = companion.list_sessions(query.as_deref(), *limit).map_err(|e| e.to_string())?;
+            let sessions = companion
+                .list_sessions(query.as_deref(), *limit)
+                .map_err(|e| e.to_string())?;
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&sessions).map_err(|e| e.to_string())?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&sessions).map_err(|e| e.to_string())?
+                );
             } else if sessions.is_empty() {
                 println!("No sessions.");
             } else {
                 for s in sessions {
-                    println!("{} {:<40} msgs={} {}", s.id, s.title, s.message_count, if s.ephemeral { "(ephemeral)" } else { "" });
+                    println!(
+                        "{} {:<40} msgs={} {}",
+                        s.id,
+                        s.title,
+                        s.message_count,
+                        if s.ephemeral { "(ephemeral)" } else { "" }
+                    );
                 }
             }
         }
         SessionsCommand::Show { id } => {
-            let detail = companion.get_session(id).map_err(|e| e.to_string())?.ok_or_else(|| format!("session '{id}' not found"))?;
+            let detail = companion
+                .get_session(id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("session '{id}' not found"))?;
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&detail).map_err(|e| e.to_string())?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&detail).map_err(|e| e.to_string())?
+                );
             } else {
-                println!("{} — {} ({} messages)", detail.summary.id, detail.summary.title, detail.summary.message_count);
+                println!(
+                    "{} — {} ({} messages)",
+                    detail.summary.id, detail.summary.title, detail.summary.message_count
+                );
                 for m in &detail.messages {
-                    println!("\n[{}] {}", match m.role { companion_protocol::MessageRole::User => "user", companion_protocol::MessageRole::Assistant => "assistant", _ => "other" }, m.content);
+                    println!(
+                        "\n[{}] {}",
+                        match m.role {
+                            companion_protocol::MessageRole::User => "user",
+                            companion_protocol::MessageRole::Assistant => "assistant",
+                            _ => "other",
+                        },
+                        m.content
+                    );
                 }
             }
         }
@@ -735,16 +975,33 @@ fn cmd_permissions(cli: &Cli, command: &PermissionsCommand) -> Result<(), String
         PermissionsCommand::List => {
             let grants = companion.list_grants();
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&grants).map_err(|e| e.to_string())?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&grants).map_err(|e| e.to_string())?
+                );
             } else if grants.is_empty() {
                 println!("No stored permission grants.");
             } else {
                 for g in grants {
-                    println!("{} risk<={:?} scope={:?} categories={:?}{}", g.id, g.risk_max, g.scope, g.categories, if g.single_use { " (single-use)" } else { "" });
+                    println!(
+                        "{} risk<={:?} scope={:?} categories={:?}{}",
+                        g.id,
+                        g.risk_max,
+                        g.scope,
+                        g.categories,
+                        if g.single_use { " (single-use)" } else { "" }
+                    );
                 }
             }
         }
-        PermissionsCommand::Revoke { id } => println!("{}", if companion.revoke_grant(id) { "revoked" } else { "not found" }),
+        PermissionsCommand::Revoke { id } => println!(
+            "{}",
+            if companion.revoke_grant(id) {
+                "revoked"
+            } else {
+                "not found"
+            }
+        ),
         PermissionsCommand::RevokeAll => {
             companion.revoke_all_grants();
             println!("all grants revoked");
@@ -759,7 +1016,10 @@ fn cmd_config(cli: &Cli, command: &ConfigCommand) -> Result<(), String> {
         ConfigCommand::Path => println!("{}", companion.config_path().display()),
         ConfigCommand::Show => {
             let snapshot = companion.settings_snapshot();
-            println!("{}", serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())?
+            );
         }
         ConfigCommand::Set { key, value } => {
             let p = match key.as_str() {
@@ -777,19 +1037,86 @@ fn cmd_config(cli: &Cli, command: &ConfigCommand) -> Result<(), String> {
                     voice: None,
                 },
                 "default-model" | "default_model" => SettingsPatch {
-                    execution: Some(ExecutionSettingsPatch { default_model: Some(if value.trim().is_empty() { None } else { Some(value.clone()) }), ..Default::default() }),
+                    execution: Some(ExecutionSettingsPatch {
+                        default_model: Some(if value.trim().is_empty() {
+                            None
+                        } else {
+                            Some(value.clone())
+                        }),
+                        ..Default::default()
+                    }),
                     voice: None,
                 },
-                "hotkey" => SettingsPatch { execution: Some(ExecutionSettingsPatch { hotkey: Some(value.clone()), ..Default::default() }), voice: None },
-                "theme" => SettingsPatch { execution: Some(ExecutionSettingsPatch { theme: Some(value.clone()), ..Default::default() }), voice: None },
-                "language" => SettingsPatch { execution: Some(ExecutionSettingsPatch { language: Some(value.clone()), ..Default::default() }), voice: None },
-                "voice.asr-engine" => SettingsPatch { execution: None, voice: Some(VoiceSettingsPatch { asr_engine: Some(value.clone()), ..Default::default() }) },
-                "voice.asr-base-url" => SettingsPatch { execution: None, voice: Some(VoiceSettingsPatch { asr_base_url: Some(Some(value.clone())), ..Default::default() }) },
-                "voice.asr-model" => SettingsPatch { execution: None, voice: Some(VoiceSettingsPatch { asr_model: Some(Some(value.clone())), ..Default::default() }) },
-                "voice.tts-engine" => SettingsPatch { execution: None, voice: Some(VoiceSettingsPatch { tts_engine: Some(value.clone()), ..Default::default() }) },
-                "voice.tts-base-url" => SettingsPatch { execution: None, voice: Some(VoiceSettingsPatch { tts_base_url: Some(Some(value.clone())), ..Default::default() }) },
-                "voice.tts-model" => SettingsPatch { execution: None, voice: Some(VoiceSettingsPatch { tts_model: Some(Some(value.clone())), ..Default::default() }) },
-                "voice.tts-voice" => SettingsPatch { execution: None, voice: Some(VoiceSettingsPatch { tts_voice: Some(Some(value.clone())), ..Default::default() }) },
+                "hotkey" => SettingsPatch {
+                    execution: Some(ExecutionSettingsPatch {
+                        hotkey: Some(value.clone()),
+                        ..Default::default()
+                    }),
+                    voice: None,
+                },
+                "theme" => SettingsPatch {
+                    execution: Some(ExecutionSettingsPatch {
+                        theme: Some(value.clone()),
+                        ..Default::default()
+                    }),
+                    voice: None,
+                },
+                "language" => SettingsPatch {
+                    execution: Some(ExecutionSettingsPatch {
+                        language: Some(value.clone()),
+                        ..Default::default()
+                    }),
+                    voice: None,
+                },
+                "voice.asr-engine" => SettingsPatch {
+                    execution: None,
+                    voice: Some(VoiceSettingsPatch {
+                        asr_engine: Some(value.clone()),
+                        ..Default::default()
+                    }),
+                },
+                "voice.asr-base-url" => SettingsPatch {
+                    execution: None,
+                    voice: Some(VoiceSettingsPatch {
+                        asr_base_url: Some(Some(value.clone())),
+                        ..Default::default()
+                    }),
+                },
+                "voice.asr-model" => SettingsPatch {
+                    execution: None,
+                    voice: Some(VoiceSettingsPatch {
+                        asr_model: Some(Some(value.clone())),
+                        ..Default::default()
+                    }),
+                },
+                "voice.tts-engine" => SettingsPatch {
+                    execution: None,
+                    voice: Some(VoiceSettingsPatch {
+                        tts_engine: Some(value.clone()),
+                        ..Default::default()
+                    }),
+                },
+                "voice.tts-base-url" => SettingsPatch {
+                    execution: None,
+                    voice: Some(VoiceSettingsPatch {
+                        tts_base_url: Some(Some(value.clone())),
+                        ..Default::default()
+                    }),
+                },
+                "voice.tts-model" => SettingsPatch {
+                    execution: None,
+                    voice: Some(VoiceSettingsPatch {
+                        tts_model: Some(Some(value.clone())),
+                        ..Default::default()
+                    }),
+                },
+                "voice.tts-voice" => SettingsPatch {
+                    execution: None,
+                    voice: Some(VoiceSettingsPatch {
+                        tts_voice: Some(Some(value.clone())),
+                        ..Default::default()
+                    }),
+                },
                 "voice.speak-responses" => SettingsPatch {
                     execution: None,
                     voice: Some(VoiceSettingsPatch {
@@ -827,9 +1154,15 @@ async fn cmd_guide(cli: &Cli, instruction: String) -> Result<(), String> {
         return Err("instruction is empty".into());
     }
     let companion = open(cli)?;
-    let guide = companion.start_guide(instruction).await.map_err(|e| e.to_string())?;
+    let guide = companion
+        .start_guide(instruction)
+        .await
+        .map_err(|e| e.to_string())?;
     if cli.json {
-        println!("{}", serde_json::to_string_pretty(&guide).map_err(|e| e.to_string())?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&guide).map_err(|e| e.to_string())?
+        );
     } else {
         println!("Guide: {}", guide.instruction);
         for step in &guide.steps {
@@ -886,7 +1219,11 @@ async fn cmd_bench_latency(cli: &Cli, iterations: u32) -> Result<(), String> {
     // permission authorize (confirm path)
     let engine = PermissionEngine::new(PolicyConfig::default());
     let ctx = companion_security::AuthContext::session("ses_bench");
-    let action = Action::SendMessage { channel: "email".into(), recipient: "someone@example.com".into(), text: "hello".into() };
+    let action = Action::SendMessage {
+        channel: "email".into(),
+        recipient: "someone@example.com".into(),
+        text: "hello".into(),
+    };
     let mut samples = Vec::with_capacity(iterations);
     for _ in 0..iterations {
         let t = Instant::now();
@@ -900,10 +1237,16 @@ async fn cmd_bench_latency(cli: &Cli, iterations: u32) -> Result<(), String> {
     let mut samples = Vec::with_capacity(iterations);
     for _ in 0..iterations {
         let t = Instant::now();
-        let mut machine = TaskMachine::new("ses", "objective", companion_protocol::TaskBudget::default());
+        let mut machine = TaskMachine::new(
+            "ses",
+            "objective",
+            companion_protocol::TaskBudget::default(),
+        );
         let _ = machine.apply(companion_protocol::TaskTransition::BeginObservation);
         let _ = machine.apply(companion_protocol::TaskTransition::BeginPlanning);
-        let _ = machine.apply(companion_protocol::TaskTransition::Cancel { reason: "bench".into() });
+        let _ = machine.apply(companion_protocol::TaskTransition::Cancel {
+            reason: "bench".into(),
+        });
         let _: Result<(), TaskError> = Ok(());
         samples.push(t.elapsed().as_nanos());
     }
@@ -935,7 +1278,11 @@ async fn cmd_bench_latency(cli: &Cli, iterations: u32) -> Result<(), String> {
     for _ in 0..3 {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let t = Instant::now();
-        let rt = Companion::open_with_backend(Some(dir.path().to_path_buf()), Some(Arc::new(MockPlatform::new()))).map_err(|e| e.to_string())?;
+        let rt = Companion::open_with_backend(
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(MockPlatform::new())),
+        )
+        .map_err(|e| e.to_string())?;
         open_samples.push(t.elapsed().as_nanos());
         drop(rt);
     }
@@ -956,15 +1303,35 @@ async fn cmd_bench_latency(cli: &Cli, iterations: u32) -> Result<(), String> {
     });
 
     if cli.json {
-        println!("{}", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
         return Ok(());
     }
-    println!("opendive bench latency — {} iterations, {} {}", iterations, std::env::consts::OS, std::env::consts::ARCH);
-    println!("{:<24} {:>10} {:>10} {:>10}", "metric", "p50 µs", "p95 µs", "p99 µs");
+    println!(
+        "opendive bench latency — {} iterations, {} {}",
+        iterations,
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    println!(
+        "{:<24} {:>10} {:>10} {:>10}",
+        "metric", "p50 µs", "p95 µs", "p99 µs"
+    );
     for m in report["metrics"].as_array().unwrap() {
-        println!("{:<24} {:>10.2} {:>10.2} {:>10.2}", m["name"].as_str().unwrap(), m["p50"].as_f64().unwrap(), m["p95"].as_f64().unwrap(), m["p99"].as_f64().unwrap());
+        println!(
+            "{:<24} {:>10.2} {:>10.2} {:>10.2}",
+            m["name"].as_str().unwrap(),
+            m["p50"].as_f64().unwrap(),
+            m["p95"].as_f64().unwrap(),
+            m["p99"].as_f64().unwrap()
+        );
     }
-    println!("runtime open (mock backend, median of 3): {:.2} ms", open_ms);
+    println!(
+        "runtime open (mock backend, median of 3): {:.2} ms",
+        open_ms
+    );
     Ok(())
 }
 
@@ -991,35 +1358,77 @@ async fn cmd_opencode(cli: &Cli, command: &OpenCodeCommand) -> Result<(), String
         OpenCodeCommand::Status => {
             let status = companion.opencode_status().await;
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&status).map_err(|e| e.to_string())?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&status).map_err(|e| e.to_string())?
+                );
             } else {
                 println!("available: {}", status.available);
-                println!("url: {}", status.base_url.clone().unwrap_or_else(|| "(none)".into()));
+                println!(
+                    "url: {}",
+                    status.base_url.clone().unwrap_or_else(|| "(none)".into())
+                );
                 println!("detail: {}", status.detail);
-                println!("cli: {}", status.cli_version.clone().unwrap_or_else(|| "(not found)".into()));
+                println!(
+                    "cli: {}",
+                    status
+                        .cli_version
+                        .clone()
+                        .unwrap_or_else(|| "(not found)".into())
+                );
             }
         }
-        OpenCodeCommand::Connect { url, password, directory } => {
+        OpenCodeCommand::Connect {
+            url,
+            password,
+            directory,
+        } => {
             let status = companion
-                .opencode_connect(OpenCodeConnectRequest { base_url: url.clone(), password: password.clone(), directory: directory.clone() })
+                .opencode_connect(OpenCodeConnectRequest {
+                    base_url: url.clone(),
+                    password: password.clone(),
+                    directory: directory.clone(),
+                })
                 .await
                 .map_err(|e| e.to_string())?;
-            println!("{} — {}", status.detail, status.base_url.unwrap_or_default());
+            println!(
+                "{} — {}",
+                status.detail,
+                status.base_url.unwrap_or_default()
+            );
         }
         OpenCodeCommand::Models => {
-            let models = companion.opencode_models().await.map_err(|e| e.to_string())?;
+            let models = companion
+                .opencode_models()
+                .await
+                .map_err(|e| e.to_string())?;
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&models).map_err(|e| e.to_string())?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&models).map_err(|e| e.to_string())?
+                );
             } else {
                 for m in models {
-                    println!("{}/{} {}{}", m.provider_id, m.model_id, m.name, if m.free { " [free]" } else { "" });
+                    println!(
+                        "{}/{} {}{}",
+                        m.provider_id,
+                        m.model_id,
+                        m.name,
+                        if m.free { " [free]" } else { "" }
+                    );
                 }
             }
         }
         OpenCodeCommand::Sessions => {
-            let sessions = companion.opencode_sessions().await.map_err(|e| e.to_string())?;
+            let sessions = companion
+                .opencode_sessions()
+                .await
+                .map_err(|e| e.to_string())?;
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&sessions).map_err(|e| e.to_string())?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&sessions).map_err(|e| e.to_string())?
+                );
             } else if sessions.is_empty() {
                 println!("No OpenCode sessions.");
             } else {

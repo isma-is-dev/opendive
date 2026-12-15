@@ -102,20 +102,51 @@ impl ActionCategory {
 
     /// Categories that are blocked unconditionally by the default policy.
     pub fn is_always_blocked(&self) -> bool {
-        matches!(self, Self::DisableSecurityControl | Self::CaptureCredentials)
+        matches!(
+            self,
+            Self::DisableSecurityControl | Self::CaptureCredentials
+        )
     }
 
     pub fn all() -> &'static [ActionCategory] {
         &[
-            Self::OpenApplication, Self::OpenPath, Self::ListWindows, Self::ListProcesses,
-            Self::FocusWindow, Self::MoveWindow, Self::MinimizeWindow, Self::MaximizeWindow,
-            Self::CloseWindow, Self::SearchFiles, Self::ReadSystemInfo, Self::ReadClipboard,
-            Self::WriteClipboard, Self::MoveFile, Self::DeleteFile, Self::ReadAccessibilityTree,
-            Self::InvokeElement, Self::SetElementValue, Self::FocusElement, Self::CaptureScreen,
-            Self::OcrScreen, Self::Click, Self::MovePointer, Self::TypeText, Self::PressKeys,
-            Self::Scroll, Self::Drag, Self::Speak, Self::Guide, Self::SendMessage,
-            Self::PublishContent, Self::SharePrivate, Self::InstallSoftware, Self::Purchase,
-            Self::PrivilegedAction, Self::DisableSecurityControl, Self::CaptureCredentials,
+            Self::OpenApplication,
+            Self::OpenPath,
+            Self::ListWindows,
+            Self::ListProcesses,
+            Self::FocusWindow,
+            Self::MoveWindow,
+            Self::MinimizeWindow,
+            Self::MaximizeWindow,
+            Self::CloseWindow,
+            Self::SearchFiles,
+            Self::ReadSystemInfo,
+            Self::ReadClipboard,
+            Self::WriteClipboard,
+            Self::MoveFile,
+            Self::DeleteFile,
+            Self::ReadAccessibilityTree,
+            Self::InvokeElement,
+            Self::SetElementValue,
+            Self::FocusElement,
+            Self::CaptureScreen,
+            Self::OcrScreen,
+            Self::Click,
+            Self::MovePointer,
+            Self::TypeText,
+            Self::PressKeys,
+            Self::Scroll,
+            Self::Drag,
+            Self::Speak,
+            Self::Guide,
+            Self::SendMessage,
+            Self::PublishContent,
+            Self::SharePrivate,
+            Self::InstallSoftware,
+            Self::Purchase,
+            Self::PrivilegedAction,
+            Self::DisableSecurityControl,
+            Self::CaptureCredentials,
             Self::CustomTool,
         ]
     }
@@ -138,49 +169,154 @@ pub enum MouseButton {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
-    OpenApplication { name: String, args: Vec<String> },
-    OpenPath { path: String },
+    OpenApplication {
+        name: String,
+        args: Vec<String>,
+    },
+    OpenPath {
+        path: String,
+    },
     ListWindows,
     ListProcesses,
-    FocusWindow { window_id: u64 },
-    MoveWindow { window_id: u64, x: i32, y: i32, width: Option<i32>, height: Option<i32> },
-    MinimizeWindow { window_id: u64 },
-    MaximizeWindow { window_id: u64 },
-    CloseWindow { window_id: u64 },
-    SearchFiles { query: String, directory: Option<String>, limit: u32 },
+    FocusWindow {
+        window_id: u64,
+    },
+    MoveWindow {
+        window_id: u64,
+        x: i32,
+        y: i32,
+        width: Option<i32>,
+        height: Option<i32>,
+    },
+    MinimizeWindow {
+        window_id: u64,
+    },
+    MaximizeWindow {
+        window_id: u64,
+    },
+    CloseWindow {
+        window_id: u64,
+    },
+    SearchFiles {
+        query: String,
+        directory: Option<String>,
+        limit: u32,
+    },
     ReadSystemInfo,
     ReadClipboard,
-    WriteClipboard { text: String },
-    MoveFile { from: String, to: String },
-    DeleteFile { path: String, permanent: bool },
+    WriteClipboard {
+        text: String,
+    },
+    MoveFile {
+        from: String,
+        to: String,
+    },
+    DeleteFile {
+        path: String,
+        permanent: bool,
+    },
 
-    ReadAccessibilityTree { window_id: Option<u64>, max_depth: u32, max_nodes: u32 },
-    InvokeElement { window_id: u64, runtime_id: String },
-    SetElementValue { window_id: u64, runtime_id: String, value: String },
-    FocusElement { window_id: u64, runtime_id: String },
+    ReadAccessibilityTree {
+        window_id: Option<u64>,
+        max_depth: u32,
+        max_nodes: u32,
+    },
+    InvokeElement {
+        window_id: u64,
+        runtime_id: String,
+    },
+    SetElementValue {
+        window_id: u64,
+        runtime_id: String,
+        value: String,
+    },
+    FocusElement {
+        window_id: u64,
+        runtime_id: String,
+    },
 
-    CaptureScreen { monitor: Option<u32>, window_id: Option<u64>, region: Option<Rect> },
-    OcrScreen { monitor: Option<u32>, window_id: Option<u64>, region: Option<Rect> },
-    Click { x: i32, y: i32, button: MouseButton, count: u32 },
-    MovePointer { x: i32, y: i32 },
-    TypeText { text: String },
-    PressKeys { keys: Vec<String> },
-    Scroll { x: Option<i32>, y: Option<i32>, delta_x: i32, delta_y: i32 },
-    Drag { from_x: i32, from_y: i32, to_x: i32, to_y: i32 },
+    CaptureScreen {
+        monitor: Option<u32>,
+        window_id: Option<u64>,
+        region: Option<Rect>,
+    },
+    OcrScreen {
+        monitor: Option<u32>,
+        window_id: Option<u64>,
+        region: Option<Rect>,
+    },
+    Click {
+        x: i32,
+        y: i32,
+        button: MouseButton,
+        count: u32,
+    },
+    MovePointer {
+        x: i32,
+        y: i32,
+    },
+    TypeText {
+        text: String,
+    },
+    PressKeys {
+        keys: Vec<String>,
+    },
+    Scroll {
+        x: Option<i32>,
+        y: Option<i32>,
+        delta_x: i32,
+        delta_y: i32,
+    },
+    Drag {
+        from_x: i32,
+        from_y: i32,
+        to_x: i32,
+        to_y: i32,
+    },
 
-    Speak { text: String },
-    Guide { instruction: String },
+    Speak {
+        text: String,
+    },
+    Guide {
+        instruction: String,
+    },
 
-    SendMessage { channel: String, recipient: String, text: String },
-    PublishContent { target: String, content: String },
-    SharePrivate { destination: String, description: String },
-    InstallSoftware { package: String },
-    Purchase { vendor: String, item: String, amount: Option<String> },
-    PrivilegedAction { description: String },
-    DisableSecurityControl { control: String },
-    CaptureCredentials { target: String },
+    SendMessage {
+        channel: String,
+        recipient: String,
+        text: String,
+    },
+    PublishContent {
+        target: String,
+        content: String,
+    },
+    SharePrivate {
+        destination: String,
+        description: String,
+    },
+    InstallSoftware {
+        package: String,
+    },
+    Purchase {
+        vendor: String,
+        item: String,
+        amount: Option<String>,
+    },
+    PrivilegedAction {
+        description: String,
+    },
+    DisableSecurityControl {
+        control: String,
+    },
+    CaptureCredentials {
+        target: String,
+    },
 
-    CustomTool { plugin: String, tool: String, arguments: serde_json::Value },
+    CustomTool {
+        plugin: String,
+        tool: String,
+        arguments: serde_json::Value,
+    },
 }
 
 impl Action {
@@ -262,13 +398,17 @@ impl Action {
             | Self::MoveFile { .. }
             | Self::CustomTool { .. } => RiskLevel::Modifying,
 
-            Self::DeleteFile { permanent: false, .. }
+            Self::DeleteFile {
+                permanent: false, ..
+            }
             | Self::SendMessage { .. }
             | Self::PublishContent { .. }
             | Self::SharePrivate { .. }
             | Self::InstallSoftware { .. } => RiskLevel::Sensitive,
 
-            Self::DeleteFile { permanent: true, .. } => RiskLevel::Destructive,
+            Self::DeleteFile {
+                permanent: true, ..
+            } => RiskLevel::Destructive,
 
             Self::Purchase { .. }
             | Self::PrivilegedAction { .. }
@@ -285,64 +425,136 @@ impl Action {
             Self::ListWindows => "List open windows".into(),
             Self::ListProcesses => "List running processes".into(),
             Self::FocusWindow { window_id } => format!("Focus window {window_id}"),
-            Self::MoveWindow { window_id, x, y, width, height } => {
-                format!("Move/resize window {window_id} to ({x},{y}) size {:?}x{:?}", width, height)
+            Self::MoveWindow {
+                window_id,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                format!(
+                    "Move/resize window {window_id} to ({x},{y}) size {:?}x{:?}",
+                    width, height
+                )
             }
             Self::MinimizeWindow { window_id } => format!("Minimize window {window_id}"),
             Self::MaximizeWindow { window_id } => format!("Maximize window {window_id}"),
             Self::CloseWindow { window_id } => format!("Close window {window_id}"),
-            Self::SearchFiles { query, directory, .. } => {
-                format!("Search files for '{query}' in {}", directory.as_deref().unwrap_or("home"))
+            Self::SearchFiles {
+                query, directory, ..
+            } => {
+                format!(
+                    "Search files for '{query}' in {}",
+                    directory.as_deref().unwrap_or("home")
+                )
             }
             Self::ReadSystemInfo => "Read system information".into(),
             Self::ReadClipboard => "Read clipboard text".into(),
-            Self::WriteClipboard { text } => format!("Replace clipboard with {} characters", text.chars().count()),
+            Self::WriteClipboard { text } => {
+                format!("Replace clipboard with {} characters", text.chars().count())
+            }
             Self::MoveFile { from, to } => format!("Move '{from}' to '{to}'"),
             Self::DeleteFile { path, permanent } => {
-                if *permanent { format!("Permanently delete '{path}'") } else { format!("Delete '{path}'") }
+                if *permanent {
+                    format!("Permanently delete '{path}'")
+                } else {
+                    format!("Delete '{path}'")
+                }
             }
             Self::ReadAccessibilityTree { window_id, .. } => {
                 format!("Read accessibility tree of window {:?}", window_id)
             }
-            Self::InvokeElement { window_id, runtime_id } => {
+            Self::InvokeElement {
+                window_id,
+                runtime_id,
+            } => {
                 format!("Activate element {runtime_id} in window {window_id}")
             }
-            Self::SetElementValue { window_id, runtime_id, value } => format!(
+            Self::SetElementValue {
+                window_id,
+                runtime_id,
+                value,
+            } => format!(
                 "Set element {runtime_id} in window {window_id} to '{}'",
                 truncate(value, 60)
             ),
-            Self::FocusElement { window_id, runtime_id } => {
+            Self::FocusElement {
+                window_id,
+                runtime_id,
+            } => {
                 format!("Focus element {runtime_id} in window {window_id}")
             }
-            Self::CaptureScreen { monitor, window_id, .. } => {
-                format!("Capture screen (monitor {:?}, window {:?})", monitor, window_id)
+            Self::CaptureScreen {
+                monitor, window_id, ..
+            } => {
+                format!(
+                    "Capture screen (monitor {:?}, window {:?})",
+                    monitor, window_id
+                )
             }
-            Self::OcrScreen { monitor, window_id, .. } => {
-                format!("Read text on screen (monitor {:?}, window {:?})", monitor, window_id)
+            Self::OcrScreen {
+                monitor, window_id, ..
+            } => {
+                format!(
+                    "Read text on screen (monitor {:?}, window {:?})",
+                    monitor, window_id
+                )
             }
-            Self::Click { x, y, button, count } => format!("{button:?} click x{count} at ({x},{y})"),
+            Self::Click {
+                x,
+                y,
+                button,
+                count,
+            } => format!("{button:?} click x{count} at ({x},{y})"),
             Self::MovePointer { x, y } => format!("Move pointer to ({x},{y})"),
             Self::TypeText { text } => format!("Type '{}'", truncate(text, 80)),
             Self::PressKeys { keys } => format!("Press keys: {}", keys.join("+")),
-            Self::Scroll { delta_x, delta_y, .. } => format!("Scroll by ({delta_x},{delta_y})"),
-            Self::Drag { from_x, from_y, to_x, to_y } => {
+            Self::Scroll {
+                delta_x, delta_y, ..
+            } => format!("Scroll by ({delta_x},{delta_y})"),
+            Self::Drag {
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+            } => {
                 format!("Drag from ({from_x},{from_y}) to ({to_x},{to_y})")
             }
             Self::Speak { text } => format!("Speak '{}'", truncate(text, 80)),
-            Self::Guide { instruction } => format!("Show guidance for: {}", truncate(instruction, 80)),
-            Self::SendMessage { channel, recipient, .. } => {
+            Self::Guide { instruction } => {
+                format!("Show guidance for: {}", truncate(instruction, 80))
+            }
+            Self::SendMessage {
+                channel, recipient, ..
+            } => {
                 format!("Send message via {channel} to '{recipient}'")
             }
             Self::PublishContent { target, .. } => format!("Publish content to '{target}'"),
-            Self::SharePrivate { destination, .. } => format!("Share private information with '{destination}'"),
+            Self::SharePrivate { destination, .. } => {
+                format!("Share private information with '{destination}'")
+            }
             Self::InstallSoftware { package } => format!("Install software '{package}'"),
-            Self::Purchase { vendor, item, amount } => {
-                format!("Purchase '{item}' from '{vendor}'{}", amount.as_ref().map(|a| format!(" ({a})")).unwrap_or_default())
+            Self::Purchase {
+                vendor,
+                item,
+                amount,
+            } => {
+                format!(
+                    "Purchase '{item}' from '{vendor}'{}",
+                    amount
+                        .as_ref()
+                        .map(|a| format!(" ({a})"))
+                        .unwrap_or_default()
+                )
             }
             Self::PrivilegedAction { description } => format!("Privileged action: {description}"),
-            Self::DisableSecurityControl { control } => format!("Disable security control '{control}'"),
+            Self::DisableSecurityControl { control } => {
+                format!("Disable security control '{control}'")
+            }
             Self::CaptureCredentials { target } => format!("Capture credentials from '{target}'"),
-            Self::CustomTool { plugin, tool, .. } => format!("Tool '{tool}' from plugin '{plugin}'"),
+            Self::CustomTool { plugin, tool, .. } => {
+                format!("Tool '{tool}' from plugin '{plugin}'")
+            }
         }
     }
 
@@ -392,20 +604,59 @@ impl Action {
     /// Validate structural invariants before the action reaches any executor.
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Self::OpenApplication { name, .. } if name.trim().is_empty() => Err("application name is empty".into()),
-            Self::OpenPath { path } | Self::SearchFiles { directory: Some(path), .. } if path.trim().is_empty() => Err("path is empty".into()),
-            Self::SearchFiles { query, .. } if query.trim().is_empty() => Err("search query is empty".into()),
-            Self::MoveFile { from, to } if from == to => Err("source and destination are identical".into()),
-            Self::SearchFiles { limit, .. } if *limit == 0 || *limit > 1000 => Err("search limit must be between 1 and 1000".into()),
-            Self::ReadAccessibilityTree { max_nodes, .. } if *max_nodes == 0 || *max_nodes > 5000 => Err("max_nodes must be between 1 and 5000".into()),
-            Self::ReadAccessibilityTree { max_depth, .. } if *max_depth == 0 || *max_depth > 64 => Err("max_depth must be between 1 and 64".into()),
-            Self::Click { count, .. } if *count == 0 || *count > 3 => Err("click count must be between 1 and 3".into()),
-            Self::Drag { from_x, from_y, to_x, to_y } if from_x == to_x && from_y == to_y => Err("drag start and end are identical".into()),
+            Self::OpenApplication { name, .. } if name.trim().is_empty() => {
+                Err("application name is empty".into())
+            }
+            Self::OpenPath { path }
+            | Self::SearchFiles {
+                directory: Some(path),
+                ..
+            } if path.trim().is_empty() => Err("path is empty".into()),
+            Self::SearchFiles { query, .. } if query.trim().is_empty() => {
+                Err("search query is empty".into())
+            }
+            Self::MoveFile { from, to } if from == to => {
+                Err("source and destination are identical".into())
+            }
+            Self::SearchFiles { limit, .. } if *limit == 0 || *limit > 1000 => {
+                Err("search limit must be between 1 and 1000".into())
+            }
+            Self::ReadAccessibilityTree { max_nodes, .. }
+                if *max_nodes == 0 || *max_nodes > 5000 =>
+            {
+                Err("max_nodes must be between 1 and 5000".into())
+            }
+            Self::ReadAccessibilityTree { max_depth, .. } if *max_depth == 0 || *max_depth > 64 => {
+                Err("max_depth must be between 1 and 64".into())
+            }
+            Self::Click { count, .. } if *count == 0 || *count > 3 => {
+                Err("click count must be between 1 and 3".into())
+            }
+            Self::Drag {
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+            } if from_x == to_x && from_y == to_y => Err("drag start and end are identical".into()),
             Self::PressKeys { keys } if keys.is_empty() => Err("no keys specified".into()),
-            Self::PressKeys { keys } if keys.len() > 4 => Err("at most 4 keys may be held together".into()),
-            Self::SetElementValue { runtime_id, .. } | Self::InvokeElement { runtime_id, .. } | Self::FocusElement { runtime_id, .. } if runtime_id.trim().is_empty() => Err("element runtime_id is empty".into()),
-            Self::CustomTool { plugin, tool, .. } if plugin.trim().is_empty() || tool.trim().is_empty() => Err("plugin or tool name is empty".into()),
-            Self::Guide { instruction } if instruction.trim().is_empty() => Err("guide instruction is empty".into()),
+            Self::PressKeys { keys } if keys.len() > 4 => {
+                Err("at most 4 keys may be held together".into())
+            }
+            Self::SetElementValue { runtime_id, .. }
+            | Self::InvokeElement { runtime_id, .. }
+            | Self::FocusElement { runtime_id, .. }
+                if runtime_id.trim().is_empty() =>
+            {
+                Err("element runtime_id is empty".into())
+            }
+            Self::CustomTool { plugin, tool, .. }
+                if plugin.trim().is_empty() || tool.trim().is_empty() =>
+            {
+                Err("plugin or tool name is empty".into())
+            }
+            Self::Guide { instruction } if instruction.trim().is_empty() => {
+                Err("guide instruction is empty".into())
+            }
             Self::Speak { text } if text.trim().is_empty() => Err("speech text is empty".into()),
             _ => Ok(()),
         }

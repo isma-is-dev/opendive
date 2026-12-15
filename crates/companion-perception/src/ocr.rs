@@ -56,7 +56,9 @@ pub trait OcrEngine: Send + Sync {
 /// dimensions instead of silently reading out of bounds.
 pub fn encode_png(frame: &ScreenFrame) -> Result<Vec<u8>, PerceptionError> {
     if frame.width == 0 || frame.height == 0 {
-        return Err(PerceptionError::InvalidInput("cannot encode a zero-sized frame".into()));
+        return Err(PerceptionError::InvalidInput(
+            "cannot encode a zero-sized frame".into(),
+        ));
     }
     let expected = frame.width as usize * frame.height as usize * 4;
     if frame.rgba.len() < expected {
@@ -68,8 +70,9 @@ pub fn encode_png(frame: &ScreenFrame) -> Result<Vec<u8>, PerceptionError> {
             expected
         )));
     }
-    let image = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba[..expected].to_vec())
-        .ok_or_else(|| PerceptionError::InvalidInput("invalid frame dimensions".into()))?;
+    let image =
+        image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba[..expected].to_vec())
+            .ok_or_else(|| PerceptionError::InvalidInput("invalid frame dimensions".into()))?;
     let mut out = Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(image)
         .write_to(&mut out, image::ImageFormat::Png)
@@ -107,7 +110,9 @@ pub fn parse_tsv(tsv: &str, origin: (i32, i32)) -> ParsedTsv {
         if fields.len() < 12 || fields[0].trim() == "level" {
             continue;
         }
-        let Ok(level) = fields[0].trim().parse::<u32>() else { continue };
+        let Ok(level) = fields[0].trim().parse::<u32>() else {
+            continue;
+        };
         if level != 5 {
             continue;
         }
@@ -137,7 +142,10 @@ pub fn parse_tsv(tsv: &str, origin: (i32, i32)) -> ParsedTsv {
         });
     }
     flush(&mut lines, &mut current_words);
-    ParsedTsv { text: lines.join("\n"), blocks }
+    ParsedTsv {
+        text: lines.join("\n"),
+        blocks,
+    }
 }
 
 /// Tesseract command-line OCR adapter.
@@ -197,7 +205,8 @@ impl TesseractCliOcr {
                 path.display()
             ))),
             None => Err(PerceptionError::Unsupported(
-                "tesseract executable not found on PATH; install Tesseract OCR to enable OCR".into(),
+                "tesseract executable not found on PATH; install Tesseract OCR to enable OCR"
+                    .into(),
             )),
         }
     }
@@ -340,7 +349,12 @@ impl MockOcr {
 
     /// Convenience constructor with pre-built word blocks.
     pub fn from_blocks(text: impl Into<String>, blocks: Vec<OcrBlock>) -> Self {
-        Self::new(OcrResult { text: text.into(), blocks, engine: "mock".into(), duration_ms: 0 })
+        Self::new(OcrResult {
+            text: text.into(),
+            blocks,
+            engine: "mock".into(),
+            duration_ms: 0,
+        })
     }
 }
 
@@ -440,13 +454,19 @@ mod tests {
 
     #[tokio::test]
     async fn mock_ocr_returns_its_fixed_result() {
-        let ocr = MockOcr::from_blocks("Save", vec![OcrBlock {
-            text: "Save".into(),
-            rect: Rect::new(1, 2, 3, 4),
-            confidence: Some(0.5),
-        }]);
+        let ocr = MockOcr::from_blocks(
+            "Save",
+            vec![OcrBlock {
+                text: "Save".into(),
+                rect: Rect::new(1, 2, 3, 4),
+                confidence: Some(0.5),
+            }],
+        );
         assert_eq!(ocr.name(), "mock");
-        let result = ocr.recognize(&test_support::frame(4, 4)).await.expect("mock");
+        let result = ocr
+            .recognize(&test_support::frame(4, 4))
+            .await
+            .expect("mock");
         assert_eq!(result.text, "Save");
         assert_eq!(result.blocks.len(), 1);
     }

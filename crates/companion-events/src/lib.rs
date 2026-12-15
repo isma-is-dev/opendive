@@ -24,12 +24,19 @@ pub struct EventBus {
 impl EventBus {
     pub fn new(capacity: usize) -> Self {
         let (tx, _) = broadcast::channel(capacity.max(16));
-        Self { tx, seq: Arc::new(AtomicU64::new(0)) }
+        Self {
+            tx,
+            seq: Arc::new(AtomicU64::new(0)),
+        }
     }
 
     pub fn publish(&self, event: CompanionEvent) -> EventEnvelope {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let envelope = EventEnvelope { seq, timestamp_unix_ms: now_unix_ms(), event };
+        let envelope = EventEnvelope {
+            seq,
+            timestamp_unix_ms: now_unix_ms(),
+            event,
+        };
         let _ = self.tx.send(envelope.clone());
         envelope
     }
@@ -70,7 +77,9 @@ impl<T> DropOldestQueue<T> {
     pub fn new(capacity: usize) -> Self {
         let capacity = capacity.max(1);
         Self {
-            inner: Mutex::new(QueueInner { items: VecDeque::with_capacity(capacity) }),
+            inner: Mutex::new(QueueInner {
+                items: VecDeque::with_capacity(capacity),
+            }),
             capacity,
             dropped: AtomicU64::new(0),
             pushed: AtomicU64::new(0),
@@ -124,7 +133,11 @@ impl<T> DropOldestQueue<T> {
     }
 
     pub fn len(&self) -> usize {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).items.len()
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .items
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -180,8 +193,14 @@ mod tests {
     fn event_bus_publishes_in_order_with_increasing_sequence() {
         let bus = EventBus::new(32);
         let mut rx = bus.subscribe();
-        let a = bus.publish(CompanionEvent::Notice { level: "info".into(), message: "a".into() });
-        let b = bus.publish(CompanionEvent::Notice { level: "info".into(), message: "b".into() });
+        let a = bus.publish(CompanionEvent::Notice {
+            level: "info".into(),
+            message: "a".into(),
+        });
+        let b = bus.publish(CompanionEvent::Notice {
+            level: "info".into(),
+            message: "b".into(),
+        });
         assert_eq!(a.seq, 1);
         assert_eq!(b.seq, 2);
         assert_eq!(rx.try_recv().unwrap().seq, 1);
@@ -191,7 +210,10 @@ mod tests {
     #[test]
     fn event_bus_publish_without_subscribers_does_not_fail() {
         let bus = EventBus::new(16);
-        let env = bus.publish(CompanionEvent::Notice { level: "info".into(), message: "x".into() });
+        let env = bus.publish(CompanionEvent::Notice {
+            level: "info".into(),
+            message: "x".into(),
+        });
         assert_eq!(env.seq, 1);
         assert_eq!(bus.subscriber_count(), 0);
     }
@@ -201,7 +223,10 @@ mod tests {
         let bus = EventBus::new(16);
         let mut rx = bus.subscribe();
         for i in 0..64 {
-            bus.publish(CompanionEvent::Notice { level: "info".into(), message: format!("{i}") });
+            bus.publish(CompanionEvent::Notice {
+                level: "info".into(),
+                message: format!("{i}"),
+            });
         }
         match rx.try_recv() {
             Err(broadcast::error::TryRecvError::Lagged(n)) => assert!(n > 0),

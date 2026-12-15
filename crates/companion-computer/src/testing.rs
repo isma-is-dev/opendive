@@ -62,8 +62,22 @@ impl MockPlatform {
             is_primary: true,
         };
         let windows = vec![
-            MockWindow { id: 100, title: "Mock Editor".into(), class_name: "Notepad".into(), pid: 4242, bounds: Rect::new(100, 100, 800, 600), minimized: false },
-            MockWindow { id: 200, title: "Mock Browser".into(), class_name: "Browser".into(), pid: 4243, bounds: Rect::new(200, 150, 1000, 700), minimized: false },
+            MockWindow {
+                id: 100,
+                title: "Mock Editor".into(),
+                class_name: "Notepad".into(),
+                pid: 4242,
+                bounds: Rect::new(100, 100, 800, 600),
+                minimized: false,
+            },
+            MockWindow {
+                id: 200,
+                title: "Mock Browser".into(),
+                class_name: "Browser".into(),
+                pid: 4243,
+                bounds: Rect::new(200, 150, 1000, 700),
+                minimized: false,
+            },
         ];
         let ax_nodes = vec![
             AxNode {
@@ -147,32 +161,57 @@ impl MockPlatform {
     }
 
     pub fn set_active_window(&self, id: u64) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).active_window_id = Some(id);
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_window_id = Some(id);
     }
 
     pub fn opened_apps(&self) -> Vec<String> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).opened_apps.clone()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .opened_apps
+            .clone()
     }
 
     pub fn input_log(&self) -> Vec<String> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).input_log.clone()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .input_log
+            .clone()
     }
 
     pub fn set_screen_seed(&self, seed: u64) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).screen_seed = seed;
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .screen_seed = seed;
     }
 
     pub fn screen_seed(&self) -> u64 {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).screen_seed
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .screen_seed
     }
 
     pub fn ax_nodes_snapshot(&self) -> Vec<AxNode> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).ax_nodes.clone()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ax_nodes
+            .clone()
     }
 
     pub fn set_ax_value(&self, runtime_id: &str, value: &str) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(node) = state.ax_nodes.iter_mut().find(|n| n.runtime_id == runtime_id) {
+        if let Some(node) = state
+            .ax_nodes
+            .iter_mut()
+            .find(|n| n.runtime_id == runtime_id)
+        {
             node.value = Some(value.to_string());
             true
         } else {
@@ -182,17 +221,28 @@ impl MockPlatform {
 
     pub fn ax_value(&self, runtime_id: &str) -> Option<String> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.ax_nodes.iter().find(|n| n.runtime_id == runtime_id).and_then(|n| n.value.clone())
+        state
+            .ax_nodes
+            .iter()
+            .find(|n| n.runtime_id == runtime_id)
+            .and_then(|n| n.value.clone())
     }
 
     pub fn invoke_count(&self, runtime_id: &str) -> usize {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let target = format!("invoke {runtime_id}");
-        state.input_log.iter().filter(|line| *line == &target).count()
+        state
+            .input_log
+            .iter()
+            .filter(|line| *line == &target)
+            .count()
     }
 
     pub fn inject_failure(&self, message: Option<&str>) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).fail_next = message.map(|s| s.to_string());
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fail_next = message.map(|s| s.to_string());
     }
 
     fn take_failure(state: &mut MockState) -> Option<String> {
@@ -216,7 +266,12 @@ impl MockPlatform {
 }
 
 fn ok(message: impl Into<String>) -> ActionResult {
-    ActionResult { ok: true, data: serde_json::Value::Null, message: message.into(), duration_ms: 0 }
+    ActionResult {
+        ok: true,
+        data: serde_json::Value::Null,
+        message: message.into(),
+        duration_ms: 0,
+    }
 }
 
 fn unsupported<T>(what: &str) -> PlatformResult<T> {
@@ -246,7 +301,11 @@ impl PlatformBackend for MockPlatform {
         if let Some(msg) = Self::take_failure(&mut state) {
             return Err(PlatformError::Backend(msg));
         }
-        Ok(state.windows.iter().map(|w| Self::window_info(&state, w)).collect())
+        Ok(state
+            .windows
+            .iter()
+            .map(|w| Self::window_info(&state, w))
+            .collect())
     }
 
     async fn active_window(&self) -> PlatformResult<Option<WindowInfo>> {
@@ -262,9 +321,17 @@ impl PlatformBackend for MockPlatform {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut seen: HashMap<u32, String> = HashMap::new();
         for w in &state.windows {
-            seen.entry(w.pid).or_insert_with(|| format!("{}.exe", w.class_name.to_lowercase()));
+            seen.entry(w.pid)
+                .or_insert_with(|| format!("{}.exe", w.class_name.to_lowercase()));
         }
-        Ok(seen.into_iter().map(|(pid, name)| ProcessInfo { pid, name, exe: None }).collect())
+        Ok(seen
+            .into_iter()
+            .map(|(pid, name)| ProcessInfo {
+                pid,
+                name,
+                exe: None,
+            })
+            .collect())
     }
 
     async fn open_application(&self, name: &str, args: &[String]) -> PlatformResult<ActionResult> {
@@ -367,7 +434,12 @@ impl PlatformBackend for MockPlatform {
         Ok(ok(format!("closed window {window_id}")))
     }
 
-    async fn search_files(&self, query: &str, directory: Option<&str>, limit: u32) -> PlatformResult<Vec<FileHit>> {
+    async fn search_files(
+        &self,
+        query: &str,
+        directory: Option<&str>,
+        limit: u32,
+    ) -> PlatformResult<Vec<FileHit>> {
         let base = directory
             .map(|d| std::path::PathBuf::from(d))
             .unwrap_or_else(|| std::env::temp_dir());
@@ -408,17 +480,36 @@ impl PlatformBackend for MockPlatform {
     }
 
     async fn monitors(&self) -> PlatformResult<Vec<MonitorInfo>> {
-        Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).monitors.clone())
+        Ok(self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .monitors
+            .clone())
     }
 
-    async fn accessibility_tree(&self, window_id: Option<u64>, options: &AxTreeOptions) -> PlatformResult<AxTree> {
+    async fn accessibility_tree(
+        &self,
+        window_id: Option<u64>,
+        options: &AxTreeOptions,
+    ) -> PlatformResult<AxTree> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let title = window_id
-            .and_then(|id| state.windows.iter().find(|w| w.id == id).map(|w| w.title.clone()))
-            .or_else(|| {
+            .and_then(|id| {
                 state
-                    .active_window_id
-                    .and_then(|id| state.windows.iter().find(|w| w.id == id).map(|w| w.title.clone()))
+                    .windows
+                    .iter()
+                    .find(|w| w.id == id)
+                    .map(|w| w.title.clone())
+            })
+            .or_else(|| {
+                state.active_window_id.and_then(|id| {
+                    state
+                        .windows
+                        .iter()
+                        .find(|w| w.id == id)
+                        .map(|w| w.title.clone())
+                })
             })
             .unwrap_or_else(|| "Mock Window".into());
         let mut nodes: Vec<AxNode> = state
@@ -433,35 +524,67 @@ impl PlatformBackend for MockPlatform {
         if let Some(root) = nodes.first_mut() {
             root.name = title.clone();
         }
-        Ok(AxTree { window_id, title, nodes, truncated, captured_at_unix_ms: now_unix_ms() })
+        Ok(AxTree {
+            window_id,
+            title,
+            nodes,
+            truncated,
+            captured_at_unix_ms: now_unix_ms(),
+        })
     }
 
-    async fn invoke_element(&self, _window_id: u64, runtime_id: &str) -> PlatformResult<ActionResult> {
+    async fn invoke_element(
+        &self,
+        _window_id: u64,
+        runtime_id: &str,
+    ) -> PlatformResult<ActionResult> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(node) = state.ax_nodes.iter().find(|n| n.runtime_id == runtime_id).cloned() else {
+        let Some(node) = state
+            .ax_nodes
+            .iter()
+            .find(|n| n.runtime_id == runtime_id)
+            .cloned()
+        else {
             return Err(PlatformError::NotFound(format!("element {runtime_id}")));
         };
         if !node.patterns.iter().any(|p| p == "invoke") {
-            return Err(PlatformError::Backend(format!("element {runtime_id} does not support invoke")));
+            return Err(PlatformError::Backend(format!(
+                "element {runtime_id} does not support invoke"
+            )));
         }
         state.input_log.push(format!("invoke {runtime_id}"));
         Ok(ok(format!("invoked '{runtime_id}' ({})", node.name)))
     }
 
-    async fn set_element_value(&self, _window_id: u64, runtime_id: &str, value: &str) -> PlatformResult<ActionResult> {
+    async fn set_element_value(
+        &self,
+        _window_id: u64,
+        runtime_id: &str,
+        value: &str,
+    ) -> PlatformResult<ActionResult> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(node) = state.ax_nodes.iter_mut().find(|n| n.runtime_id == runtime_id) else {
+        let Some(node) = state
+            .ax_nodes
+            .iter_mut()
+            .find(|n| n.runtime_id == runtime_id)
+        else {
             return Err(PlatformError::NotFound(format!("element {runtime_id}")));
         };
         if !node.patterns.iter().any(|p| p == "value") {
-            return Err(PlatformError::Backend(format!("element {runtime_id} does not support value")));
+            return Err(PlatformError::Backend(format!(
+                "element {runtime_id} does not support value"
+            )));
         }
         node.value = Some(value.to_string());
         state.input_log.push(format!("set_value {runtime_id}"));
         Ok(ok(format!("set value of '{runtime_id}'")))
     }
 
-    async fn focus_element(&self, _window_id: u64, runtime_id: &str) -> PlatformResult<ActionResult> {
+    async fn focus_element(
+        &self,
+        _window_id: u64,
+        runtime_id: &str,
+    ) -> PlatformResult<ActionResult> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !state.ax_nodes.iter().any(|n| n.runtime_id == runtime_id) {
             return Err(PlatformError::NotFound(format!("element {runtime_id}")));
@@ -471,25 +594,36 @@ impl PlatformBackend for MockPlatform {
     }
 
     async fn read_clipboard(&self) -> PlatformResult<String> {
-        Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()).clipboard.clone())
+        Ok(self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clipboard
+            .clone())
     }
 
     async fn write_clipboard(&self, text: &str) -> PlatformResult<ActionResult> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).clipboard = text.to_string();
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clipboard = text.to_string();
         Ok(ok("clipboard updated (mock)"))
     }
 
     async fn move_file(&self, from: &str, to: &str) -> PlatformResult<ActionResult> {
-        std::fs::rename(from, to).map_err(|e| PlatformError::Backend(format!("move failed: {e}")))?;
+        std::fs::rename(from, to)
+            .map_err(|e| PlatformError::Backend(format!("move failed: {e}")))?;
         Ok(ok(format!("moved '{from}' to '{to}'")))
     }
 
     async fn delete_file(&self, path: &str, _permanent: bool) -> PlatformResult<ActionResult> {
         let p = std::path::Path::new(path);
         if p.is_dir() {
-            std::fs::remove_dir_all(p).map_err(|e| PlatformError::Backend(format!("delete failed: {e}")))?;
+            std::fs::remove_dir_all(p)
+                .map_err(|e| PlatformError::Backend(format!("delete failed: {e}")))?;
         } else {
-            std::fs::remove_file(p).map_err(|e| PlatformError::Backend(format!("delete failed: {e}")))?;
+            std::fs::remove_file(p)
+                .map_err(|e| PlatformError::Backend(format!("delete failed: {e}")))?;
         }
         Ok(ok(format!("deleted '{path}'")))
     }
@@ -534,9 +668,17 @@ impl PlatformBackend for MockPlatform {
         Ok(ok(format!("pointer moved to ({x},{y}) (mock)")))
     }
 
-    async fn click(&self, x: i32, y: i32, button: MouseButton, count: u32) -> PlatformResult<ActionResult> {
+    async fn click(
+        &self,
+        x: i32,
+        y: i32,
+        button: MouseButton,
+        count: u32,
+    ) -> PlatformResult<ActionResult> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.input_log.push(format!("click {button:?} x{count} at {x},{y}"));
+        state
+            .input_log
+            .push(format!("click {button:?} x{count} at {x},{y}"));
         Ok(ok(format!("clicked at ({x},{y}) (mock)")))
     }
 
@@ -552,7 +694,13 @@ impl PlatformBackend for MockPlatform {
         Ok(ok(format!("pressed {} (mock)", keys.join("+"))))
     }
 
-    async fn scroll(&self, x: Option<i32>, y: Option<i32>, delta_x: i32, delta_y: i32) -> PlatformResult<ActionResult> {
+    async fn scroll(
+        &self,
+        x: Option<i32>,
+        y: Option<i32>,
+        delta_x: i32,
+        delta_y: i32,
+    ) -> PlatformResult<ActionResult> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(x), Some(y)) = (x, y) {
             state.pointers.push((x, y));
@@ -562,10 +710,20 @@ impl PlatformBackend for MockPlatform {
         Ok(ok(format!("scrolled ({delta_x},{delta_y}) (mock)")))
     }
 
-    async fn drag(&self, from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> PlatformResult<ActionResult> {
+    async fn drag(
+        &self,
+        from_x: i32,
+        from_y: i32,
+        to_x: i32,
+        to_y: i32,
+    ) -> PlatformResult<ActionResult> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.input_log.push(format!("drag {from_x},{from_y}->{to_x},{to_y}"));
-        Ok(ok(format!("dragged from ({from_x},{from_y}) to ({to_x},{to_y}) (mock)")))
+        state
+            .input_log
+            .push(format!("drag {from_x},{from_y}->{to_x},{to_y}"));
+        Ok(ok(format!(
+            "dragged from ({from_x},{from_y}) to ({to_x},{to_y}) (mock)"
+        )))
     }
 }
 

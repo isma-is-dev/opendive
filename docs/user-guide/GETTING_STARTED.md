@@ -4,7 +4,7 @@
 
 ### From source (all platforms, verified on Windows 11)
 
-Requirements: Rust stable 1.82+, Node.js 20+, pnpm. Windows needs MSVC Build
+Requirements: Rust stable 1.82+, Node.js 20+, npm. Windows needs MSVC Build
 Tools and WebView2 (preinstalled on Windows 11); Linux needs `libasound2-dev`,
 `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`; macOS needs Xcode command line tools.
 
@@ -13,7 +13,7 @@ git clone https://github.com/isma-is-dev/opendive
 cd opendive
 cargo build --release -p opendive-cli
 cargo run -p opendive-cli -- doctor
-cd apps/desktop && pnpm install && pnpm tauri build
+cd apps/desktop && npm install --no-audit --no-fund --legacy-peer-deps && npm run tauri build
 ```
 
 Build outputs are unsigned unless you provide your own signing certificates.

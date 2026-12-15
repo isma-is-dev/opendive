@@ -7,7 +7,7 @@ import type {
   OpenCodeSession, OpenCodeStatus, PermissionGrant, PlatformCapabilities, PreviewResult,
   ProviderConfig, ProviderStatus, SessionDetail, SessionSummary, SettingsPatch,
   SettingsSnapshot, SettingsUpdateResult, VoiceDevices, VoicePushRequest, VoiceStartRequest,
-  WindowMode, ConfirmationRequest,
+  WindowMode, ConfirmationRequest, ModelRef, ChatMessage,
 } from "./types";
 
 export function isTauri(): boolean {
@@ -21,12 +21,49 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   return invoke<T>(cmd, args ?? {});
 }
 
+// The Rust protocol serializes ModelRef as the string "provider/model".
+// Normalize references to objects for the UI while keeping the wire format.
+function parseRef(value: unknown): ModelRef | null {
+  if (!value) return null;
+  if (typeof value === "string") {
+    const idx = value.indexOf("/");
+    return idx > 0 ? { provider: value.slice(0, idx), model: value.slice(idx + 1) } : null;
+  }
+  if (typeof value === "object") {
+    const v = value as { provider?: string; model?: string; providerId?: string; modelId?: string };
+    const provider = v.provider ?? v.providerId;
+    const model = v.model ?? v.modelId;
+    return provider && model ? { provider, model } : null;
+  }
+  return null;
+}
+function normalizeModel(model: ModelInfo): ModelInfo {
+  return { ...model, reference: parseRef((model as unknown as { reference: unknown }).reference) ?? { provider: "", model: "" } };
+}
+function normalizeMessage(message: ChatMessage): ChatMessage {
+  return { ...message, model: parseRef(message.model) };
+}
+function normalizeSummary(summary: SessionSummary): SessionSummary {
+  return { ...summary, model: parseRef(summary.model) };
+}
+function normalizeDetail(detail: SessionDetail): SessionDetail {
+  return { ...detail, model: parseRef(detail.model), messages: (detail.messages ?? []).map(normalizeMessage) };
+}
+function normalizeSnapshot(snapshot: AppSnapshot): AppSnapshot {
+  return {
+    ...snapshot,
+    models: (snapshot.models ?? []).map(normalizeModel),
+    sessions: (snapshot.sessions ?? []).map(normalizeSummary),
+    session: snapshot.session ? normalizeDetail(snapshot.session) : snapshot.session,
+  };
+}
+
 export const api = {
-  snapshot: () => call<AppSnapshot>("get_snapshot"),
+  snapshot: async () => normalizeSnapshot(await call<AppSnapshot>("get_snapshot")),
   // Sessions & chat
-  listSessions: (query?: string, limit?: number) => call<SessionSummary[]>("list_sessions", { query: query ?? null, limit: limit ?? 100 }),
+  listSessions: async (query?: string, limit?: number) => (await call<SessionSummary[]>("list_sessions", { query: query ?? null, limit: limit ?? 100 })).map(normalizeSummary),
   createSession: (title?: string, ephemeral?: boolean) => call<SessionSummary>("create_session", { title: title ?? null, ephemeral: ephemeral ?? false }),
-  getSession: (id: string) => call<SessionDetail>("get_session", { id }),
+  getSession: async (id: string) => normalizeDetail(await call<SessionDetail>("get_session", { id })),
   renameSession: (id: string, title: string) => call<void>("rename_session", { id, title }),
   deleteSession: (id: string) => call<void>("delete_session", { id }),
   pinSession: (id: string, pinned: boolean) => call<void>("pin_session", { id, pinned }),
@@ -34,7 +71,7 @@ export const api = {
     call<ChatSendResult>("send_chat", { request: payload }),
   cancelGeneration: (sessionId: string) => call<void>("cancel_generation", { sessionId }),
   // Models & providers
-  listModels: (refresh?: boolean) => call<ModelInfo[]>("list_models", { refresh: refresh ?? false }),
+  listModels: async (refresh?: boolean) => (await call<ModelInfo[]>("list_models", { refresh: refresh ?? false })).map(normalizeModel),
   listProviders: () => call<ProviderStatus[]>("list_providers"),
   saveProvider: (config: ProviderConfig) => call<ProviderStatus>("save_provider", { config }),
   removeProvider: (id: string) => call<void>("remove_provider", { id }),

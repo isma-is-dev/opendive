@@ -237,7 +237,9 @@ fn validate_id(id: &str) -> Result<(), OpenCodeError> {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         || id.contains("..")
     {
-        return Err(OpenCodeError::InvalidRequest(format!("invalid OpenCode identifier: '{id}'")));
+        return Err(OpenCodeError::InvalidRequest(format!(
+            "invalid OpenCode identifier: '{id}'"
+        )));
     }
     Ok(())
 }
@@ -246,7 +248,12 @@ fn validate_id(id: &str) -> Result<(), OpenCodeError> {
 /// tolerating bare arrays/objects.
 fn unwrap_data(value: Value) -> Value {
     match &value {
-        Value::Object(map) if map.contains_key("data") && (map.len() == 1 || map.contains_key("cursor") || map.contains_key("location")) => {
+        Value::Object(map)
+            if map.contains_key("data")
+                && (map.len() == 1
+                    || map.contains_key("cursor")
+                    || map.contains_key("location")) =>
+        {
             map.get("data").cloned().unwrap_or(Value::Null)
         }
         _ => value,
@@ -282,7 +289,8 @@ impl OpenCodeClient {
     }
 
     pub fn from_env() -> Self {
-        let url = std::env::var("OPENCODE_SERVER_URL").unwrap_or_else(|_| DEFAULT_SERVER_URL.to_string());
+        let url =
+            std::env::var("OPENCODE_SERVER_URL").unwrap_or_else(|_| DEFAULT_SERVER_URL.to_string());
         Self::new(url)
     }
 
@@ -325,9 +333,12 @@ impl OpenCodeClient {
         if let Ok(url) = std::env::var("OPENCODE_SERVER_URL") {
             if !url.trim().is_empty() {
                 let mut client = Self::new(url);
-                if let Ok(password) = std::env::var("OPENCODE_PASSWORD").or_else(|_| std::env::var("OPENCODE_SERVER_PASSWORD")) {
+                if let Ok(password) = std::env::var("OPENCODE_PASSWORD")
+                    .or_else(|_| std::env::var("OPENCODE_SERVER_PASSWORD"))
+                {
                     if !password.is_empty() {
-                        let username = std::env::var("OPENCODE_SERVER_USERNAME").unwrap_or_else(|_| BASIC_USERNAME.to_string());
+                        let username = std::env::var("OPENCODE_SERVER_USERNAME")
+                            .unwrap_or_else(|_| BASIC_USERNAME.to_string());
                         client = client.with_basic_auth(username, Some(&password));
                     }
                 }
@@ -354,15 +365,27 @@ impl OpenCodeClient {
     /// service (see research doc: `<state>/opencode/service.json`).
     pub fn service_file_candidates() -> Vec<PathBuf> {
         let mut out = Vec::new();
-        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from);
         if let Some(state_dir) = std::env::var_os("XDG_STATE_HOME") {
             let state_dir = PathBuf::from(state_dir).join("opencode");
             out.push(state_dir.join("service-local.json"));
             out.push(state_dir.join("service.json"));
         }
         if let Some(home) = &home {
-            out.push(home.join(".local").join("state").join("opencode").join("service-local.json"));
-            out.push(home.join(".local").join("state").join("opencode").join("service.json"));
+            out.push(
+                home.join(".local")
+                    .join("state")
+                    .join("opencode")
+                    .join("service-local.json"),
+            );
+            out.push(
+                home.join(".local")
+                    .join("state")
+                    .join("opencode")
+                    .join("service.json"),
+            );
             out.push(home.join(".config").join("opencode").join("service.json"));
         }
         if let Some(config) = std::env::var_os("OPENCODE_CONFIG_DIR") {
@@ -434,7 +457,12 @@ impl OpenCodeClient {
         }
     }
 
-    async fn send_json(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, OpenCodeError> {
+    async fn send_json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, OpenCodeError> {
         let mut request = self
             .client
             .request(method.clone(), self.url(path))
@@ -452,10 +480,15 @@ impl OpenCodeClient {
             .map_err(|_| OpenCodeError::Timeout(self.timeout.as_millis() as u64))?
             .map_err(|e| OpenCodeError::Network(e.to_string()))?;
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            return Err(OpenCodeError::Unauthorized(truncate(&String::from_utf8_lossy(&bytes))));
+            return Err(OpenCodeError::Unauthorized(truncate(
+                &String::from_utf8_lossy(&bytes),
+            )));
         }
         if status == StatusCode::NOT_FOUND {
-            return Err(OpenCodeError::NotFound(format!("{method} {path}: {}", truncate(&String::from_utf8_lossy(&bytes)))));
+            return Err(OpenCodeError::NotFound(format!(
+                "{method} {path}: {}",
+                truncate(&String::from_utf8_lossy(&bytes))
+            )));
         }
         if !status.is_success() {
             return Err(OpenCodeError::Http {
@@ -482,13 +515,23 @@ impl OpenCodeClient {
                         .or_else(|| raw.get("info").and_then(|i| i.get("version")))
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string());
-                    return Ok(OpenCodeHealth { healthy, version, raw });
+                    return Ok(OpenCodeHealth {
+                        healthy,
+                        version,
+                        raw,
+                    });
                 }
-                Err(OpenCodeError::NotFound(_)) | Err(OpenCodeError::InvalidResponse(_)) => continue,
+                Err(OpenCodeError::NotFound(_)) | Err(OpenCodeError::InvalidResponse(_)) => {
+                    continue
+                }
                 Err(other) => return Err(other),
             }
         }
-        Ok(OpenCodeHealth { healthy: false, version: None, raw: Value::Null })
+        Ok(OpenCodeHealth {
+            healthy: false,
+            version: None,
+            raw: Value::Null,
+        })
     }
 
     pub async fn list_sessions(&self) -> Result<Vec<OpenCodeSession>, OpenCodeError> {
@@ -497,13 +540,24 @@ impl OpenCodeClient {
         let inner = unwrap_data(value);
         let items = match inner {
             Value::Array(items) => items,
-            Value::Object(mut map) => map.remove("items").or_else(|| map.remove("sessions")).and_then(|v| v.as_array().cloned()).unwrap_or_default(),
-            _ => return Err(OpenCodeError::InvalidResponse("expected session list".into())),
+            Value::Object(mut map) => map
+                .remove("items")
+                .or_else(|| map.remove("sessions"))
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default(),
+            _ => {
+                return Err(OpenCodeError::InvalidResponse(
+                    "expected session list".into(),
+                ))
+            }
         };
         Ok(items.into_iter().map(parse_session).collect())
     }
 
-    pub async fn create_session(&self, title: Option<&str>) -> Result<OpenCodeSession, OpenCodeError> {
+    pub async fn create_session(
+        &self,
+        title: Option<&str>,
+    ) -> Result<OpenCodeSession, OpenCodeError> {
         let mut body = serde_json::Map::new();
         if let Some(title) = title {
             body.insert("title".into(), json!(title));
@@ -511,11 +565,19 @@ impl OpenCodeClient {
         if let Some(dir) = &self.directory {
             body.insert("location".into(), json!({ "directory": dir }));
         }
-        let value = self.send_json(reqwest::Method::POST, "/api/session", Some(Value::Object(body))).await?;
+        let value = self
+            .send_json(
+                reqwest::Method::POST,
+                "/api/session",
+                Some(Value::Object(body)),
+            )
+            .await?;
         let inner = unwrap_data(value);
         let session = parse_session(inner.get("data").cloned().unwrap_or(inner));
         if session.id.is_empty() {
-            return Err(OpenCodeError::InvalidResponse("session response has no id".into()));
+            return Err(OpenCodeError::InvalidResponse(
+                "session response has no id".into(),
+            ));
         }
         Ok(session)
     }
@@ -529,7 +591,8 @@ impl OpenCodeClient {
 
     pub async fn delete_session(&self, id: &str) -> Result<(), OpenCodeError> {
         validate_id(id)?;
-        self.send_json(reqwest::Method::DELETE, &format!("/api/session/{id}"), None).await?;
+        self.send_json(reqwest::Method::DELETE, &format!("/api/session/{id}"), None)
+            .await?;
         Ok(())
     }
 
@@ -562,13 +625,19 @@ impl OpenCodeClient {
         let inner = unwrap_data(value);
         let items = match inner {
             Value::Array(items) => items,
-            Value::Object(mut map) => map.remove("agents").and_then(|v| v.as_array().cloned()).unwrap_or_default(),
+            Value::Object(mut map) => map
+                .remove("agents")
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default(),
             _ => Vec::new(),
         };
         Ok(items
             .into_iter()
             .filter_map(|item| {
-                let id = item.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let id = item
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
                 let name = item
                     .get("name")
                     .or_else(|| item.get("id"))
@@ -577,8 +646,14 @@ impl OpenCodeClient {
                 Some(OpenCodeAgent {
                     name,
                     id,
-                    description: item.get("description").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                    mode: item.get("mode").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                    description: item
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    mode: item
+                        .get("mode")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
                     raw: item,
                 })
             })
@@ -593,7 +668,11 @@ impl OpenCodeClient {
         let inner = unwrap_data(value);
         let items = match inner {
             Value::Array(items) => items,
-            Value::Object(mut map) => map.remove("models").or_else(|| map.remove("items")).and_then(|v| v.as_array().cloned()).unwrap_or_default(),
+            Value::Object(mut map) => map
+                .remove("models")
+                .or_else(|| map.remove("items"))
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default(),
             _ => Vec::new(),
         };
         Ok(items.into_iter().filter_map(parse_model).collect())
@@ -610,24 +689,49 @@ impl OpenCodeClient {
             .or_else(|| inner.as_array().cloned())
             .unwrap_or_default();
         let mut providers: Vec<OpenCodeProviderInfo> = Vec::new();
-        let mut by_id: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        let mut by_id: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
         for item in raw_providers {
-            let id = item.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            let id = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
             if id.is_empty() {
                 continue;
             }
-            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or(&id).to_string();
+            let name = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&id)
+                .to_string();
             let mut models = Vec::new();
             if let Some(map) = item.get("models").and_then(|v| v.as_object()) {
                 for (model_id, model) in map {
-                    let model_name = model.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
-                    models.push(OpenCodeModelInfo { id: model_id.clone(), name: model_name });
+                    let model_name = model
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    models.push(OpenCodeModelInfo {
+                        id: model_id.clone(),
+                        name: model_name,
+                    });
                 }
             } else if let Some(arr) = item.get("models").and_then(|v| v.as_array()) {
                 for model in arr {
-                    if let Some(model_id) = model.get("id").or_else(|| model.get("modelID")).and_then(|v| v.as_str()) {
-                        let model_name = model.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
-                        models.push(OpenCodeModelInfo { id: model_id.to_string(), name: model_name });
+                    if let Some(model_id) = model
+                        .get("id")
+                        .or_else(|| model.get("modelID"))
+                        .and_then(|v| v.as_str())
+                    {
+                        let model_name = model
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        models.push(OpenCodeModelInfo {
+                            id: model_id.to_string(),
+                            name: model_name,
+                        });
                     }
                 }
             }
@@ -644,10 +748,17 @@ impl OpenCodeClient {
                     } else {
                         let index = providers.len();
                         by_id.insert(model.provider_id.clone(), index);
-                        providers.push(OpenCodeProviderInfo { id: model.provider_id.clone(), name: model.provider_id.clone(), models: Vec::new() });
+                        providers.push(OpenCodeProviderInfo {
+                            id: model.provider_id.clone(),
+                            name: model.provider_id.clone(),
+                            models: Vec::new(),
+                        });
                         &mut providers[index]
                     };
-                    entry.models.push(OpenCodeModelInfo { id: model.model_id, name: Some(model.name) });
+                    entry.models.push(OpenCodeModelInfo {
+                        id: model.model_id,
+                        name: Some(model.name),
+                    });
                 }
             }
         }
@@ -658,14 +769,23 @@ impl OpenCodeClient {
         Ok(OpenCodeProviders { providers, default })
     }
 
-    pub async fn list_messages(&self, session_id: &str) -> Result<Vec<OpenCodeMessage>, OpenCodeError> {
+    pub async fn list_messages(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<OpenCodeMessage>, OpenCodeError> {
         validate_id(session_id)?;
-        let path = self.with_location(&format!("/api/session/{session_id}/message?limit=200&order=asc"));
+        let path = self.with_location(&format!(
+            "/api/session/{session_id}/message?limit=200&order=asc"
+        ));
         let value = self.send_json(reqwest::Method::GET, &path, None).await?;
         let inner = unwrap_data(value);
         let items = match inner {
             Value::Array(items) => items,
-            Value::Object(mut map) => map.remove("messages").or_else(|| map.remove("items")).and_then(|v| v.as_array().cloned()).unwrap_or_default(),
+            Value::Object(mut map) => map
+                .remove("messages")
+                .or_else(|| map.remove("items"))
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default(),
             _ => Vec::new(),
         };
         Ok(items.into_iter().map(parse_message).collect())
@@ -701,15 +821,24 @@ impl OpenCodeClient {
 
     /// Queue a prompt in the session (`POST /api/session/{id}/prompt`).
     /// Returns once queued; subscribe to events for model output.
-    pub async fn send_prompt(&self, session_id: &str, request: OpenCodePromptRequest) -> Result<Value, OpenCodeError> {
+    pub async fn send_prompt(
+        &self,
+        session_id: &str,
+        request: OpenCodePromptRequest,
+    ) -> Result<Value, OpenCodeError> {
         validate_id(session_id)?;
         let body = self.prompt_body(&request)?;
         let path = self.with_location(&format!("/api/session/{session_id}/prompt"));
-        self.send_json(reqwest::Method::POST, &path, Some(body)).await
+        self.send_json(reqwest::Method::POST, &path, Some(body))
+            .await
     }
 
     /// Alias matching the V2 operation name.
-    pub async fn prompt(&self, session_id: &str, request: OpenCodePromptRequest) -> Result<Value, OpenCodeError> {
+    pub async fn prompt(
+        &self,
+        session_id: &str,
+        request: OpenCodePromptRequest,
+    ) -> Result<Value, OpenCodeError> {
         self.send_prompt(session_id, request).await
     }
 
@@ -717,7 +846,8 @@ impl OpenCodeClient {
     pub async fn wait_session(&self, session_id: &str) -> Result<(), OpenCodeError> {
         validate_id(session_id)?;
         let path = self.with_location(&format!("/api/experimental/session/{session_id}/wait"));
-        self.send_json(reqwest::Method::POST, &path, Some(json!({}))).await?;
+        self.send_json(reqwest::Method::POST, &path, Some(json!({})))
+            .await?;
         Ok(())
     }
 
@@ -741,10 +871,15 @@ impl OpenCodeClient {
             return Err(OpenCodeError::Unauthorized("event stream rejected".into()));
         }
         if status == StatusCode::NOT_FOUND {
-            return Err(OpenCodeError::NotFound("/api/event not available on this server".into()));
+            return Err(OpenCodeError::NotFound(
+                "/api/event not available on this server".into(),
+            ));
         }
         if !status.is_success() {
-            return Err(OpenCodeError::Http { status: status.as_u16(), message: "event stream failed".into() });
+            return Err(OpenCodeError::Http {
+                status: status.as_u16(),
+                message: "event stream failed".into(),
+            });
         }
         let stream = response.bytes_stream().eventsource();
         let (tx, rx) = mpsc::channel::<Result<OpenCodeEvent, OpenCodeError>>(256);
@@ -820,7 +955,10 @@ impl OpenCodeClient {
             .last()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        Some(OpenCodeCliInfo { path: binary, version })
+        Some(OpenCodeCliInfo {
+            path: binary,
+            version,
+        })
     }
 
     /// Run a one-shot prompt through `opencode run --format default` in
@@ -834,9 +972,15 @@ impl OpenCodeClient {
         if prompt.trim().is_empty() {
             return Err(OpenCodeError::InvalidRequest("prompt text is empty".into()));
         }
-        let binary = find_in_path("opencode").ok_or_else(|| OpenCodeError::Unsupported("`opencode` CLI not found in PATH".into()))?;
+        let binary = find_in_path("opencode")
+            .ok_or_else(|| OpenCodeError::Unsupported("`opencode` CLI not found in PATH".into()))?;
         let mut command = Command::new(&binary);
-        command.arg("run").arg("--format").arg("default").arg(prompt).kill_on_drop(true);
+        command
+            .arg("run")
+            .arg("--format")
+            .arg("default")
+            .arg(prompt)
+            .kill_on_drop(true);
         if let Some(dir) = working_dir {
             command.current_dir(dir);
         }
@@ -872,7 +1016,10 @@ fn endpoint_from_value(value: &Value) -> Option<OpenCodeEndpoint> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .or_else(|| {
-            let host = value.get("hostname").and_then(|v| v.as_str()).unwrap_or("127.0.0.1");
+            let host = value
+                .get("hostname")
+                .and_then(|v| v.as_str())
+                .unwrap_or("127.0.0.1");
             let host = match host {
                 "0.0.0.0" | "localhost" => "127.0.0.1",
                 other => other,
@@ -880,15 +1027,23 @@ fn endpoint_from_value(value: &Value) -> Option<OpenCodeEndpoint> {
             let port = value.get("port").and_then(|v| v.as_u64())?;
             Some(format!("http://{host}:{port}"))
         })?;
-    let password = value.get("password").and_then(|v| v.as_str()).map(|s| s.to_string());
-    Some(OpenCodeEndpoint { url: url.trim_end_matches('/').to_string(), password })
+    let password = value
+        .get("password")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    Some(OpenCodeEndpoint {
+        url: url.trim_end_matches('/').to_string(),
+        password,
+    })
 }
 
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
             other => out.push_str(&format!("%{other:02X}")),
         }
     }
@@ -938,8 +1093,15 @@ fn parse_model_ref(value: &Value) -> Option<OpenCodeModelRef> {
         .or_else(|| value.get("model"))
         .and_then(|v| v.as_str())?
         .to_string();
-    let variant = value.get("variant").and_then(|v| v.as_str()).map(|s| s.to_string());
-    Some(OpenCodeModelRef { provider_id, model_id, variant })
+    let variant = value
+        .get("variant")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    Some(OpenCodeModelRef {
+        provider_id,
+        model_id,
+        variant,
+    })
 }
 
 fn parse_model(value: Value) -> Option<OpenCodeModel> {
@@ -959,17 +1121,29 @@ fn parse_model(value: Value) -> Option<OpenCodeModel> {
     if model_id.is_empty() {
         return None;
     }
-    let name = value.get("name").and_then(|v| v.as_str()).unwrap_or(&model_id).to_string();
+    let name = value
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&model_id)
+        .to_string();
     let free = match value.get("cost") {
-        Some(Value::Array(costs)) if !costs.is_empty() => costs.iter().all(|c| c.get("input").and_then(|v| v.as_f64()).unwrap_or(1.0) == 0.0),
+        Some(Value::Array(costs)) if !costs.is_empty() => costs
+            .iter()
+            .all(|c| c.get("input").and_then(|v| v.as_f64()).unwrap_or(1.0) == 0.0),
         _ => {
-            (provider_id == "opencode" || provider_id == "opencode-go") && model_id.ends_with("-free")
+            (provider_id == "opencode" || provider_id == "opencode-go")
+                && model_id.ends_with("-free")
         }
     };
     let variants = value
         .get("variants")
         .and_then(|v| match v {
-            Value::Array(items) => Some(items.iter().filter_map(|i| i.as_str().map(|s| s.to_string())).collect::<Vec<_>>()),
+            Value::Array(items) => Some(
+                items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(|s| s.to_string()))
+                    .collect::<Vec<_>>(),
+            ),
             Value::Object(map) => Some(map.keys().cloned().collect::<Vec<_>>()),
             _ => None,
         })
@@ -987,8 +1161,16 @@ fn parse_model(value: Value) -> Option<OpenCodeModel> {
 }
 
 fn parse_session(value: Value) -> OpenCodeSession {
-    let id = value.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let title = value.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let id = value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let title = value
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
     let parent_id = value
         .get("parentID")
         .or_else(|| value.get("parentId"))
@@ -1000,7 +1182,13 @@ fn parse_session(value: Value) -> OpenCodeSession {
         .or_else(|| value.get("updatedAt"))
         .or_else(|| value.get("updated"))
         .and_then(|v| v.as_i64());
-    OpenCodeSession { id, title, parent_id, updated_at, raw: value }
+    OpenCodeSession {
+        id,
+        title,
+        parent_id,
+        updated_at,
+        raw: value,
+    }
 }
 
 fn parse_message(value: Value) -> OpenCodeMessage {
@@ -1042,7 +1230,13 @@ fn parse_message(value: Value) -> OpenCodeMessage {
             texts.push(text.to_string());
         }
     }
-    OpenCodeMessage { id, role, text: texts.join("\n"), parts, raw: value }
+    OpenCodeMessage {
+        id,
+        role,
+        text: texts.join("\n"),
+        parts,
+        raw: value,
+    }
 }
 
 fn truncate(text: &str) -> String {
@@ -1067,7 +1261,11 @@ mod tests {
         let client = OpenCodeClient::new("http://127.0.0.1:1");
         let request = OpenCodePromptRequest {
             text: "Explain this repository".into(),
-            model: Some(OpenCodeModelRef { provider_id: "anthropic".into(), model_id: "claude".into(), variant: Some("max".into()) }),
+            model: Some(OpenCodeModelRef {
+                provider_id: "anthropic".into(),
+                model_id: "claude".into(),
+                variant: Some("max".into()),
+            }),
             agent: Some("build".into()),
             delivery: Some("queue".into()),
             resume: Some(true),
@@ -1082,12 +1280,19 @@ mod tests {
         assert_eq!(body["delivery"], "queue");
         assert_eq!(body["resume"], true);
         assert_eq!(body["files"][0], "src/main.rs");
-        assert!(client.prompt_body(&OpenCodePromptRequest { text: "  ".into(), ..Default::default() }).is_err());
+        assert!(client
+            .prompt_body(&OpenCodePromptRequest {
+                text: "  ".into(),
+                ..Default::default()
+            })
+            .is_err());
     }
 
     #[test]
     fn parses_sessions_models_and_messages_tolerantly() {
-        let s = parse_session(json!({ "id": "ses_1", "title": "Fix tests", "time": { "updated": 123 } }));
+        let s = parse_session(
+            json!({ "id": "ses_1", "title": "Fix tests", "time": { "updated": 123 } }),
+        );
         assert_eq!(s.id, "ses_1");
         assert_eq!(s.updated_at, Some(123));
 
@@ -1117,21 +1322,35 @@ mod tests {
         let local = dir.path().join("service-local.json");
         let regular = dir.path().join("service.json");
         std::fs::write(&local, "{ not json").unwrap();
-        std::fs::write(&regular, json!({ "url": "http://127.0.0.1:28894/", "password": "secret" }).to_string()).unwrap();
+        std::fs::write(
+            &regular,
+            json!({ "url": "http://127.0.0.1:28894/", "password": "secret" }).to_string(),
+        )
+        .unwrap();
         let endpoint = OpenCodeClient::discover_from_paths(&[local, regular]).unwrap();
         assert_eq!(endpoint.url, "http://127.0.0.1:28894");
         assert_eq!(endpoint.password.as_deref(), Some("secret"));
         let dir2 = tempfile::tempdir().unwrap();
         let config = dir2.path().join("service.json");
-        std::fs::write(&config, json!({ "hostname": "0.0.0.0", "port": 49374, "password": "pw" }).to_string()).unwrap();
+        std::fs::write(
+            &config,
+            json!({ "hostname": "0.0.0.0", "port": 49374, "password": "pw" }).to_string(),
+        )
+        .unwrap();
         let endpoint = OpenCodeClient::discover_from_paths(&[config]).unwrap();
         assert_eq!(endpoint.url, "http://127.0.0.1:49374");
     }
 
     #[test]
     fn wraps_data_and_parses_v2_events() {
-        assert_eq!(unwrap_data(json!({ "data": { "id": "ses_1" } }))["id"], "ses_1");
-        assert_eq!(unwrap_data(json!({ "data": [1, 2], "cursor": null })), json!([1, 2]));
+        assert_eq!(
+            unwrap_data(json!({ "data": { "id": "ses_1" } }))["id"],
+            "ses_1"
+        );
+        assert_eq!(
+            unwrap_data(json!({ "data": [1, 2], "cursor": null })),
+            json!([1, 2])
+        );
         let event = OpenCodeEvent {
             event_type: "session.text.delta".into(),
             data: json!({ "sessionID": "ses_1", "delta": "Hi" }),

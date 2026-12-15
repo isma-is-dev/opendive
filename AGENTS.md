@@ -54,7 +54,7 @@ scripts/                    Dev/build helpers
    provider construction under the Offline profile.
 6. **Never log secrets.** Use `redact_secrets`; never print API keys, auth
    headers, `/api/config`, or raw screen pixels.
-7. **Tests must pass:** `cargo test --workspace` and (for UI) `pnpm build`.
+7. **Tests must pass:** `cargo test --workspace` and (for UI) `npm run build`.
    Add tests for new behaviour; keep security tests negative and adversarial.
 8. **Be honest in docs.** Mark unverified platform support as experimental;
    never claim a feature works unless a test or manual verification exists.
@@ -65,7 +65,7 @@ scripts/                    Dev/build helpers
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings   # CI target
 cargo test --workspace
-cd apps/desktop && pnpm install && pnpm build
+cd apps/desktop && npm install --no-audit --no-fund --legacy-peer-deps && npm run build
 ```
 
 - Small, coherent commits. Branch from `develop`; `main` holds releases.

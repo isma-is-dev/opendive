@@ -111,7 +111,10 @@ pub struct SettingsPatch {
 
 impl Default for SettingsPatch {
     fn default() -> Self {
-        Self { execution: None, voice: None }
+        Self {
+            execution: None,
+            voice: None,
+        }
     }
 }
 
@@ -241,7 +244,8 @@ impl CompanionConfig {
     pub fn load(base_dir: &Path) -> Result<(Self, PathBuf), String> {
         let path = base_dir.join("config.json");
         if path.exists() {
-            let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             let mut config: CompanionConfig = serde_json::from_str(&text)
                 .map_err(|e| format!("invalid config {}: {e}", path.display()))?;
             // Ensure the voice fields and policy fill in newer defaults.
@@ -258,7 +262,8 @@ impl CompanionConfig {
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
@@ -267,7 +272,9 @@ impl CompanionConfig {
     pub fn apply_patch(&mut self, patch: SettingsPatch) -> Result<(), String> {
         if let Some(p) = patch.execution {
             let e = &mut self.execution;
-            if let Some(v) = p.profile { e.profile = v; }
+            if let Some(v) = p.profile {
+                e.profile = v;
+            }
             if let Some(v) = p.default_model {
                 e.default_model = v.filter(|s| !s.trim().is_empty());
             }
@@ -290,52 +297,96 @@ impl CompanionConfig {
                 }
                 e.language = v;
             }
-            if let Some(v) = p.reduce_motion { e.reduce_motion = v; }
+            if let Some(v) = p.reduce_motion {
+                e.reduce_motion = v;
+            }
             if let Some(v) = p.text_scale {
                 if !(0.8..=1.6).contains(&v) {
                     return Err("textScale must be between 0.8 and 1.6".into());
                 }
                 e.text_scale = (v * 100.0).round() / 100.0;
             }
-            if let Some(v) = p.ephemeral_by_default { e.ephemeral_by_default = v; }
-            if let Some(v) = p.memory_enabled { e.memory_enabled = v; }
-            if let Some(v) = p.autostart { e.autostart = v; }
-            if let Some(v) = p.onboarding_done { e.onboarding_done = v; }
+            if let Some(v) = p.ephemeral_by_default {
+                e.ephemeral_by_default = v;
+            }
+            if let Some(v) = p.memory_enabled {
+                e.memory_enabled = v;
+            }
+            if let Some(v) = p.autostart {
+                e.autostart = v;
+            }
+            if let Some(v) = p.onboarding_done {
+                e.onboarding_done = v;
+            }
         }
         if let Some(p) = patch.voice {
             let v = &mut self.voice;
-            if let Some(x) = p.mode { v.mode = x; }
-            if let Some(x) = p.language { v.language = x; }
-            if let Some(x) = p.wake_word_enabled { v.wake_word_enabled = x; }
+            if let Some(x) = p.mode {
+                v.mode = x;
+            }
+            if let Some(x) = p.language {
+                v.language = x;
+            }
+            if let Some(x) = p.wake_word_enabled {
+                v.wake_word_enabled = x;
+            }
             if let Some(x) = p.asr_engine {
-                if !matches!(x.as_str(), "none" | "openai_compatible" | "whisper_cli" | "hex") {
+                if !matches!(
+                    x.as_str(),
+                    "none" | "openai_compatible" | "whisper_cli" | "hex"
+                ) {
                     return Err(format!("unsupported ASR engine '{x}'"));
                 }
                 v.asr_engine = x;
             }
-            if let Some(x) = p.asr_base_url { v.asr_base_url = x.filter(|s| !s.trim().is_empty()); }
-            if let Some(x) = p.asr_model { v.asr_model = x.filter(|s| !s.trim().is_empty()); }
-            if let Some(x) = p.asr_api_key_env { v.asr_api_key_env = x.filter(|s| !s.trim().is_empty()); }
-            if let Some(x) = p.whisper_binary { v.whisper_binary = x.filter(|s| !s.trim().is_empty()); }
-            if let Some(x) = p.whisper_model_path { v.whisper_model_path = x.filter(|s| !s.trim().is_empty()); }
+            if let Some(x) = p.asr_base_url {
+                v.asr_base_url = x.filter(|s| !s.trim().is_empty());
+            }
+            if let Some(x) = p.asr_model {
+                v.asr_model = x.filter(|s| !s.trim().is_empty());
+            }
+            if let Some(x) = p.asr_api_key_env {
+                v.asr_api_key_env = x.filter(|s| !s.trim().is_empty());
+            }
+            if let Some(x) = p.whisper_binary {
+                v.whisper_binary = x.filter(|s| !s.trim().is_empty());
+            }
+            if let Some(x) = p.whisper_model_path {
+                v.whisper_model_path = x.filter(|s| !s.trim().is_empty());
+            }
             if let Some(x) = p.tts_engine {
-                if !matches!(x.as_str(), "none" | "windows_sapi" | "openai_compatible" | "say" | "espeak" | "piper") {
+                if !matches!(
+                    x.as_str(),
+                    "none" | "windows_sapi" | "openai_compatible" | "say" | "espeak" | "piper"
+                ) {
                     return Err(format!("unsupported TTS engine '{x}'"));
                 }
                 v.tts_engine = x;
             }
-            if let Some(x) = p.tts_base_url { v.tts_base_url = x.filter(|s| !s.trim().is_empty()); }
-            if let Some(x) = p.tts_model { v.tts_model = x.filter(|s| !s.trim().is_empty()); }
-            if let Some(x) = p.tts_voice { v.tts_voice = x.filter(|s| !s.trim().is_empty()); }
-            if let Some(x) = p.tts_api_key_env { v.tts_api_key_env = x.filter(|s| !s.trim().is_empty()); }
+            if let Some(x) = p.tts_base_url {
+                v.tts_base_url = x.filter(|s| !s.trim().is_empty());
+            }
+            if let Some(x) = p.tts_model {
+                v.tts_model = x.filter(|s| !s.trim().is_empty());
+            }
+            if let Some(x) = p.tts_voice {
+                v.tts_voice = x.filter(|s| !s.trim().is_empty());
+            }
+            if let Some(x) = p.tts_api_key_env {
+                v.tts_api_key_env = x.filter(|s| !s.trim().is_empty());
+            }
             if let Some(x) = p.speech_rate {
                 if !(0.25..=3.0).contains(&x) {
                     return Err("speechRate must be between 0.25 and 3.0".into());
                 }
                 v.speech_rate = x;
             }
-            if let Some(x) = p.microphone { v.microphone = x.filter(|s| !s.trim().is_empty()); }
-            if let Some(x) = p.speak_responses { v.speak_responses = x; }
+            if let Some(x) = p.microphone {
+                v.microphone = x.filter(|s| !s.trim().is_empty());
+            }
+            if let Some(x) = p.speak_responses {
+                v.speak_responses = x;
+            }
             if let Some(x) = p.partial_interval_ms {
                 v.partial_interval_ms = x.clamp(100, 5000);
             }
@@ -358,7 +409,11 @@ mod tests {
             if p.id == "ollama" {
                 assert!(p.enabled);
             } else {
-                assert!(!p.enabled, "provider {} should be disabled by default", p.id);
+                assert!(
+                    !p.enabled,
+                    "provider {} should be disabled by default",
+                    p.id
+                );
             }
         }
         let (reloaded, _) = CompanionConfig::load(dir.path()).unwrap();
@@ -369,16 +424,36 @@ mod tests {
     fn patch_validates_and_persists() {
         let mut config = CompanionConfig::default();
         let patch = SettingsPatch {
-            execution: Some(ExecutionSettingsPatch { profile: Some(ExecutionProfile::Offline), theme: Some("dark".into()), text_scale: Some(1.15), ..Default::default() }),
-            voice: Some(VoiceSettingsPatch { speech_rate: Some(1.25), ..Default::default() }),
+            execution: Some(ExecutionSettingsPatch {
+                profile: Some(ExecutionProfile::Offline),
+                theme: Some("dark".into()),
+                text_scale: Some(1.15),
+                ..Default::default()
+            }),
+            voice: Some(VoiceSettingsPatch {
+                speech_rate: Some(1.25),
+                ..Default::default()
+            }),
         };
         config.apply_patch(patch).unwrap();
         assert_eq!(config.execution.profile, ExecutionProfile::Offline);
         assert_eq!(config.execution.theme, "dark");
         assert_eq!(config.voice.speech_rate, 1.25);
-        let bad = SettingsPatch { execution: Some(ExecutionSettingsPatch { theme: Some("neon".into()), ..Default::default() }), voice: None };
+        let bad = SettingsPatch {
+            execution: Some(ExecutionSettingsPatch {
+                theme: Some("neon".into()),
+                ..Default::default()
+            }),
+            voice: None,
+        };
         assert!(config.apply_patch(bad).is_err());
-        let bad_rate = SettingsPatch { execution: None, voice: Some(VoiceSettingsPatch { speech_rate: Some(99.0), ..Default::default() }) };
+        let bad_rate = SettingsPatch {
+            execution: None,
+            voice: Some(VoiceSettingsPatch {
+                speech_rate: Some(99.0),
+                ..Default::default()
+            }),
+        };
         assert!(config.apply_patch(bad_rate).is_err());
     }
 }

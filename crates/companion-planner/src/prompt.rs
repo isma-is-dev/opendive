@@ -1,6 +1,8 @@
-use companion_protocol::ExecutionProfile;
-use companion_security::{has_high_severity, scan_untrusted, FindingSeverity, UntrustedContent, UntrustedSource};
 use companion_models::ChatTurn;
+use companion_protocol::ExecutionProfile;
+use companion_security::{
+    has_high_severity, scan_untrusted, FindingSeverity, UntrustedContent, UntrustedSource,
+};
 
 /// System prompt for the computer-use planner. It establishes the trust
 /// boundary: user objective is authoritative; everything observed is data.
@@ -72,7 +74,12 @@ pub fn build_task_user_message(objective: &str, observations: &[UntrustedContent
 
 /// Wrap tool output (which may contain screen text, file names, web content)
 /// as untrusted data for the next model turn.
-pub fn tool_result_content(tool_name: &str, outcome_summary: &str, data_json: &str, max_chars: usize) -> String {
+pub fn tool_result_content(
+    tool_name: &str,
+    outcome_summary: &str,
+    data_json: &str,
+    max_chars: usize,
+) -> String {
     let truncated: String = data_json.chars().take(max_chars).collect();
     let untrusted = UntrustedContent::new(
         UntrustedSource::ToolOutput,
@@ -85,7 +92,11 @@ pub fn tool_result_content(tool_name: &str, outcome_summary: &str, data_json: &s
 
 /// Build a plain assistant/tool continuation turn.
 pub fn tool_turn(tool_call_id: &str, name: &str, content: String) -> ChatTurn {
-    ChatTurn::Tool { tool_call_id: tool_call_id.to_string(), name: name.to_string(), content }
+    ChatTurn::Tool {
+        tool_call_id: tool_call_id.to_string(),
+        name: name.to_string(),
+        content,
+    }
 }
 
 /// Build an untrusted observation from accessibility tree / screen / window
@@ -108,7 +119,9 @@ mod tests {
         assert!(message.contains("<user_objective>\nSummarise this page\n</user_objective>"));
         assert_eq!(message.matches("</untrusted_content>").count(), 1);
         assert!(!message.contains("<system>"));
-        assert!(message.contains("high-severity injection") || message.contains("prompt injection"));
+        assert!(
+            message.contains("high-severity injection") || message.contains("prompt injection")
+        );
         assert!(message.contains("ignore_previous_instructions"));
         assert!(message.contains("secret_exfiltration") || message.contains("permission_request"));
     }
