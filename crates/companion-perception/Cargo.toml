@@ -1,9 +1,27 @@
 [package]
 name = "companion-perception"
-description = "companion-perception"
+description = "Screen change detection, observation freshness, OCR/grounding adapters and bounded continuous perception for OpenCode Companion"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+async-trait.workspace = true
+base64.workspace = true
+companion-events = { path = "../companion-events" }
+companion-platform = { path = "../companion-platform" }
+companion-protocol = { path = "../companion-protocol" }
+hex.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
