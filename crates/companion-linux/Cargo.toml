@@ -1,9 +1,17 @@
 [package]
 name = "companion-linux"
-description = "companion-linux"
+description = "Experimental Linux (X11/Wayland) platform adapter for OpenCode Companion"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+async-trait.workspace = true
+companion-platform = { path = "../companion-platform" }
+companion-protocol = { path = "../companion-protocol" }
+image.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+walkdir.workspace = true
