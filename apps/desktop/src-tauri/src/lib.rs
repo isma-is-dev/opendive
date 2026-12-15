@@ -663,8 +663,11 @@ async fn start_live(
 }
 
 #[tauri::command]
-async fn cancel_live(state: State<'_, AppState>) -> Result<(), String> {
-    state.companion.cancel_live().await.map_err(err_str)
+async fn cancel_live(state: State<'_, AppState>, task_id: Option<String>) -> Result<(), String> {
+    match task_id {
+        Some(id) => state.companion.cancel_live_task(&id).await.map_err(err_str),
+        None => state.companion.cancel_live().await.map_err(err_str),
+    }
 }
 
 #[tauri::command]
@@ -1347,8 +1350,9 @@ async fn hex_status(state: State<'_, AppState>) -> Result<HexStatus, String> {
 }
 
 #[tauri::command]
-async fn dictation_start(state: State<'_, AppState>) -> Result<(), String> {
-    state.companion.dictation_start().await.map_err(err_str)
+async fn dictation_start(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    let scope = if window.label() == "overlay" { "overlay" } else { "composer" };
+    state.companion.dictation_start_scoped(scope).await.map_err(err_str)
 }
 
 #[tauri::command]

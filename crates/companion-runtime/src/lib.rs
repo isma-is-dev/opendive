@@ -303,7 +303,6 @@ pub struct Companion {
         PluginRegistry,
         Vec<(PathBuf, companion_plugins::PluginError)>,
     )>,
-    pub(crate) live_runs: StdMutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     pub(crate) self_weak: StdMutex<Weak<Companion>>,
 }
 
@@ -512,7 +511,6 @@ impl Companion {
             voice: Mutex::new(voice_bridge::VoiceRuntime::default()),
             dictation: Mutex::new(dictation::DictationState::default()),
             plugins: RwLock::new(plugins),
-            live_runs: StdMutex::new(HashMap::new()),
             self_weak: StdMutex::new(Weak::new()),
         });
         *companion
@@ -1372,26 +1370,24 @@ impl Companion {
             }
         }
         turns.push(companion_models::ChatTurn::System { content: system });
-        let mut history: Vec<ChatMessage> = existing
+        let history: Vec<_> = existing
             .messages
             .iter()
             .filter(|m| {
                 matches!(m.role, MessageRole::User | MessageRole::Assistant)
                     && !m.content.trim().is_empty()
             })
-            .cloned()
+            .rev()
+            .take(40)
             .collect();
-        if history.len() > 40 {
-            history = history.split_off(history.len() - 40);
-        }
-        for message in history {
+        for message in history.into_iter().rev() {
             match message.role {
                 MessageRole::User => turns.push(companion_models::ChatTurn::User {
-                    content: message.content,
+                    content: message.content.clone(),
                     images: Vec::new(),
                 }),
                 MessageRole::Assistant => turns.push(companion_models::ChatTurn::Assistant {
-                    content: message.content,
+                    content: message.content.clone(),
                     tool_calls: Vec::new(),
                 }),
                 _ => {}

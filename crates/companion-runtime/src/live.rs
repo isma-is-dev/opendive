@@ -250,25 +250,35 @@ impl Companion {
         if objective.is_empty() {
             return Err("objective is empty".into());
         }
-        let session_id = match session_id {
+        let intent = IntentRouter::parse(&objective);
+        // Resolve the planner before persisting a turn. Chat fallback must
+        // not create a second session or add the same user message twice.
+        let planner_model = if intent.is_none() {
+            Some(self.resolve_live_model().await?)
+        } else {
+            None
+        };
+        let (session_id, prior_context) = match session_id {
             Some(id) => {
-                if self.get_session(&id)?.is_none() {
-                    return Err(format!("session '{id}' not found").into());
-                }
-                id
+                // Appending validates the session, including for direct intents.
+                let context = if intent.is_some() {
+                    String::new()
+                } else {
+                    self.recent_session_context(&id, 6)
+                };
+                (id, context)
             }
             None => {
-                let summary =
-                    self.create_session(Some(&crate::sanitize_title(&objective)), false, None)?;
-                summary.id
+                let ephemeral = self.config().execution.ephemeral_by_default;
+                let summary = self.create_session(
+                    Some(&crate::sanitize_title(&objective)), ephemeral, None,
+                )?;
+                (summary.id, String::new())
             }
         };
-        // Recent turns in the same interaction session give the planner
-        // continuity for follow-ups and corrections ("mejor en verde").
-        let prior_context = self.recent_session_context(&session_id, 6);
-        let _ = self.add_message_internal(&session_id, MessageRole::User, &objective, None, None);
+        self.add_message_internal(&session_id, MessageRole::User, &objective, None, None)?;
 
-        if IntentRouter::parse(&objective).is_some() {
+        if let Some(intent) = intent {
             let task = self
                 .tasks
                 .interrupt_and_start(
@@ -288,14 +298,11 @@ impl Companion {
             });
             let runtime = self.clone();
             let sid = session_id.clone();
-            let task_id = info.id.clone();
-            let handle = tokio::spawn(async move {
-                runtime.run_direct_task(sid, task).await;
+            // Cancellation is owned by TaskHandle. Detach the worker so
+            // finished JoinHandles don't accumulate over the desktop session.
+            tokio::spawn(async move {
+                runtime.run_direct_task(sid, task, intent).await;
             });
-            self.live_runs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(task_id, handle);
             return Ok(LiveStartInfo {
                 task: info,
                 direct: true,
@@ -303,7 +310,7 @@ impl Companion {
             });
         }
 
-        let (model_ref, provider) = self.resolve_live_model().await?;
+        let (model_ref, provider) = planner_model.ok_or("missing Live planner")?;
         let planner = AgentPlanner::new(
             provider,
             model_ref.model.clone(),
@@ -332,7 +339,6 @@ impl Companion {
         self.events
             .publish(CompanionEvent::TaskCreated { task: info.clone() });
         let sid = session_id.clone();
-        let task_id = info.id.clone();
         let runtime = self.clone();
         let planner_objective = if prior_context.is_empty() {
             objective.clone()
@@ -342,9 +348,9 @@ impl Companion {
             )
         };
         let task_for_job = task.clone();
-        let task_id_for_job = task_id.clone();
+        let task_id_for_job = info.id.clone();
         let model_for_job = model_ref.clone();
-        let handle = tokio::spawn(async move {
+        tokio::spawn(async move {
             let cancel = task_for_job.cancellation();
             let outcome = planner
                 .run_task(&sid, task_for_job.clone(), &planner_objective, cancel)
@@ -358,15 +364,37 @@ impl Companion {
                 Some(&task_id_for_job),
             );
         });
-        self.live_runs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(task_id, handle);
         Ok(LiveStartInfo {
             task: info,
             direct: false,
             model: Some(model_ref.to_string()),
         })
+    }
+
+    /// Stop exactly the task shown in the calling window. A late click
+    /// must never cancel a newer task started from another surface.
+    pub async fn cancel_live_task(&self, task_id: &str) -> RuntimeResult<()> {
+        self.tasks
+            .cancel(task_id, "cancelled by user")
+            .await
+            .map_err(|error| error.to_string())?;
+        self.broker.pending.lock().await.retain(|id, pending| {
+            if pending.request.task_id.as_deref() != Some(task_id) {
+                return true;
+            }
+            self.events.publish(CompanionEvent::ConfirmationResolved {
+                id: id.clone(),
+                approved: false,
+                scope: None,
+            });
+            false
+        });
+        self.events.publish(CompanionEvent::TaskStateChanged {
+            task_id: task_id.to_string(),
+            state: TaskState::Cancelled,
+            detail: "cancelled by user".into(),
+        });
+        Ok(())
     }
 
     pub async fn cancel_live(&self) -> RuntimeResult<()> {
@@ -594,30 +622,11 @@ impl Companion {
         self: Arc<Self>,
         session_id: String,
         task: Arc<companion_task::TaskHandle>,
+        intent: DirectIntent,
     ) {
         let task_id = task.id().await;
         let _ = task.transition(TaskTransition::BeginObservation).await;
         let _ = task.transition(TaskTransition::BeginPlanning).await;
-        let objective = task.info().await.objective;
-        let intent = match IntentRouter::parse(&objective) {
-            Some(intent) => intent,
-            None => {
-                let _ = task
-                    .transition(TaskTransition::Fail {
-                        reason: "intent could not be resolved".into(),
-                    })
-                    .await;
-                self.finish_direct(
-                    &session_id,
-                    &task_id,
-                    false,
-                    "Intent could not be resolved.".into(),
-                    None,
-                )
-                .await;
-                return;
-            }
-        };
         let (action, expected_window_id, description) =
             match self.resolve_direct_action(&intent).await {
                 Ok(v) => v,
