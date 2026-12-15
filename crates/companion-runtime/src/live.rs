@@ -578,6 +578,7 @@ impl Companion {
             IntentRouter::parse_plan(objective).as_deref().and_then(|plan| plan.first()),
             Some(
                 DirectIntent::Navigate { .. }
+                    | DirectIntent::FocusControl { .. }
                     | DirectIntent::MaximizeActiveWindow
                     | DirectIntent::MinimizeActiveWindow
                     | DirectIntent::MoveActiveWindow { .. }
@@ -728,6 +729,29 @@ impl Companion {
                     ),
                 ))
             }
+            DirectIntent::FocusControl { role, label } => {
+                let active = self.backend.active_window().await.map_err(|e| e.to_string())?
+                    .filter(|window| window.pid != std::process::id())
+                    .ok_or("Focus the target app before choosing a control")?;
+                let labels = tokio::time::timeout(
+                    Duration::from_millis(2200),
+                    self.backend.focus_labels(active.id, role),
+                )
+                .await
+                .map_err(|_| "Control lookup timed out")?
+                .map_err(|e| e.to_string())?;
+                let mut matches = labels.into_iter()
+                    .filter(|(_, name)| companion_security::normalize_utterance(name) == *label);
+                let (runtime_id, _) = matches.next().ok_or("No visible control matches that label")?;
+                if matches.next().is_some() || runtime_id.is_empty() {
+                    return Err("Cannot uniquely identify that control. Try navigating by field.".into());
+                }
+                Ok((
+                    Action::FocusElement { window_id: active.id, runtime_id },
+                    Some(active.id),
+                    format!("Focused “{label}”"),
+                ))
+            }
             DirectIntent::Navigate { keys, browser_only } => {
                 let active = self
                     .backend
@@ -809,7 +833,7 @@ impl Companion {
                 steps.push(step);
             }
 
-            for (action, expected_window_id, description) in steps {
+            for (intent, (action, expected_window_id, description)) in intents.iter().zip(steps) {
                 if task.is_cancelled() || self.emergency.is_triggered() {
                     return Err("Cancelled".to_string());
                 }
@@ -827,6 +851,13 @@ impl Companion {
                             note: format!("{step}/{total} · {}", keys.join(" + ").to_uppercase()),
                         });
                     }
+                }
+                if let DirectIntent::FocusControl { label, .. } = intent {
+                    self.events.publish(CompanionEvent::TaskProgress {
+                        task_id: task_id.clone(),
+                        step,
+                        note: label.clone(),
+                    });
                 }
                 self.authorize_direct(&ctx, &task, &action).await?;
                 let envelope = ActionEnvelope {

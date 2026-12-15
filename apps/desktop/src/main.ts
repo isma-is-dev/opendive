@@ -3171,7 +3171,7 @@ async function initLiveHud(): Promise<void> {
     if (questionHideTimer === null) hideQuestion();
     clearTimers();
     lastKind = String(ev.kind ?? "action");
-    lastLabel = navigationStep && lastKind === "keys" ? navigationStep : String(ev.label ?? "");
+    lastLabel = navigationStep && (lastKind === "keys" || lastKind === "element") ? navigationStep : String(ev.label ?? "");
     currentActionId = ev.actionId ?? null;
     renderCaption(lastKind, lastLabel);
     const to = hasTarget ? toLocal(ev.toX, ev.toY) : null;

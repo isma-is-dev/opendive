@@ -70,6 +70,16 @@ pub trait PlatformBackend: Send + Sync {
         window_id: Option<u64>,
         options: &AxTreeOptions,
     ) -> PlatformResult<AxTree>;
+    /// Visible, enabled (runtime id, accessible label) pairs for a role.
+    /// Implementations must not read field values or return a partial list
+    /// after exhausting their search budget.
+    async fn focus_labels(
+        &self,
+        _window_id: u64,
+        _role: &str,
+    ) -> PlatformResult<Vec<(String, String)>> {
+        Err(PlatformError::Unsupported("focus by label".into()))
+    }
     async fn invoke_element(
         &self,
         window_id: u64,

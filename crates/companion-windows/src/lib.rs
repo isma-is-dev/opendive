@@ -1140,12 +1140,15 @@ fn node_from_element(element: &IUIAutomationElement, depth: u32) -> AxNode {
         .filter(|s| !s.is_empty());
     let is_password = unsafe { element.CurrentIsPassword() }
         .map(bool_ok)
-        .unwrap_or(false);
-    let read_value =
+        .unwrap_or(true);
+    let read_value = if is_password {
+        None
+    } else {
         unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
             .ok()
             .and_then(|pattern| unsafe { pattern.CurrentValue() }.ok())
-            .map(bstr_string);
+            .map(bstr_string)
+    };
     let value = non_password_value(is_password, read_value);
     let mut patterns = patterns_of(element);
     if is_password {
@@ -1281,6 +1284,46 @@ fn accessibility_tree(window_id: Option<u64>, options: &AxTreeOptions) -> Platfo
         truncated,
         captured_at_unix_ms: now_ms(),
     })
+}
+
+/// The navigation fast path needs only labels for controls of the requested
+/// role. Avoid fetching values, class names or control patterns for the tree.
+fn focus_labels(window_id: u64, role: &str) -> PlatformResult<Vec<(String, String)>> {
+    let _com = ComGuard::init();
+    let automation = create_uia()?;
+    let (root, _) = root_element(&automation, Some(window_id))?;
+    let walker = unsafe { automation.ControlViewWalker() }
+        .map_err(|e| backend_err(format!("UIA ControlViewWalker failed: {e}")))?;
+    let mut queue = VecDeque::from([root]);
+    let mut labels = Vec::new();
+    let mut visited = 0;
+    let started = Instant::now();
+    while let Some(element) = queue.pop_front() {
+        visited += 1;
+        if started.elapsed() > Duration::from_secs(2) {
+            return Err(backend_err("focus label lookup timed out"));
+        }
+        let control_type = unsafe { element.CurrentControlType() }.map(|c| c.0).unwrap_or(0);
+        if role_name_from_control_type(control_type) == role
+            && unsafe { element.CurrentIsEnabled() }.map(bool_ok).unwrap_or(false)
+            && !unsafe { element.CurrentIsOffscreen() }.map(bool_ok).unwrap_or(true)
+            && !unsafe { element.CurrentIsPassword() }.map(bool_ok).unwrap_or(true)
+            && element_bounds_of(&element).is_some()
+        {
+            if let Ok(name) = unsafe { element.CurrentName() } {
+                labels.push((runtime_id_of(&element), bstr_string(name)));
+            }
+        }
+        let mut next = unsafe { walker.GetFirstChildElement(&element) }.ok();
+        while let Some(child) = next {
+            if visited + queue.len() >= 512 {
+                return Err(backend_err("too many controls to identify a unique label"));
+            }
+            next = unsafe { walker.GetNextSiblingElement(&child) }.ok();
+            queue.push_back(child);
+        }
+    }
+    Ok(labels)
 }
 
 fn find_element_by_runtime_id(
@@ -1427,10 +1470,17 @@ fn set_element_value(
 
 fn focus_element(window_id: u64, runtime_id: &str) -> PlatformResult<ActionResult> {
     let (_com, _automation, element) = locate_element(window_id, runtime_id)?;
-    match unsafe { element.SetFocus() } {
-        Ok(()) => Ok(ok_result("element focused")),
-        Err(e) => Err(backend_err(format!("SetFocus failed: {e}"))),
+    unsafe { element.SetFocus() }.map_err(|e| backend_err(format!("SetFocus failed: {e}")))?;
+    // SetFocus returning success does not guarantee keyboard focus moved.
+    for attempt in 0..3 {
+        if unsafe { element.CurrentHasKeyboardFocus() }.map(bool_ok).unwrap_or(false) {
+            return Ok(ok_result("element focused"));
+        }
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
+    Err(backend_err("Windows did not confirm keyboard focus"))
 }
 
 // ---------- Clipboard ----------
@@ -2171,6 +2221,15 @@ impl PlatformBackend for WindowsBackend {
     ) -> PlatformResult<AxTree> {
         let options = options.clone();
         run_blocking(move || accessibility_tree(window_id, &options)).await
+    }
+
+    async fn focus_labels(
+        &self,
+        window_id: u64,
+        role: &str,
+    ) -> PlatformResult<Vec<(String, String)>> {
+        let role = role.to_string();
+        run_blocking(move || focus_labels(window_id, &role)).await
     }
 
     async fn invoke_element(

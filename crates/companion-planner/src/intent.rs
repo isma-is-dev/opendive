@@ -88,6 +88,11 @@ pub enum DirectIntent {
     FocusWindow {
         title_query: String,
     },
+    /// Focus a uniquely named control without invoking it or entering text.
+    FocusControl {
+        role: &'static str,
+        label: String,
+    },
     /// Only exact, known navigation commands can produce a chord.
     Navigate {
         keys: Vec<String>,
@@ -116,6 +121,7 @@ impl DirectIntent {
             Self::MinimizeActiveWindow => "minimize_active_window",
             Self::MoveActiveWindow { .. } => "move_active_window",
             Self::FocusWindow { .. } => "focus_window",
+            Self::FocusControl { .. } => "focus_control",
             Self::Navigate { .. } => "navigate",
             Self::MovePointer { .. } => "move_pointer",
         }
@@ -303,6 +309,22 @@ impl IntentRouter {
         let folded = normalize_utterance(&clean);
         if let Some(navigation) = Self::navigation(&folded) {
             return Some(navigation);
+        }
+        let phrase = strip_politeness(&folded);
+        for (prefix, role) in [
+            ("enfoca el campo ", "Edit"), ("ve al campo ", "Edit"),
+            ("enfoca el boton ", "Button"), ("ve al boton ", "Button"),
+            ("enfoca el enlace ", "Hyperlink"), ("ve al enlace ", "Hyperlink"),
+            ("focus field ", "Edit"), ("focus the field ", "Edit"),
+            ("focus button ", "Button"), ("focus the button ", "Button"),
+            ("focus link ", "Hyperlink"), ("focus the link ", "Hyperlink"),
+        ] {
+            if let Some(label) = phrase.strip_prefix(prefix) {
+                if label.is_empty() || label.chars().count() > 100 {
+                    return None;
+                }
+                return Some(DirectIntent::FocusControl { role, label: label.to_string() });
+            }
         }
         // A bare known website name or URL ("LinkedIn", "infojobs.net",
         // "https://...") is an open-website request in this assistant.

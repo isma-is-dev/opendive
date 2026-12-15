@@ -712,11 +712,14 @@ impl Executor {
         }
 
         // Focus may have changed during HUD positioning or action pacing.
-        if matches!(action, Action::PressKeys { .. } | Action::TypeText { .. }) {
+        if matches!(
+            action,
+            Action::PressKeys { .. } | Action::TypeText { .. } | Action::FocusElement { .. }
+        ) {
             if let Some(expected) = envelope.expected_window_id {
                 let active = self.backend.active_window().await.ok().flatten();
                 if active.map(|w| w.id) != Some(expected) {
-                    let reason = "foreground changed before keyboard input".to_string();
+                    let reason = "foreground changed before input".to_string();
                     return finish(
                         ExecutionStatus::ContextChanged { reason: reason.clone() },
                         false,
