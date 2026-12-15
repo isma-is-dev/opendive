@@ -44,6 +44,10 @@ impl TaskHandle {
         self.machine.lock().await.info()
     }
 
+    pub async fn budget(&self) -> TaskBudget {
+        self.machine.lock().await.budget().clone()
+    }
+
     pub fn cancellation(&self) -> CancellationToken {
         self.cancellation.clone()
     }

@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
@@ -16,17 +16,23 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Default)]
 struct MockState {
     auth_required: bool,
+    password: Option<String>,
     last_prompt: Arc<Mutex<Option<Value>>>,
     sessions: Arc<Mutex<Vec<Value>>>,
     delete_count: Arc<AtomicUsize>,
+    interrupt_count: Arc<AtomicUsize>,
 }
 
 fn check_auth(state: &MockState, headers: &HeaderMap) -> Result<(), StatusCode> {
     if state.auth_required {
+        let expected = state.password.clone().unwrap_or_else(|| "secret".into());
+        let raw = format!("opencode:{expected}");
+        use base64::Engine as _;
+        let expected_header = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(raw.as_bytes()));
         let ok = headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
-            .map(|v| v.starts_with("Basic "))
+            .map(|v| v == expected_header)
             .unwrap_or(false);
         if !ok {
             return Err(StatusCode::UNAUTHORIZED);
@@ -35,11 +41,11 @@ fn check_auth(state: &MockState, headers: &HeaderMap) -> Result<(), StatusCode> 
     Ok(())
 }
 
-async fn health(State(state): State<MockState>, headers: HeaderMap) -> Response {
+async fn info(State(state): State<MockState>, headers: HeaderMap) -> Response {
     if let Err(code) = check_auth(&state, &headers) {
         return code.into_response();
     }
-    Json(json!({ "healthy": true, "version": "1.2.3" })).into_response()
+    Json(json!({ "version": "2.4.1", "pid": 123, "hostname": "localhost", "urls": ["http://127.0.0.1:4096"] })).into_response()
 }
 
 async fn sessions(State(state): State<MockState>, headers: HeaderMap) -> Response {
@@ -47,7 +53,7 @@ async fn sessions(State(state): State<MockState>, headers: HeaderMap) -> Respons
         return code.into_response();
     }
     let list = state.sessions.lock().unwrap().clone();
-    Json(Value::Array(list)).into_response()
+    Json(json!({ "data": list, "cursor": { "previous": null, "next": null } })).into_response()
 }
 
 async fn create_session(State(state): State<MockState>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
@@ -58,38 +64,55 @@ async fn create_session(State(state): State<MockState>, headers: HeaderMap, Json
     let title = body.get("title").and_then(|v| v.as_str()).unwrap_or("Untitled").to_string();
     let session = json!({ "id": id, "title": title, "time": { "updated": 1700000000 } });
     state.sessions.lock().unwrap().push(session.clone());
-    (StatusCode::OK, Json(session)).into_response()
+    Json(json!({ "data": session })).into_response()
 }
 
-async fn delete_session(State(state): State<MockState>, headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>) -> Response {
+async fn get_session(State(state): State<MockState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     if let Err(code) = check_auth(&state, &headers) {
         return code.into_response();
     }
-    state.delete_count.fetch_add(1, Ordering::SeqCst);
     if id == "missing" {
-        return (StatusCode::NOT_FOUND, "not found").into_response();
+        return (StatusCode::NOT_FOUND, Json(json!({ "_tag": "SessionNotFoundError", "message": "not found" }))).into_response();
     }
-    (StatusCode::OK, Json(json!(true))).into_response()
+    let found = state.sessions.lock().unwrap().iter().find(|s| s["id"] == id).cloned();
+    match found {
+        Some(session) => Json(json!({ "data": session })).into_response(),
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
 }
 
-async fn messages(State(state): State<MockState>, headers: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>) -> Response {
+async fn delete_session(State(state): State<MockState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Err(code) = check_auth(&state, &headers) {
+        return code.into_response();
+    }
+    if id == "missing" {
+        return (StatusCode::NOT_FOUND, Json(json!({ "_tag": "SessionNotFoundError", "message": "not found" }))).into_response();
+    }
+    state.delete_count.fetch_add(1, Ordering::SeqCst);
+    Json(json!(true)).into_response()
+}
+
+async fn messages(State(state): State<MockState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     if let Err(code) = check_auth(&state, &headers) {
         return code.into_response();
     }
     if id == "missing" {
         return (StatusCode::NOT_FOUND, "session not found").into_response();
     }
-    Json(json!([
-        { "info": { "id": "msg_1", "role": "user" }, "parts": [{ "type": "text", "text": "Hi" }] },
-        { "info": { "id": "msg_2", "role": "assistant" }, "parts": [{ "type": "text", "text": "Hello!" }] }
-    ]))
+    Json(json!({
+        "data": [
+            { "type": "user", "id": "msg_1", "text": "Hi" },
+            { "type": "assistant", "id": "msg_2", "parts": [{ "type": "text", "text": "Hello!" }] }
+        ],
+        "cursor": { "previous": null, "next": null }
+    }))
     .into_response()
 }
 
-async fn send_message(
+async fn prompt(
     State(state): State<MockState>,
     headers: HeaderMap,
-    axum::extract::Path(id): axum::extract::Path<String>,
+    Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> Response {
     if let Err(code) = check_auth(&state, &headers) {
@@ -99,22 +122,35 @@ async fn send_message(
         return (StatusCode::NOT_FOUND, "session not found").into_response();
     }
     *state.last_prompt.lock().unwrap() = Some(body);
-    Json(json!({ "info": { "id": "msg_3", "role": "assistant" }, "parts": [{ "type": "text", "text": "Done" }] })).into_response()
+    Json(json!({ "data": { "id": "inb_1", "type": "user", "text": "queued" } })).into_response()
 }
 
-async fn prompt_async(State(state): State<MockState>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+async fn interrupt(State(state): State<MockState>, headers: HeaderMap) -> Response {
     if let Err(code) = check_auth(&state, &headers) {
         return code.into_response();
     }
-    *state.last_prompt.lock().unwrap() = Some(body);
-    StatusCode::NO_CONTENT.into_response()
+    state.interrupt_count.fetch_add(1, Ordering::SeqCst);
+    Json(json!({ "interrupted": true })).into_response()
 }
 
 async fn agents(State(state): State<MockState>, headers: HeaderMap) -> Response {
     if let Err(code) = check_auth(&state, &headers) {
         return code.into_response();
     }
-    Json(json!([{ "name": "build", "description": "Build things", "mode": "primary" }, { "name": "plan" }])).into_response()
+    Json(json!({ "data": [{ "id": "build", "name": "build", "description": "Build things", "mode": "primary" }, { "id": "plan", "name": "plan", "mode": "subagent" }] })).into_response()
+}
+
+async fn models(State(state): State<MockState>, headers: HeaderMap) -> Response {
+    if let Err(code) = check_auth(&state, &headers) {
+        return code.into_response();
+    }
+    Json(json!({
+        "data": [
+            { "id": "deepseek-free", "modelID": "deepseek-free", "providerID": "opencode", "name": "DeepSeek Free", "cost": [{ "input": 0, "output": 0 }], "variants": ["low", "high", "max"] },
+            { "id": "gpt-paid", "modelID": "gpt-paid", "providerID": "openai", "name": "Paid", "cost": [{ "input": 1, "output": 2 }] }
+        ]
+    }))
+    .into_response()
 }
 
 async fn providers(State(state): State<MockState>, headers: HeaderMap) -> Response {
@@ -122,8 +158,9 @@ async fn providers(State(state): State<MockState>, headers: HeaderMap) -> Respon
         return code.into_response();
     }
     Json(json!({
-        "providers": [
-            { "id": "opencode", "name": "OpenCode", "models": { "deepseek-free": { "name": "DeepSeek Free" }, "nano": {} } }
+        "data": [
+            { "id": "opencode", "name": "OpenCode" },
+            { "id": "openai", "name": "OpenAI" }
         ],
         "default": { "providerID": "opencode", "modelID": "deepseek-free" }
     }))
@@ -135,23 +172,25 @@ async fn events(State(state): State<MockState>, headers: HeaderMap) -> Response 
         return code.into_response();
     }
     let stream = futures_util::stream::iter(vec![
-        Ok::<Event, axum::Error>(Event::default().event("message").data(json!({ "type": "server.connected", "properties": {} }).to_string())),
-        Ok(Event::default().event("message").data(json!({ "type": "message.part.updated", "properties": { "delta": "Hi" } }).to_string())),
-        Ok(Event::default().event("message").data(json!({ "type": "session.idle", "properties": { "sessionID": "ses_1" } }).to_string())),
+        Ok::<Event, axum::Error>(Event::default().data(json!({ "id": "evt_1", "type": "server.connected", "data": {} }).to_string())),
+        Ok(Event::default().data(json!({ "id": "evt_2", "type": "session.text.delta", "data": { "sessionID": "ses_1", "delta": "Hi" } }).to_string())),
+        Ok(Event::default().data(json!({ "id": "evt_3", "type": "session.idle", "data": { "sessionID": "ses_1" } }).to_string())),
     ]);
     Sse::new(stream).into_response()
 }
 
 async fn spawn_mock(state: MockState) -> String {
     let app = Router::new()
-        .route("/global/health", get(health))
-        .route("/session", get(sessions).post(create_session))
-        .route("/session/:id", delete(delete_session))
-        .route("/session/:id/message", get(messages).post(send_message))
-        .route("/session/:id/prompt_async", post(prompt_async))
-        .route("/agent", get(agents))
-        .route("/provider", get(providers))
-        .route("/event", get(events))
+        .route("/api/info", get(info))
+        .route("/api/session", get(sessions).post(create_session))
+        .route("/api/session/:id", get(get_session).delete(delete_session))
+        .route("/api/session/:id/message", get(messages))
+        .route("/api/session/:id/prompt", post(prompt))
+        .route("/api/session/:id/interrupt", post(interrupt))
+        .route("/api/agent", get(agents))
+        .route("/api/model", get(models))
+        .route("/api/provider", get(providers))
+        .route("/api/event", get(events))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -168,7 +207,7 @@ async fn health_and_sessions_roundtrip() {
     let client = OpenCodeClient::new(&url);
     let health = client.health().await.unwrap();
     assert!(health.healthy);
-    assert_eq!(health.version.as_deref(), Some("1.2.3"));
+    assert_eq!(health.version.as_deref(), Some("2.4.1"));
 
     assert!(client.list_sessions().await.unwrap().is_empty());
     let session = client.create_session(Some("Fix the tests")).await.unwrap();
@@ -177,6 +216,8 @@ async fn health_and_sessions_roundtrip() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, session.id);
     assert_eq!(list[0].updated_at, Some(1700000000));
+    let fetched = client.get_session(&session.id).await.unwrap();
+    assert_eq!(fetched.title, "Fix the tests");
 }
 
 #[tokio::test]
@@ -186,32 +227,33 @@ async fn basic_auth_is_sent_and_missing_auth_is_rejected() {
     let anon = OpenCodeClient::new(&url);
     let err = anon.health().await.unwrap_err();
     assert!(matches!(err, companion_opencode::OpenCodeError::Unauthorized(_)), "got {err:?}");
-    let authed = OpenCodeClient::new(&url).with_basic_auth("opencode", Some("secret"));
+    let authed = OpenCodeClient::new(&url).with_password("secret");
     assert!(authed.health().await.unwrap().healthy);
 }
 
 #[tokio::test]
-async fn prompt_messages_agents_providers_work() {
+async fn prompt_messages_agents_models_providers_work() {
     let state = MockState::default();
     let url = spawn_mock(state.clone()).await;
     let client = OpenCodeClient::new(&url);
     let session = client.create_session(Some("Code task")).await.unwrap();
     let request = OpenCodePromptRequest {
         text: "Add tests".into(),
-        model: Some(OpenCodeModelRef { provider_id: "opencode".into(), model_id: "deepseek-free".into() }),
+        model: Some(OpenCodeModelRef { provider_id: "opencode".into(), model_id: "deepseek-free".into(), variant: None }),
         agent: Some("build".into()),
-        system: None,
+        ..Default::default()
     };
     let response = client.send_prompt(&session.id, request.clone()).await.unwrap();
-    assert_eq!(response["info"]["id"], "msg_3");
+    assert_eq!(response["data"]["id"], "inb_1");
     let recorded = state.last_prompt.lock().unwrap().clone().unwrap();
-    assert_eq!(recorded["parts"][0]["text"], "Add tests");
+    assert_eq!(recorded["text"], "Add tests");
     assert_eq!(recorded["model"]["providerID"], "opencode");
+    assert_eq!(recorded["model"]["id"], "deepseek-free");
     assert_eq!(recorded["agent"], "build");
 
-    client.prompt_async(&session.id, request).await.unwrap();
     let messages = client.list_messages(&session.id).await.unwrap();
     assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].role, "user");
     assert_eq!(messages[0].text, "Hi");
     assert_eq!(messages[1].text, "Hello!");
 
@@ -219,32 +261,42 @@ async fn prompt_messages_agents_providers_work() {
     assert_eq!(agents.len(), 2);
     assert_eq!(agents[0].name, "build");
 
+    let models = client.list_models().await.unwrap();
+    assert_eq!(models.len(), 2);
+    let free: Vec<_> = models.iter().filter(|m| m.free).collect();
+    assert_eq!(free.len(), 1);
+    assert_eq!(free[0].model_id, "deepseek-free");
+    assert_eq!(free[0].variants, vec!["low", "high", "max"]);
+
     let providers = client.list_providers().await.unwrap();
-    assert_eq!(providers.providers.len(), 1);
-    assert_eq!(providers.providers[0].models.len(), 2);
+    assert_eq!(providers.providers.len(), 2);
+    let opencode = providers.providers.iter().find(|p| p.id == "opencode").unwrap();
+    assert_eq!(opencode.models.len(), 1);
+    assert_eq!(opencode.models[0].id, "deepseek-free");
     let default = providers.default.unwrap();
     assert_eq!(default.provider_id, "opencode");
     assert_eq!(default.model_id, "deepseek-free");
 }
 
 #[tokio::test]
-async fn delete_and_not_found_errors() {
+async fn delete_interrupt_and_not_found_errors() {
     let state = MockState::default();
     let url = spawn_mock(state.clone()).await;
     let client = OpenCodeClient::new(&url);
     let session = client.create_session(None).await.unwrap();
+    assert!(client.interrupt_session(&session.id, false).await.unwrap());
+    assert_eq!(state.interrupt_count.load(Ordering::SeqCst), 1);
     client.delete_session(&session.id).await.unwrap();
     assert_eq!(state.delete_count.load(Ordering::SeqCst), 1);
     let err = client.get_session("missing").await.unwrap_err();
-    // get_session on missing is 404 because route only handles DELETE; either NotFound or Http(405)
-    assert!(matches!(err, companion_opencode::OpenCodeError::NotFound(_) | companion_opencode::OpenCodeError::Http { .. }), "got {err:?}");
+    assert!(matches!(err, companion_opencode::OpenCodeError::NotFound(_)), "got {err:?}");
     let err = client.delete_session("missing").await.unwrap_err();
     assert!(matches!(err, companion_opencode::OpenCodeError::NotFound(_)));
     assert!(matches!(client.delete_session("../bad").await.unwrap_err(), companion_opencode::OpenCodeError::InvalidRequest(_)));
 }
 
 #[tokio::test]
-async fn event_stream_parses_sse_events() {
+async fn event_stream_parses_v2_sse_events() {
     let state = MockState::default();
     let url = spawn_mock(state).await;
     let client = OpenCodeClient::new(&url);
@@ -255,15 +307,16 @@ async fn event_stream_parses_sse_events() {
     let first = events[0].as_ref().unwrap();
     assert_eq!(first.event_type, "server.connected");
     let second = events[1].as_ref().unwrap();
-    assert_eq!(second.event_type, "message.part.updated");
-    assert_eq!(second.properties["delta"], "Hi");
+    assert_eq!(second.event_type, "session.text.delta");
+    assert_eq!(second.data["delta"], "Hi");
+    assert_eq!(second.session_id(), Some("ses_1"));
+    assert_eq!(second.text_delta(), Some("Hi"));
     let third = events[2].as_ref().unwrap();
     assert_eq!(third.event_type, "session.idle");
 }
 
 #[tokio::test]
 async fn connection_errors_are_reported_as_network() {
-    // Bind then drop to obtain a likely-closed port.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);

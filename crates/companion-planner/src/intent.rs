@@ -1,0 +1,463 @@
+//! Deterministic intent router (level 0 fast path).
+//!
+//! Common commands are resolved with regexes and string matching in
+//! microseconds, without invoking any model. Anything ambiguous or multi-step
+//! returns `None` and goes to the planner. The router never executes anything:
+//! it only classifies the user's utterance into a [`DirectIntent`].
+
+use companion_security::normalize_utterance;
+use regex::Regex;
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnownFolder {
+    Downloads,
+    Documents,
+    Desktop,
+    Pictures,
+    Music,
+}
+
+impl KnownFolder {
+    pub fn subdir(&self) -> &'static str {
+        match self {
+            Self::Downloads => "Downloads",
+            Self::Documents => "Documents",
+            Self::Desktop => "Desktop",
+            Self::Pictures => "Pictures",
+            Self::Music => "Music",
+        }
+    }
+
+    pub fn from_alias(raw: &str) -> Option<Self> {
+        let folded = normalize_utterance(raw);
+        match folded.as_str() {
+            "descargas" | "downloads" | "download" | "carpeta de descargas" => Some(Self::Downloads),
+            "documentos" | "documents" | "mis documentos" | "carpeta de documentos" => Some(Self::Documents),
+            "escritorio" | "desktop" | "carpeta del escritorio" => Some(Self::Desktop),
+            "imagenes" | "imagen" | "fotos" | "pictures" | "photos" | "carpeta de imagenes" => Some(Self::Pictures),
+            "musica" | "music" | "carpeta de musica" => Some(Self::Music),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchDirectory {
+    Known(KnownFolder),
+    Path(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectIntent {
+    OpenApplication { name: String },
+    OpenKnownFolder { folder: KnownFolder },
+    SearchFiles { query: String, directory: Option<SearchDirectory> },
+    ListWindows,
+    ListProcesses,
+    ReadSystemInfo,
+    ReadClipboard,
+    ReadScreen,
+    MaximizeActiveWindow,
+    MinimizeActiveWindow,
+    /// Resize/move the active window. `None` fields are chosen by the runtime
+    /// (e.g. centered 1024x720 on the active monitor).
+    MoveActiveWindow { x: Option<i32>, y: Option<i32>, width: Option<i32>, height: Option<i32> },
+    FocusWindow { title_query: String },
+}
+
+impl DirectIntent {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::OpenApplication { .. } => "open_application",
+            Self::OpenKnownFolder { .. } => "open_known_folder",
+            Self::SearchFiles { .. } => "search_files",
+            Self::ListWindows => "list_windows",
+            Self::ListProcesses => "list_processes",
+            Self::ReadSystemInfo => "read_system_info",
+            Self::ReadClipboard => "read_clipboard",
+            Self::ReadScreen => "read_screen",
+            Self::MaximizeActiveWindow => "maximize_active_window",
+            Self::MinimizeActiveWindow => "minimize_active_window",
+            Self::MoveActiveWindow { .. } => "move_active_window",
+            Self::FocusWindow { .. } => "focus_window",
+        }
+    }
+}
+
+pub struct IntentRouter;
+
+impl IntentRouter {
+    /// Try to resolve an utterance deterministically. Returns `None` when the
+    /// command is complex, ambiguous or not a direct command.
+    pub fn parse(text: &str) -> Option<DirectIntent> {
+        let clean = clean_utterance(text);
+        if clean.is_empty() {
+            return None;
+        }
+        let folded = normalize_utterance(&clean);
+
+        // --- Exact single-purpose commands -------------------------------
+        if matches!(
+            folded.as_str(),
+            "que ventanas tengo abiertas"
+                | "que ventanas hay abiertas"
+                | "lista las ventanas"
+                | "listar ventanas"
+                | "list windows"
+                | "list open windows"
+                | "what windows are open"
+                | "what windows do i have"
+        ) {
+            return Some(DirectIntent::ListWindows);
+        }
+        if matches!(
+            folded.as_str(),
+            "lee lo que aparece en pantalla"
+                | "lee la pantalla"
+                | "leeme la pantalla"
+                | "que hay en pantalla"
+                | "que se ve en pantalla"
+                | "read the screen"
+                | "read screen"
+                | "what is on my screen"
+                | "whats on my screen"
+        ) {
+            return Some(DirectIntent::ReadScreen);
+        }
+        if matches!(
+            folded.as_str(),
+            "lista los procesos"
+                | "que procesos hay abiertos"
+                | "que procesos estan en ejecucion"
+                | "list processes"
+                | "list running processes"
+        ) {
+            return Some(DirectIntent::ListProcesses);
+        }
+        if matches!(
+            folded.as_str(),
+            "informacion del sistema"
+                | "informacion del ordenador"
+                | "cuanta memoria tengo"
+                | "cuanta memoria ram tengo"
+                | "datos del sistema"
+                | "system info"
+                | "system information"
+                | "how much memory do i have"
+        ) {
+            return Some(DirectIntent::ReadSystemInfo);
+        }
+        if matches!(
+            folded.as_str(),
+            "lee el portapapeles"
+                | "que tengo en el portapapeles"
+                | "que hay en el portapapeles"
+                | "read clipboard"
+                | "read the clipboard"
+                | "whats in my clipboard"
+        ) {
+            return Some(DirectIntent::ReadClipboard);
+        }
+        if matches!(folded.as_str(), "maximiza la ventana" | "maximiza esta ventana" | "maximize the window" | "maximize this window" | "maximize window") {
+            return Some(DirectIntent::MaximizeActiveWindow);
+        }
+        if matches!(folded.as_str(), "minimiza la ventana" | "minimiza esta ventana" | "minimize the window" | "minimize this window" | "minimize window") {
+            return Some(DirectIntent::MinimizeActiveWindow);
+        }
+        if matches!(
+            folded.as_str(),
+            "cambia el tamano de esta ventana"
+                | "cambia el tamano de la ventana"
+                | "redimensiona esta ventana"
+                | "resize this window"
+                | "resize the window"
+                | "cambia el tamano de esta ventana a 1024x720"
+        ) {
+            return Some(parse_resize(&clean).unwrap_or(DirectIntent::MoveActiveWindow { x: None, y: None, width: None, height: None }));
+        }
+
+        // --- Open folder -------------------------------------------------
+        if let Some(caps) = re_open_folder().captures(&clean) {
+            let rest = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            if let Some(folder) = KnownFolder::from_alias(rest) {
+                return Some(DirectIntent::OpenKnownFolder { folder });
+            }
+        }
+
+        // --- Open application -------------------------------------------
+        if let Some(caps) = re_open_app().captures(&clean) {
+            let target = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            let target = strip_politeness(target);
+            if !target.is_empty() && !target.contains(" y ") && !target.contains(" and ") {
+                return Some(DirectIntent::OpenApplication { name: canonical_app_name(target) });
+            }
+        }
+
+        // --- Focus window by title ---------------------------------------
+        if let Some(caps) = re_focus_window().captures(&clean) {
+            let q = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            if !q.is_empty() {
+                return Some(DirectIntent::FocusWindow { title_query: q.trim_matches('"').to_string() });
+            }
+        }
+
+        // --- Resize with explicit dimensions -----------------------------
+        if let Some(caps) = re_resize_with_dims().captures(&clean) {
+            let w: i32 = caps.get(1)?.as_str().parse().ok()?;
+            let h: i32 = caps.get(2)?.as_str().parse().ok()?;
+            if (200..=8000).contains(&w) && (200..=8000).contains(&h) {
+                return Some(DirectIntent::MoveActiveWindow { x: None, y: None, width: Some(w), height: Some(h) });
+            }
+        }
+
+        // --- Search files -------------------------------------------------
+        if let Some(caps) = re_search_es().captures(&clean) {
+            let query = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            let dir_raw = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+            if let Some(intent) = build_search(query, Some(dir_raw)) {
+                return Some(intent);
+            }
+        }
+        if let Some(caps) = re_search_en().captures(&clean) {
+            let query = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            let dir_raw = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+            if let Some(intent) = build_search(query, if dir_raw.is_empty() { None } else { Some(dir_raw) }) {
+                return Some(intent);
+            }
+        }
+        if let Some(caps) = re_search_my_es().captures(&clean) {
+            let query = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            if !query.is_empty() && !query.contains(" en ") && !mentions_web(query) {
+                return Some(DirectIntent::SearchFiles { query: query.to_string(), directory: None });
+            }
+        }
+        if let Some(caps) = re_search_doc_es().captures(&clean) {
+            let query = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            if !query.is_empty() && !mentions_web(query) {
+                return Some(DirectIntent::SearchFiles { query: query.to_string(), directory: None });
+            }
+        }
+        None
+    }
+}
+
+fn clean_utterance(text: &str) -> String {
+    let trimmed = text.trim();
+    let trimmed = trimmed.trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | ';' | ',' | ' ' | '¡' | '¿'));
+    let trimmed = trimmed.trim_start_matches(|c: char| matches!(c, '¡' | '¿' | ' '));
+    trimmed.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_politeness(text: &str) -> &str {
+    let t = text.trim();
+    for suffix in [" por favor", " please", " ahora"] {
+        if let Some(stripped) = t.strip_suffix(suffix) {
+            return stripped.trim();
+        }
+    }
+    t
+}
+
+fn mentions_web(text: &str) -> bool {
+    let folded = normalize_utterance(text);
+    ["informacion", "internet", "google", "la web", "online", "en linea", "noticias", "information", "news"]
+        .iter()
+        .any(|w| folded.contains(w))
+}
+
+fn canonical_app_name(target: &str) -> String {
+    let folded = normalize_utterance(target);
+    match folded.as_str() {
+        "bloc de notas" | "notepad" | "notas" => "notepad".into(),
+        "calculadora" | "calculator" | "calc" => "calc".into(),
+        "explorador de archivos" | "explorador" | "archivos" | "file explorer" | "files" | "explorer" | "carpeta de archivos" => "explorer".into(),
+        "configuracion" | "ajustes" | "settings" | "preferencias" | "configuracion del sistema" => "settings".into(),
+        "navegador" | "navegador web" | "browser" | "web browser" => "browser".into(),
+        "terminal" | "simbolo del sistema" | "consola" | "cmd" | "command prompt" => "cmd".into(),
+        "paint" => "paint".into(),
+        "correo" | "mail" => "mail".into(),
+        _ => target.trim().to_string(),
+    }
+}
+
+fn parse_resize(clean: &str) -> Option<DirectIntent> {
+    let caps = re_dims().captures(clean)?;
+    let w: i32 = caps.get(1)?.as_str().parse().ok()?;
+    let h: i32 = caps.get(2)?.as_str().parse().ok()?;
+    Some(DirectIntent::MoveActiveWindow { x: None, y: None, width: Some(w), height: Some(h) })
+}
+
+fn build_search(query: &str, dir_raw: Option<&str>) -> Option<DirectIntent> {
+    let query = query.trim().trim_matches('"').trim_matches('\'');
+    if query.is_empty() || mentions_web(query) && query_starts_informational(query) {
+        return None;
+    }
+    let directory = match dir_raw {
+        None => None,
+        Some(raw) => {
+            let raw = raw.trim().trim_matches('"').trim_matches('\'');
+            if raw.is_empty() {
+                None
+            } else if let Some(folder) = KnownFolder::from_alias(raw) {
+                Some(SearchDirectory::Known(folder))
+            } else if raw.contains('/') || raw.contains('\\') || raw.contains(':') {
+                Some(SearchDirectory::Path(raw.to_string()))
+            } else {
+                // Unknown bare word: likely "busca información en la web" or an
+                // app name, not a file operation. Let the planner decide.
+                return None;
+            }
+        }
+    };
+    Some(DirectIntent::SearchFiles { query: query.to_string(), directory })
+}
+
+fn query_starts_informational(query: &str) -> bool {
+    let folded = normalize_utterance(query);
+    folded.starts_with("informacion") || folded.starts_with("noticias") || folded.starts_with("information") || folded.starts_with("news")
+}
+
+fn re_open_folder() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(?:abre|abrir|open)\s+(?:la\s+|the\s+)?carpeta\s+(?:de\s+|del\s+|of\s+)?(.+)$").expect("valid regex"))
+}
+
+fn re_open_app() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(?:abre(?:me)?|abrir|open|launch|inicia|arranca)\s+(?:la\s+|el\s+|the\s+)?(.+)$").expect("valid regex"))
+}
+
+fn re_focus_window() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(?:enfoca|focus)\s+(?:la\s+|the\s+)?ventana\s+(?:de\s+|llamada\s+|titulada\s+)?(.+)$|^focus\s+(?:the\s+)?(.+?)\s+window$").expect("valid regex"))
+}
+
+fn re_dims() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(\d{3,4})\s*(?:x|×|por|by)\s*(\d{3,4})").expect("valid regex"))
+}
+
+fn re_resize_with_dims() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(?:cambia(?:r)?\s+el\s+tama[nñ]o\s+de\s+(?:esta|la)\s+ventana|redimensiona(?:r)?\s+(?:esta|la)\s+ventana|resize\s+(?:this|the)\s+window)(?:\s+a\s+|\s+to\s+)?\s*(\d{3,4})\s*(?:x|×|por|by)\s*(\d{3,4})$").expect("valid regex"))
+}
+
+fn re_search_es() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^(?:busca|b[uú]scame|buscar|encuentra|localiza)\s+(?:(?:el|la|los|las|mi|mis)\s+)?(?:(?:archivo|documento|fichero|carpeta)\s+)?(.+?)\s+en\s+(?:la\s+|el\s+|mi\s+)?(.+)$").expect("valid regex")
+    })
+}
+
+fn re_search_en() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^(?:search|find|locate)\s+(?:for\s+)?(?:(?:the|my|a)\s+)?(?:(?:file|document|folder)\s+)?(.+?)(?:\s+in\s+(?:the\s+|my\s+)?(.+))?$").expect("valid regex")
+    })
+}
+
+fn re_search_my_es() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(?:busca|b[uú]scame|encuentra|localiza)\s+mi\s+(.+)$").expect("valid regex"))
+}
+
+fn re_search_doc_es() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^(?:busca|b[uú]scame|encuentra|localiza)\s+(?:el\s+|la\s+|un\s+|una\s+)?(?:archivo|documento|fichero|carpeta)\s+(.+)$").expect("valid regex"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_apps_in_spanish_and_english() {
+        assert_eq!(IntentRouter::parse("Abre Firefox"), Some(DirectIntent::OpenApplication { name: "Firefox".into() }));
+        assert_eq!(IntentRouter::parse("abre el bloc de notas por favor"), Some(DirectIntent::OpenApplication { name: "notepad".into() }));
+        assert_eq!(IntentRouter::parse("¡Abre la calculadora!"), Some(DirectIntent::OpenApplication { name: "calc".into() }));
+        assert_eq!(IntentRouter::parse("open notepad"), Some(DirectIntent::OpenApplication { name: "notepad".into() }));
+        assert_eq!(IntentRouter::parse("abre configuración"), Some(DirectIntent::OpenApplication { name: "settings".into() }));
+        assert_eq!(IntentRouter::parse("abre la carpeta de descargas"), Some(DirectIntent::OpenKnownFolder { folder: KnownFolder::Downloads }));
+        assert_eq!(IntentRouter::parse("open the downloads folder"), Some(DirectIntent::OpenKnownFolder { folder: KnownFolder::Downloads }));
+    }
+
+    #[test]
+    fn complex_browser_commands_are_not_direct() {
+        assert_eq!(IntentRouter::parse("Abre Firefox y busca información sobre Rust"), None);
+        assert_eq!(IntentRouter::parse("open chrome and search for weather"), None);
+        assert_eq!(IntentRouter::parse("abre la carpeta de descargas y busca mi currículum"), None);
+    }
+
+    #[test]
+    fn searches_files_with_known_folders_and_paths() {
+        assert_eq!(
+            IntentRouter::parse("Busca mi currículum en Descargas"),
+            Some(DirectIntent::SearchFiles { query: "currículum".into(), directory: Some(SearchDirectory::Known(KnownFolder::Downloads)) })
+        );
+        assert_eq!(
+            IntentRouter::parse("busca el archivo informe en documentos"),
+            Some(DirectIntent::SearchFiles { query: "informe".into(), directory: Some(SearchDirectory::Known(KnownFolder::Documents)) })
+        );
+        assert_eq!(
+            IntentRouter::parse("find report.pdf in downloads"),
+            Some(DirectIntent::SearchFiles { query: "report.pdf".into(), directory: Some(SearchDirectory::Known(KnownFolder::Downloads)) })
+        );
+        assert_eq!(
+            IntentRouter::parse("busca factura en C:\\Users\\atton\\Documents"),
+            Some(DirectIntent::SearchFiles { query: "factura".into(), directory: Some(SearchDirectory::Path("c:\\users\\atton\\documents".into())) })
+        );
+        assert_eq!(
+            IntentRouter::parse("busca mi tesis"),
+            Some(DirectIntent::SearchFiles { query: "tesis".into(), directory: None })
+        );
+    }
+
+    #[test]
+    fn informational_web_queries_are_not_file_searches() {
+        assert_eq!(IntentRouter::parse("busca información sobre Rust"), None);
+        assert_eq!(IntentRouter::parse("busca información sobre Rust en google"), None);
+        assert_eq!(IntentRouter::parse("search for information about rust"), None);
+        assert_eq!(IntentRouter::parse("find the weather in london"), None);
+        assert_eq!(IntentRouter::parse("busca mi información de contacto"), None);
+    }
+
+    #[test]
+    fn simple_deterministic_commands() {
+        assert_eq!(IntentRouter::parse("¿Qué ventanas tengo abiertas?"), Some(DirectIntent::ListWindows));
+        assert_eq!(IntentRouter::parse("list open windows"), Some(DirectIntent::ListWindows));
+        assert_eq!(IntentRouter::parse("Lee lo que aparece en pantalla"), Some(DirectIntent::ReadScreen));
+        assert_eq!(IntentRouter::parse("read the screen"), Some(DirectIntent::ReadScreen));
+        assert_eq!(IntentRouter::parse("Cuánta memoria tengo"), Some(DirectIntent::ReadSystemInfo));
+        assert_eq!(IntentRouter::parse("lee el portapapeles"), Some(DirectIntent::ReadClipboard));
+        assert_eq!(IntentRouter::parse("lista los procesos"), Some(DirectIntent::ListProcesses));
+    }
+
+    #[test]
+    fn window_commands() {
+        assert_eq!(IntentRouter::parse("maximiza esta ventana"), Some(DirectIntent::MaximizeActiveWindow));
+        assert_eq!(IntentRouter::parse("minimiza la ventana"), Some(DirectIntent::MinimizeActiveWindow));
+        assert_eq!(
+            IntentRouter::parse("cambia el tamaño de esta ventana a 800x600"),
+            Some(DirectIntent::MoveActiveWindow { x: None, y: None, width: Some(800), height: Some(600) })
+        );
+        assert_eq!(
+            IntentRouter::parse("resize this window to 1280 by 720"),
+            Some(DirectIntent::MoveActiveWindow { x: None, y: None, width: Some(1280), height: Some(720) })
+        );
+        assert_eq!(
+            IntentRouter::parse("enfoca la ventana de Firefox"),
+            Some(DirectIntent::FocusWindow { title_query: "firefox".into() })
+        );
+    }
+
+    #[test]
+    fn unknown_or_empty_utterances_return_none() {
+        assert_eq!(IntentRouter::parse(""), None);
+        assert_eq!(IntentRouter::parse("   "), None);
+        assert_eq!(IntentRouter::parse("organiza mis descargas por tipos de archivo"), None);
+        assert_eq!(IntentRouter::parse("cierra las ventanas que no necesito"), None);
+        assert_eq!(IntentRouter::parse("abre el último documento que estaba editando"), None);
+        assert_eq!(IntentRouter::parse("hazme un resumen de este documento"), None);
+    }
+}
