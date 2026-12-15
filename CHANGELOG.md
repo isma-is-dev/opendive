@@ -22,6 +22,54 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
   OpenDive captures a short voice answer with Hex (6 s window, partials when
   available), or accepts a typed answer through `answer_live_question`, then
   continues the same task with the answer.
+- **Minimal top-center working pill (Skydive-style):** a small transparent
+  always-on-top window on the primary monitor shows an OpenDive brand mark,
+  a green/blue/amber pulse, a one-word state (**Listening** / **Thinking** /
+  **Working**, localized ES/EN), the current reasoning/action detail (live
+  streamed text tail, model name while waiting, task action summary/progress
+  note/guide step) and a **red square stop button** that cancels the active
+  chat stream, Live task, Guide, voice or dictation without latching the
+  emergency stop. Floating pill with full pill/squircle rounding, a small top
+  margin, **no drop shadow**, click-through while idle (interactive only while
+  visible) and reduced-motion support. New pure status reducer
+  (`reduceStatusEvent`/`deriveStatus`/`clampStatusDetail`), Tauri commands
+  `status_bar_visible` / `status_stop`, capability window `statusbar`, and
+  tests. Verified live via CDP against the built app: centered at the top
+  (screenX 794 CSS at 2560x1440@1.25, y 8 CSS), appears as "Thinking" with
+  model/streamed detail during a real OpenCode Go reply, hides immediately
+  after completion, and the red stop button cancels an in-flight reply.
+- **Chat composer focus styling:** the chat text box no longer shows a
+  highlighted border/ring on focus (`:focus-within` highlight removed and
+  `.composer textarea:focus-visible` outline cleared; focus rings remain on
+  other inputs/controls).
+- **OpenCode account linking in Settings → Models:** new "OpenCode /
+  OpenCode Go account" panel backed by the local OpenCode V2 service. Lists
+  linked accounts (metadata only — never key/access/refresh secrets), lets you
+  link OpenCode Go with an API key (`POST /api/integration/opencode-go/connect/key`),
+  switch the active credential, remove a credential (with accessible
+  confirmation dialog), and sign in with an OpenCode account through the device
+  OAuth flow (start/poll/cancel). Linking or switching refreshes only the
+  OpenCode model catalog from the connected service, so OpenCode Go free
+  models such as `opencode/opencode-go/muse-ember-1.1-free` appear in the
+  model selector and Code Mode. New client/runtime/Tauri methods
+  (`opencode_accounts`, `opencode_connect_key`, `opencode_activate_credential`,
+  `opencode_remove_credential`, `opencode_start_oauth`, `opencode_oauth_status`,
+  `opencode_cancel_oauth`). Verified live against the local OpenCode V2
+  service: stored OpenCode Go accounts and active credential shown, Discover
+  loaded the Go catalog, and the desktop chat with
+  `opencode/opencode-go/muse-ember-1.1-free` replied "hola-muse-go"
+  (CLI probe also returned "ok-go-muse"). Mock runtime test covers key
+  linking, secret stripping, activation, removal, ownership checks and OAuth
+  completion/refresh.
+- **Safety/privacy ideas adapted from Freefall (MIT):** Windows UIA tree
+  reads now detect `IsPassword` fields and never read or expose their values
+  (and do not advertise the value pattern); `redact_secrets` gained
+  Authorization-scheme, query-string key, API-key header, JWT and short
+  `sk-` rules plus `redact_with_values` / `redact_secrets_and_env`, applied to
+  UI (`err_str`), CLI and OpenCode error messages so echoed keys are scrubbed;
+  pressing **Esc twice within one second** in the main/overlay window triggers
+  the emergency stop and cancels Live/Guide/voice/dictation (in-app focused
+  window only — no global OS keyboard hook yet). Regression tests added.
 - **External benchmark harness (`opendive bench external`)**: minimal
   OSWorld / WindowsAgentArena action bridge. Parses OSWorld/WAA-shaped task
   JSON (array, single task or `{"tasks": [...]}`) and lowers OSWorld

@@ -152,6 +152,87 @@ pub struct OpenCodeModelInfo {
     pub name: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeIntegrationMethod {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(rename = "type")]
+    pub method_type: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeIntegrationConnection {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub method: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeIntegration {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub methods: Vec<OpenCodeIntegrationMethod>,
+    #[serde(default)]
+    pub connections: Vec<OpenCodeIntegrationConnection>,
+}
+
+/// Credential metadata only. Secret material (key, access/refresh tokens) is
+/// deliberately never parsed into this type and never sent to the UI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeCredential {
+    pub id: String,
+    pub integration_id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeAttemptTime {
+    #[serde(default)]
+    pub created: Option<u64>,
+    #[serde(default)]
+    pub expires: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeOAuthAttempt {
+    pub attempt_id: String,
+    pub url: String,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub time: Option<OpenCodeAttemptTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeOAuthStatus {
+    pub status: String,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub time: Option<OpenCodeAttemptTime>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenCodeModelRef {
@@ -812,6 +893,174 @@ impl OpenCodeClient {
         Ok(OpenCodeProviders { providers, default })
     }
 
+    /// Read one integration (authentication methods and linked connections),
+    /// e.g. `opencode` (OpenCode account) or `opencode-go` (OpenCode Go).
+    pub async fn get_integration(
+        &self,
+        integration_id: &str,
+    ) -> Result<OpenCodeIntegration, OpenCodeError> {
+        validate_id(integration_id)?;
+        let path = self.with_location(&format!("/api/integration/{integration_id}"));
+        let value = self.send_json(reqwest::Method::GET, &path, None).await?;
+        let inner = unwrap_data(value);
+        serde_json::from_value(inner).map_err(|e| {
+            OpenCodeError::InvalidResponse(format!("invalid OpenCode integration: {e}"))
+        })
+    }
+
+    /// Link an integration with an API key (`POST /api/integration/{id}/connect/key`).
+    /// The key is sent only to the loopback OpenCode service, which stores it
+    /// in its own credential store; it is never persisted or logged by OpenDive.
+    pub async fn connect_integration_key(
+        &self,
+        integration_id: &str,
+        key: &str,
+        label: Option<&str>,
+    ) -> Result<(), OpenCodeError> {
+        validate_id(integration_id)?;
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(OpenCodeError::InvalidRequest(
+                "OpenCode API key is empty".into(),
+            ));
+        }
+        let mut body = json!({ "key": key });
+        if let Some(label) = label.map(str::trim).filter(|s| !s.is_empty()) {
+            body["label"] = json!(label);
+        }
+        let path = self.with_location(&format!("/api/integration/{integration_id}/connect/key"));
+        self.send_json(reqwest::Method::POST, &path, Some(body))
+            .await?;
+        Ok(())
+    }
+
+    /// Metadata for all stored credentials (never includes secret values).
+    pub async fn list_credentials(&self) -> Result<Vec<OpenCodeCredential>, OpenCodeError> {
+        let path = self.with_location("/api/credential");
+        let value = self.send_json(reqwest::Method::GET, &path, None).await?;
+        let inner = unwrap_data(value);
+        let items = match inner {
+            Value::Array(items) => items,
+            Value::Object(mut map) => map
+                .remove("credentials")
+                .or_else(|| map.remove("items"))
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        Ok(items.iter().filter_map(parse_credential).collect())
+    }
+
+    pub async fn activate_credential(&self, credential_id: &str) -> Result<(), OpenCodeError> {
+        validate_id(credential_id)?;
+        let path = self.with_location(&format!("/api/credential/{credential_id}/activate"));
+        self.send_json(reqwest::Method::POST, &path, None).await?;
+        Ok(())
+    }
+
+    pub async fn delete_credential(&self, credential_id: &str) -> Result<(), OpenCodeError> {
+        validate_id(credential_id)?;
+        let path = self.with_location(&format!("/api/credential/{credential_id}"));
+        self.send_json(reqwest::Method::DELETE, &path, None).await?;
+        Ok(())
+    }
+
+    /// Start an OAuth/device connection attempt
+    /// (`POST /api/integration/{id}/connect/oauth`).
+    pub async fn start_integration_oauth(
+        &self,
+        integration_id: &str,
+        method_id: &str,
+        label: Option<&str>,
+    ) -> Result<OpenCodeOAuthAttempt, OpenCodeError> {
+        validate_id(integration_id)?;
+        validate_id(method_id)?;
+        let mut body = json!({ "methodID": method_id });
+        if let Some(label) = label.map(str::trim).filter(|s| !s.is_empty()) {
+            body["label"] = json!(label);
+        }
+        let path = self.with_location(&format!("/api/integration/{integration_id}/connect/oauth"));
+        let value = self
+            .send_json(reqwest::Method::POST, &path, Some(body))
+            .await?;
+        let inner = unwrap_data(value);
+        let attempt_id = inner
+            .get("attemptID")
+            .or_else(|| inner.get("attemptId"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                OpenCodeError::InvalidResponse("OAuth attempt is missing attemptID".into())
+            })?;
+        let url = inner
+            .get("url")
+            .and_then(|v| v.as_str())
+            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+            .ok_or_else(|| {
+                OpenCodeError::InvalidResponse("OAuth attempt is missing a valid url".into())
+            })?;
+        let time = inner
+            .get("time")
+            .and_then(|t| serde_json::from_value(t.clone()).ok());
+        Ok(OpenCodeOAuthAttempt {
+            attempt_id: attempt_id.to_string(),
+            url: url.to_string(),
+            instructions: inner
+                .get("instructions")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            mode: inner
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            time,
+        })
+    }
+
+    pub async fn oauth_status(
+        &self,
+        integration_id: &str,
+        attempt_id: &str,
+    ) -> Result<OpenCodeOAuthStatus, OpenCodeError> {
+        validate_id(integration_id)?;
+        validate_id(attempt_id)?;
+        let path = self.with_location(&format!(
+            "/api/integration/{integration_id}/connect/oauth/{attempt_id}"
+        ));
+        let value = self.send_json(reqwest::Method::GET, &path, None).await?;
+        let inner = unwrap_data(value);
+        let status = inner
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let message = inner
+            .get("message")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let time = inner
+            .get("time")
+            .and_then(|t| serde_json::from_value(t.clone()).ok());
+        Ok(OpenCodeOAuthStatus {
+            status,
+            message,
+            time,
+        })
+    }
+
+    pub async fn cancel_oauth(
+        &self,
+        integration_id: &str,
+        attempt_id: &str,
+    ) -> Result<(), OpenCodeError> {
+        validate_id(integration_id)?;
+        validate_id(attempt_id)?;
+        let path = self.with_location(&format!(
+            "/api/integration/{integration_id}/connect/oauth/{attempt_id}"
+        ));
+        self.send_json(reqwest::Method::DELETE, &path, None).await?;
+        Ok(())
+    }
+
     pub async fn list_messages(
         &self,
         session_id: &str,
@@ -1147,6 +1396,38 @@ fn parse_model_ref(value: &Value) -> Option<OpenCodeModelRef> {
     })
 }
 
+/// Parse credential metadata, intentionally dropping every secret field
+/// (`value.key`, `value.access`, `value.refresh`, `value.metadata`).
+fn parse_credential(value: &Value) -> Option<OpenCodeCredential> {
+    let id = value.get("id").and_then(|v| v.as_str())?.to_string();
+    let integration_id = value
+        .get("integrationID")
+        .or_else(|| value.get("integrationId"))
+        .and_then(|v| v.as_str())?
+        .to_string();
+    let label = value
+        .get("label")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let active = value
+        .get("active")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let kind = value
+        .get("value")
+        .and_then(|v| v.get("type"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Some(OpenCodeCredential {
+        id,
+        integration_id,
+        label,
+        active,
+        kind,
+    })
+}
+
 fn parse_model(value: Value) -> Option<OpenCodeModel> {
     let provider_id = value
         .get("providerID")
@@ -1416,5 +1697,49 @@ mod tests {
         };
         assert_eq!(event.session_id(), Some("ses_1"));
         assert_eq!(event.text_delta(), Some("Hi"));
+    }
+
+    #[test]
+    fn credential_metadata_never_contains_secret_material() {
+        let raw = json!({
+            "id": "cred_1",
+            "integrationID": "opencode-go",
+            "label": "Go",
+            "active": true,
+            "value": {
+                "type": "key",
+                "key": "sk-super-secret",
+                "metadata": { "token": "secret-token" }
+            }
+        });
+        let cred = parse_credential(&raw).unwrap();
+        assert_eq!(cred.integration_id, "opencode-go");
+        assert_eq!(cred.kind.as_deref(), Some("key"));
+        assert!(cred.active);
+        let serialized = serde_json::to_string(&cred).unwrap();
+        assert!(!serialized.contains("sk-super-secret"));
+        assert!(!serialized.contains("secret-token"));
+        assert!(!serialized.contains("\"value\""));
+    }
+
+    #[test]
+    fn parses_integration_methods_and_connections() {
+        let integration: OpenCodeIntegration = serde_json::from_value(json!({
+            "id": "opencode",
+            "name": "OpenCode",
+            "methods": [
+                { "type": "key", "label": "API key" },
+                { "id": "device", "type": "oauth", "label": "OpenCode account" },
+                { "type": "env", "names": ["OPENCODE_API_KEY"] }
+            ],
+            "connections": [
+                { "type": "credential", "id": "cred_1", "label": "Go", "method": "key" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(integration.methods.len(), 3);
+        assert_eq!(integration.methods[1].id.as_deref(), Some("device"));
+        assert_eq!(integration.methods[1].method_type, "oauth");
+        assert_eq!(integration.connections[0].label, "Go");
     }
 }

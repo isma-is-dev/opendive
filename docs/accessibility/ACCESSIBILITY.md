@@ -77,6 +77,12 @@ Manual and scripted scenarios cover motor, visual and hearing limitations:
   Settings/Emergency stop/Attach files/Dictate with Hex/Search chats/Profile/
   Model/composer Edit exposed with accessible names; UIA `InvokePattern` on
   Settings and Chat works and Settings tabs expose as TabItems.
+- **Product exception (2026-12-15):** the chat composer textarea is kept
+  visually quiet on focus (no highlighted focus ring/border; the caret is the
+  indicator); this is an explicit product decision. All other inputs, selects,
+  buttons and dialogs keep visible focus indicators. The top-center status pill
+  exposes an aria-live status region and a named Stop button and is covered by
+  contrast/shape tests in `npm test`.
 - **Still pending:** manual screen-reader listening with Narrator (installed)
   and NVDA (not installed), OS high-contrast/200% zoom manual pass, other
   dialogs (confirmations, doctor details) and HUD windows in the live scanner,

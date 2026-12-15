@@ -1,10 +1,12 @@
 use std::time::Duration;
 
-use companion_models::StreamEvent;
+use companion_models::{ModelProvider, StreamEvent};
 use companion_opencode::{
-    OpenCodeAgent, OpenCodeClient, OpenCodeError, OpenCodeEvent, OpenCodeMessage, OpenCodeModel,
-    OpenCodeModelRef, OpenCodePromptRequest, OpenCodeProviders, OpenCodeSession,
+    OpenCodeAgent, OpenCodeClient, OpenCodeCredential, OpenCodeError, OpenCodeEvent,
+    OpenCodeIntegration, OpenCodeMessage, OpenCodeModel, OpenCodeModelRef, OpenCodePromptRequest,
+    OpenCodeProviders, OpenCodeSession,
 };
+pub use companion_opencode::{OpenCodeOAuthAttempt, OpenCodeOAuthStatus};
 use companion_protocol::CompanionEvent;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,33 @@ pub struct OpenCodeStatus {
     pub base_url: Option<String>,
     pub detail: String,
     pub cli_version: Option<String>,
+}
+
+/// Linked OpenCode account data for Settings. Credentials carry metadata only
+/// (id, label, active, kind); secret material never crosses this boundary.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeAccounts {
+    pub integrations: Vec<OpenCodeIntegration>,
+    pub credentials: Vec<OpenCodeCredential>,
+}
+
+const OPENCODE_ACCOUNT_INTEGRATIONS: [&str; 2] = ["opencode", "opencode-go"];
+
+fn validate_account_integration(integration_id: &str) -> RuntimeResult<&'static str> {
+    match integration_id.trim() {
+        "opencode" => Ok("opencode"),
+        "opencode-go" => Ok("opencode-go"),
+        other => Err(RuntimeError::Message(format!(
+            "unsupported OpenCode integration '{other}'; expected opencode or opencode-go"
+        ))),
+    }
+}
+
+fn clean_label(label: Option<String>) -> Option<String> {
+    label
+        .map(|l| l.trim().chars().take(80).collect::<String>())
+        .filter(|l| !l.is_empty())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -40,7 +69,9 @@ pub struct OpenCodePromptInput {
 }
 
 fn map_err(err: OpenCodeError) -> RuntimeError {
-    RuntimeError::Message(format!("OpenCode error: {err}"))
+    RuntimeError::Message(companion_security::redact_secrets_and_env(&format!(
+        "OpenCode error: {err}"
+    )))
 }
 
 impl Companion {
@@ -323,6 +354,194 @@ impl Companion {
     pub async fn opencode_providers(&self) -> RuntimeResult<OpenCodeProviders> {
         let client = self.opencode_client().await?;
         client.list_providers().await.map_err(map_err)
+    }
+
+    /// Refresh only the OpenCode model catalog from the currently connected
+    /// OpenCode service (used after linking/switching accounts and OAuth).
+    async fn refresh_opencode_models(&self) {
+        let Ok(client) = self.opencode_client().await else {
+            return;
+        };
+        let provider = companion_opencode::OpenCodeProvider::new("opencode", client, true);
+        match tokio::time::timeout(Duration::from_secs(6), provider.list_models()).await {
+            Ok(Ok(models)) => {
+                self.registry
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .merge_discovered("opencode", models);
+                let mut runtime = self.providers.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(handle) = runtime.handles.get_mut("opencode") {
+                    handle.reachable = Some(true);
+                    handle.error = None;
+                }
+            }
+            Ok(Err(err)) => {
+                let mut runtime = self.providers.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(handle) = runtime.handles.get_mut("opencode") {
+                    handle.reachable = Some(false);
+                    handle.error = Some(err.to_string());
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Authentication methods and linked accounts for OpenCode and OpenCode Go
+    /// (credential metadata only, never secrets).
+    pub async fn opencode_accounts(&self) -> RuntimeResult<OpenCodeAccounts> {
+        let client = self.opencode_client().await?;
+        let mut integrations = Vec::new();
+        for integration_id in OPENCODE_ACCOUNT_INTEGRATIONS {
+            integrations.push(
+                client
+                    .get_integration(integration_id)
+                    .await
+                    .map_err(map_err)?,
+            );
+        }
+        let credentials = client
+            .list_credentials()
+            .await
+            .map_err(map_err)?
+            .into_iter()
+            .filter(|c| OPENCODE_ACCOUNT_INTEGRATIONS.contains(&c.integration_id.as_str()))
+            .collect();
+        Ok(OpenCodeAccounts {
+            integrations,
+            credentials,
+        })
+    }
+
+    /// Link OpenCode or OpenCode Go with an API key. The key is forwarded once
+    /// to the loopback OpenCode service, stored by OpenCode and never saved in
+    /// OpenDive's config or returned in errors.
+    pub async fn opencode_connect_key(
+        &self,
+        integration_id: &str,
+        key: &str,
+        label: Option<String>,
+    ) -> RuntimeResult<OpenCodeAccounts> {
+        let integration_id = validate_account_integration(integration_id)?;
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(RuntimeError::Message("OpenCode API key is empty".into()));
+        }
+        if key.len() > 4096 {
+            return Err(RuntimeError::Message("OpenCode API key is too long".into()));
+        }
+        let client = self.opencode_client().await?;
+        client
+            .connect_integration_key(integration_id, key, clean_label(label).as_deref())
+            .await
+            .map_err(map_err)?;
+        self.refresh_opencode_models().await;
+        self.opencode_accounts().await
+    }
+
+    async fn opencode_account_credential(
+        &self,
+        credential_id: &str,
+    ) -> RuntimeResult<OpenCodeClient> {
+        let client = self.opencode_client().await?;
+        let credentials = client.list_credentials().await.map_err(map_err)?;
+        let credential = credentials
+            .iter()
+            .find(|c| c.id == credential_id)
+            .ok_or_else(|| RuntimeError::Message("OpenCode credential not found".into()))?;
+        if !OPENCODE_ACCOUNT_INTEGRATIONS.contains(&credential.integration_id.as_str()) {
+            return Err(RuntimeError::Message(
+                "only OpenCode / OpenCode Go credentials can be managed here".into(),
+            ));
+        }
+        Ok(client)
+    }
+
+    /// Switch the active credential used by OpenCode/OpenCode Go.
+    pub async fn opencode_activate_credential(
+        &self,
+        credential_id: &str,
+    ) -> RuntimeResult<OpenCodeAccounts> {
+        let client = self.opencode_account_credential(credential_id).await?;
+        client
+            .activate_credential(credential_id)
+            .await
+            .map_err(map_err)?;
+        self.refresh_opencode_models().await;
+        self.opencode_accounts().await
+    }
+
+    /// Remove a stored OpenCode/OpenCode Go credential.
+    pub async fn opencode_remove_credential(
+        &self,
+        credential_id: &str,
+    ) -> RuntimeResult<OpenCodeAccounts> {
+        let client = self.opencode_account_credential(credential_id).await?;
+        client
+            .delete_credential(credential_id)
+            .await
+            .map_err(map_err)?;
+        self.refresh_opencode_models().await;
+        self.opencode_accounts().await
+    }
+
+    /// Start the OpenCode account device sign-in (OAuth attempt).
+    pub async fn opencode_start_oauth(
+        &self,
+        integration_id: &str,
+        method_id: &str,
+        label: Option<String>,
+    ) -> RuntimeResult<OpenCodeOAuthAttempt> {
+        if integration_id.trim() != "opencode" || method_id.trim() != "device" {
+            return Err(RuntimeError::Message(
+                "only OpenCode account sign-in (integration 'opencode', method 'device') is supported"
+                    .into(),
+            ));
+        }
+        let client = self.opencode_client().await?;
+        client
+            .start_integration_oauth("opencode", "device", clean_label(label).as_deref())
+            .await
+            .map_err(map_err)
+    }
+
+    /// Poll a device sign-in attempt; a completed attempt refreshes models.
+    pub async fn opencode_oauth_status(
+        &self,
+        integration_id: &str,
+        attempt_id: &str,
+    ) -> RuntimeResult<OpenCodeOAuthStatus> {
+        if integration_id.trim() != "opencode" {
+            return Err(RuntimeError::Message(
+                "only OpenCode account sign-in attempts are supported".into(),
+            ));
+        }
+        let client = self.opencode_client().await?;
+        let status = client
+            .oauth_status("opencode", attempt_id)
+            .await
+            .map_err(map_err)?;
+        if status.status == "complete" {
+            self.refresh_opencode_models().await;
+        }
+        Ok(status)
+    }
+
+    pub async fn opencode_cancel_oauth(
+        &self,
+        integration_id: &str,
+        attempt_id: &str,
+    ) -> RuntimeResult<()> {
+        if integration_id.trim() != "opencode" {
+            return Err(RuntimeError::Message(
+                "only OpenCode account sign-in attempts are supported".into(),
+            ));
+        }
+        let client = self.opencode_client().await?;
+        client
+            .cancel_oauth("opencode", attempt_id)
+            .await
+            .map_err(map_err)?;
+        Ok(())
     }
 }
 

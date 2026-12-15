@@ -2,9 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ActionLogPage, AppSnapshot, ChatSendResult, CompanionEventEnvelope, DoctorReport,
-  GuideActivation, GuideSession, GuideStartResult, LiveStartResult, ModelInfo, OpenCodeAgent,
-  OpenCodeConnectRequest, OpenCodeMessage, OpenCodeModel, OpenCodeProviders, OpenCodePromptRequest,
-  OpenCodeSession, OpenCodeStatus, PermissionGrant, PlatformCapabilities, PreviewResult,
+  GuideActivation, GuideSession, GuideStartResult, LiveStartResult, ModelInfo, OpenCodeAccounts,
+  OpenCodeAgent, OpenCodeConnectRequest, OpenCodeMessage, OpenCodeModel, OpenCodeOAuthAttempt,
+  OpenCodeOAuthStatus, OpenCodeProviders, OpenCodePromptRequest, OpenCodeSession, OpenCodeStatus,
+  PermissionGrant, PlatformCapabilities, PreviewResult,
   ProviderConfig, ProviderStatus, SessionDetail, SessionSummary, SettingsPatch,
   SettingsSnapshot, SettingsUpdateResult, VoiceDevices, VoicePushRequest, VoiceStartRequest,
   WindowMode, ConfirmationRequest, ModelRef, ChatMessage, HexStatus,
@@ -108,6 +109,19 @@ export const api = {
   // OpenCode
   opencodeStatus: () => call<OpenCodeStatus>("opencode_status"),
   opencodeConnect: (request: OpenCodeConnectRequest) => call<OpenCodeStatus>("opencode_connect", { request }),
+  opencodeAccounts: () => call<OpenCodeAccounts>("opencode_accounts"),
+  opencodeConnectKey: (integrationId: string, key: string, label?: string | null) =>
+    call<OpenCodeAccounts>("opencode_connect_key", { integrationId, key, label: label ?? null }),
+  opencodeActivateCredential: (credentialId: string) =>
+    call<OpenCodeAccounts>("opencode_activate_credential", { credentialId }),
+  opencodeRemoveCredential: (credentialId: string) =>
+    call<OpenCodeAccounts>("opencode_remove_credential", { credentialId }),
+  opencodeStartOAuth: (integrationId: string, methodId: string, label?: string | null) =>
+    call<OpenCodeOAuthAttempt>("opencode_start_oauth", { integrationId, methodId, label: label ?? null }),
+  opencodeOAuthStatus: (integrationId: string, attemptId: string) =>
+    call<OpenCodeOAuthStatus>("opencode_oauth_status", { integrationId, attemptId }),
+  opencodeCancelOAuth: (integrationId: string, attemptId: string) =>
+    call<void>("opencode_cancel_oauth", { integrationId, attemptId }),
   opencodeSessions: () => call<OpenCodeSession[]>("opencode_sessions"),
   opencodeCreateSession: (title?: string | null) => call<OpenCodeSession>("opencode_create_session", { title: title ?? null }),
   opencodeMessages: (sessionId: string) => call<OpenCodeMessage[]>("opencode_messages", { sessionId }),
@@ -116,6 +130,9 @@ export const api = {
   opencodeAgents: () => call<OpenCodeAgent[]>("opencode_agents"),
   opencodeModels: () => call<OpenCodeModel[]>("opencode_models"),
   opencodeProviders: () => call<OpenCodeProviders>("opencode_providers"),
+  // Top-center minimal status pill
+  statusBarVisible: (visible: boolean) => call<void>("status_bar_visible", { visible }),
+  statusStop: () => call<void>("status_stop"),
   // Windows / system
   toggleOverlay: () => call<WindowMode>("toggle_overlay"),
   setOverlayPinned: (pinned: boolean) => call<WindowMode>("set_overlay_pinned", { pinned }),

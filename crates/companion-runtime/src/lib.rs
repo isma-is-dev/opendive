@@ -20,7 +20,10 @@ pub use config::{
 };
 pub use hex::HexStatus;
 pub use live::{DoctorCheck, DoctorReport, DoctorVoiceStatus, LiveStartInfo};
-pub use opencode_bridge::{OpenCodeConnectRequest, OpenCodePromptInput, OpenCodeStatus};
+pub use opencode_bridge::{
+    OpenCodeAccounts, OpenCodeConnectRequest, OpenCodeOAuthAttempt, OpenCodeOAuthStatus,
+    OpenCodePromptInput, OpenCodeStatus,
+};
 pub use voice_bridge::{VoiceDevice, VoiceDevices, VoiceTurnResult};
 
 use std::collections::{BTreeMap, HashMap};

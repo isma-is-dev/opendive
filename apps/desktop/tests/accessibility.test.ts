@@ -122,9 +122,21 @@ test("keyboard, reduced-motion and screen-reader affordances are present in the 
   assert.ok(mainTs.includes('ev.key === "Escape"'), "Escape closes dialogs/overlays");
   assert.ok(mainTs.includes("isSendEnter"), "Enter-to-send keyboard handling goes through the tested helper");
   assert.ok(css.includes(".input:focus-visible"), "text inputs keep a visible keyboard focus ring");
+  assert.ok(css.includes(".composer textarea:focus-visible { outline: none"), "the chat composer textarea does not show a highlighted focus border");
   assert.ok(css.includes(".session-item.active .meta, .code-session.active .mono.faint"), "active rows use the higher-contrast muted text token");
   assert.ok(mainTs.includes('for: target.id'), "form labels are associated with their controls");
   assert.ok(!css.includes(".provider-item.disabled { opacity:"), "disabled provider cards keep text contrast instead of dimming with opacity");
+  assert.ok(!/\.status-pill \{[^}]*box-shadow:(?!\s*none)/.test(css), "the top status pill has no drop shadow");
+  assert.ok(/\.status-pill \{[^}]*border-radius:\s*999px/.test(css), "the top status bar keeps the pill/squircle rounding");
+});
+
+test("top-center status pill text and stop square meet contrast on its panel", () => {
+  const bg = parseColor("#161616");
+  assert.ok(contrast(parseColor("#f4f4f4"), bg) >= 4.5, "status label contrast");
+  assert.ok(contrast(parseColor("#a0a0a0"), bg) >= 4.5, "status detail contrast");
+  assert.ok(contrast(parseColor("#e5484d"), bg) >= 3, "red stop square non-text contrast");
+  assert.ok(mainTs.includes('class: "status-stop"') && mainTs.includes('"aria-label": "Stop"'), "stop button has an accessible name");
+  assert.ok(css.includes("box-shadow: none"), "status pill has no drop shadow");
 });
 
 test("light theme syntax highlighting stays readable on the light code background", () => {

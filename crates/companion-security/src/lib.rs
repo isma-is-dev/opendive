@@ -24,4 +24,4 @@ pub use injection::{
     has_high_severity, scan_untrusted, FindingSeverity, UntrustedContent, UntrustedSource,
 };
 pub use policy::{AuthContext, ConfirmationOutcome, PermissionEngine, PolicyConfig, SecurityError};
-pub use redact::redact_secrets;
+pub use redact::{redact_secrets, redact_secrets_and_env, redact_with_values};

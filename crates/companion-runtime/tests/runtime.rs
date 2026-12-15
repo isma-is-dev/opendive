@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use companion_computer::testing::MockPlatform;
 use companion_models::ModelProvider;
@@ -1671,4 +1671,424 @@ async fn opencode_code_mode_bridge_connects_lists_sessions_prompts_and_streams_e
     let status_again = companion.opencode_status().await;
     assert!(status_again.available);
     assert_eq!(status_again.base_url.as_deref(), Some(base_url.as_str()));
+}
+
+#[derive(Clone)]
+struct AccountsState {
+    credentials: Arc<Mutex<Vec<Value>>>,
+    connect_bodies: Arc<Mutex<Vec<Value>>>,
+    activated: Arc<Mutex<Vec<String>>>,
+    deleted: Arc<Mutex<Vec<String>>>,
+    oauth_status: Arc<Mutex<String>>,
+    oauth_cancelled: Arc<AtomicUsize>,
+    model_requests: Arc<AtomicUsize>,
+}
+
+impl AccountsState {
+    fn new() -> Self {
+        Self {
+            credentials: Arc::new(Mutex::new(vec![
+                json!({
+                    "id": "cred_personal",
+                    "integrationID": "opencode-go",
+                    "label": "Personal Go",
+                    "active": true,
+                    "value": { "type": "key", "key": "sk-personal-secret" }
+                }),
+                json!({
+                    "id": "cred_work",
+                    "integrationID": "opencode-go",
+                    "label": "Work Go",
+                    "active": false,
+                    "value": { "type": "key", "key": "sk-work-secret" }
+                }),
+                json!({
+                    "id": "cred_minimax",
+                    "integrationID": "minimax",
+                    "label": "MiniMax",
+                    "active": true,
+                    "value": { "type": "key", "key": "sk-other-secret" }
+                }),
+            ])),
+            connect_bodies: Arc::new(Mutex::new(Vec::new())),
+            activated: Arc::new(Mutex::new(Vec::new())),
+            deleted: Arc::new(Mutex::new(Vec::new())),
+            oauth_status: Arc::new(Mutex::new("pending".into())),
+            oauth_cancelled: Arc::new(AtomicUsize::new(0)),
+            model_requests: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    async fn start() -> (Self, String) {
+        let state = Self::new();
+        let app = Router::new()
+            .route("/api/info", get(mock_accounts_info))
+            .route("/api/model", get(mock_accounts_models))
+            .route("/api/integration/opencode", get(mock_integration_opencode))
+            .route("/api/integration/opencode-go", get(mock_integration_go))
+            .route("/api/integration/:id/connect/key", post(mock_connect_key))
+            .route("/api/credential", get(mock_list_credentials))
+            .route(
+                "/api/credential/:id/activate",
+                post(mock_activate_credential),
+            )
+            .route("/api/credential/:id", delete(mock_delete_credential))
+            .route(
+                "/api/integration/opencode/connect/oauth",
+                post(mock_start_oauth),
+            )
+            .route(
+                "/api/integration/opencode/connect/oauth/:attempt",
+                get(mock_oauth_status).delete(mock_cancel_oauth),
+            )
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (state, format!("http://{addr}"))
+    }
+}
+
+async fn mock_accounts_info() -> Json<Value> {
+    Json(json!({ "healthy": true, "version": "2.4.1-mock" }))
+}
+
+async fn mock_accounts_models(State(st): State<AccountsState>) -> Json<Value> {
+    st.model_requests.fetch_add(1, Ordering::SeqCst);
+    Json(json!({ "data": [
+        { "providerID": "opencode-go", "modelID": "muse-ember-1.1-free", "name": "Muse Ember 1.1 Free", "cost": [{ "input": 0, "output": 0 }], "variants": ["low", "max"] },
+        { "providerID": "opencode", "modelID": "mock-free", "name": "Mock Free", "cost": [{ "input": 0, "output": 0 }] }
+    ] }))
+}
+
+async fn mock_integration_opencode() -> Json<Value> {
+    Json(json!({
+        "location": { "directory": "mock" },
+        "data": {
+            "id": "opencode",
+            "name": "OpenCode",
+            "methods": [
+                { "type": "key", "label": "API key (service account)" },
+                { "id": "device", "type": "oauth", "label": "OpenCode account" }
+            ],
+            "connections": []
+        }
+    }))
+}
+
+async fn mock_integration_go(State(st): State<AccountsState>) -> Json<Value> {
+    let creds = st.credentials.lock().unwrap().clone();
+    let connections: Vec<Value> = creds
+        .iter()
+        .filter(|c| c["integrationID"] == "opencode-go")
+        .map(|c| {
+            json!({
+                "type": "credential",
+                "id": c["id"],
+                "label": c["label"],
+                "method": "key"
+            })
+        })
+        .collect();
+    Json(json!({
+        "location": { "directory": "mock" },
+        "data": {
+            "id": "opencode-go",
+            "name": "OpenCode Go",
+            "methods": [{ "type": "key" }],
+            "connections": connections
+        }
+    }))
+}
+
+async fn mock_connect_key(
+    State(st): State<AccountsState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<Value>,
+) -> axum::http::StatusCode {
+    use axum::http::StatusCode;
+    if id != "opencode-go" && id != "opencode" {
+        return StatusCode::NOT_FOUND;
+    }
+    st.connect_bodies
+        .lock()
+        .unwrap()
+        .push(json!({ "integration": id, "body": body.clone() }));
+    let key = body
+        .get("key")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let label = body
+        .get("label")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Linked account")
+        .to_string();
+    let mut creds = st.credentials.lock().unwrap();
+    for cred in creds.iter_mut() {
+        if cred["integrationID"] == id {
+            cred["active"] = json!(false);
+        }
+    }
+    creds.push(json!({
+        "id": "cred_linked",
+        "integrationID": id,
+        "label": label,
+        "active": true,
+        "value": {
+            "type": "key",
+            "key": key,
+            "metadata": { "secret": "must-not-leak" }
+        }
+    }));
+    StatusCode::NO_CONTENT
+}
+
+async fn mock_list_credentials(State(st): State<AccountsState>) -> Json<Value> {
+    Json(json!({ "data": st.credentials.lock().unwrap().clone() }))
+}
+
+async fn mock_activate_credential(
+    State(st): State<AccountsState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> axum::http::StatusCode {
+    use axum::http::StatusCode;
+    let mut creds = st.credentials.lock().unwrap();
+    let Some(target) = creds.iter().find(|c| c["id"] == id).cloned() else {
+        return StatusCode::NOT_FOUND;
+    };
+    let integration = target["integrationID"].clone();
+    for cred in creds.iter_mut() {
+        if cred["integrationID"] == integration {
+            cred["active"] = json!(cred["id"] == id);
+        }
+    }
+    st.activated.lock().unwrap().push(id);
+    StatusCode::NO_CONTENT
+}
+
+async fn mock_delete_credential(
+    State(st): State<AccountsState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> axum::http::StatusCode {
+    use axum::http::StatusCode;
+    let mut creds = st.credentials.lock().unwrap();
+    let before = creds.len();
+    creds.retain(|c| c["id"] != id);
+    if creds.len() == before {
+        return StatusCode::NOT_FOUND;
+    }
+    st.deleted.lock().unwrap().push(id);
+    StatusCode::NO_CONTENT
+}
+
+async fn mock_start_oauth(State(st): State<AccountsState>, Json(body): Json<Value>) -> Json<Value> {
+    *st.oauth_status.lock().unwrap() = "pending".into();
+    Json(json!({
+        "location": { "directory": "mock" },
+        "data": {
+            "attemptID": "con_mock",
+            "url": "https://opencode.ai/console/device?user_code=TEST-CODE",
+            "instructions": "Enter code: TEST-CODE",
+            "mode": "auto",
+            "time": { "created": 1, "expires": 2 },
+            "echoLabel": body.get("label").cloned().unwrap_or(Value::Null)
+        }
+    }))
+}
+
+async fn mock_oauth_status(State(st): State<AccountsState>) -> Json<Value> {
+    let status = st.oauth_status.lock().unwrap().clone();
+    let mut data = json!({
+        "status": status,
+        "time": { "created": 1, "expires": 2 }
+    });
+    if status == "failed" {
+        data["message"] = json!("device code rejected");
+    }
+    Json(json!({ "location": { "directory": "mock" }, "data": data }))
+}
+
+async fn mock_cancel_oauth(State(st): State<AccountsState>) -> axum::http::StatusCode {
+    st.oauth_cancelled.fetch_add(1, Ordering::SeqCst);
+    axum::http::StatusCode::NO_CONTENT
+}
+
+#[tokio::test]
+async fn opencode_account_linking_key_activation_removal_and_oauth() {
+    let (state, base_url) = AccountsState::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let companion = Companion::open_with_backend(
+        Some(dir.path().to_path_buf()),
+        Some(Arc::new(MockPlatform::new())),
+    )
+    .unwrap();
+    companion
+        .opencode_connect(OpenCodeConnectRequest {
+            base_url: Some(base_url),
+            password: Some("secret".into()),
+            directory: None,
+        })
+        .await
+        .unwrap();
+
+    // Initial account list: only OpenCode/OpenCode Go integrations and credential
+    // metadata (no MiniMax credential, no secret values).
+    let accounts = companion.opencode_accounts().await.unwrap();
+    assert_eq!(accounts.integrations.len(), 2);
+    assert_eq!(accounts.credentials.len(), 2);
+    let serialized = serde_json::to_string(&accounts).unwrap();
+    assert!(!serialized.contains("sk-personal-secret"));
+    assert!(!serialized.contains("sk-work-secret"));
+    assert!(!serialized.contains("sk-other-secret"));
+    assert!(!serialized.contains("cred_minimax"));
+    let opencode = accounts
+        .integrations
+        .iter()
+        .find(|i| i.id == "opencode")
+        .unwrap();
+    assert!(opencode
+        .methods
+        .iter()
+        .any(|m| m.id.as_deref() == Some("device") && m.method_type == "oauth"));
+
+    // Linking the key stores it in OpenCode (mock) and refreshes the model
+    // catalog from the connected service, exposing OpenCode Go free models.
+    let linked = companion
+        .opencode_connect_key("opencode-go", "  sk-new-secret  ", Some("  My Go  ".into()))
+        .await
+        .unwrap();
+    let bodies = state.connect_bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["integration"], "opencode-go");
+    assert_eq!(bodies[0]["body"]["key"], "sk-new-secret");
+    assert_eq!(bodies[0]["body"]["label"], "My Go");
+    let cred = linked
+        .credentials
+        .iter()
+        .find(|c| c.id == "cred_linked")
+        .expect("new credential listed");
+    assert_eq!(cred.label, "My Go");
+    assert!(cred.active);
+    assert_eq!(cred.kind.as_deref(), Some("key"));
+    let serialized = serde_json::to_string(&linked).unwrap();
+    assert!(!serialized.contains("sk-new-secret"));
+    assert!(!serialized.contains("must-not-leak"));
+
+    let models = companion.list_models(false).await;
+    let muse = models
+        .iter()
+        .find(|m| {
+            m.reference.provider == "opencode"
+                && m.reference.model == "opencode-go/muse-ember-1.1-free"
+        })
+        .expect("OpenCode Go Muse model discovered after linking");
+    assert_eq!(muse.free, Some(true));
+
+    // Validation and ownership limits.
+    assert!(companion
+        .opencode_connect_key("minimax", "sk-x", None)
+        .await
+        .is_err());
+    assert!(companion
+        .opencode_connect_key("opencode-go", "   ", None)
+        .await
+        .is_err());
+    assert!(companion
+        .opencode_activate_credential("cred_minimax")
+        .await
+        .is_err());
+    assert!(companion
+        .opencode_remove_credential("cred_minimax")
+        .await
+        .is_err());
+    assert!(state.activated.lock().unwrap().is_empty());
+    assert!(state.deleted.lock().unwrap().is_empty());
+
+    // Switch active credential.
+    let switched = companion
+        .opencode_activate_credential("cred_work")
+        .await
+        .unwrap();
+    assert_eq!(
+        state.activated.lock().unwrap().as_slice(),
+        &["cred_work".to_string()]
+    );
+    assert!(
+        switched
+            .credentials
+            .iter()
+            .find(|c| c.id == "cred_work")
+            .unwrap()
+            .active
+    );
+    assert!(
+        !switched
+            .credentials
+            .iter()
+            .find(|c| c.id == "cred_linked")
+            .unwrap()
+            .active
+    );
+
+    // Remove the linked credential.
+    let removed = companion
+        .opencode_remove_credential("cred_linked")
+        .await
+        .unwrap();
+    assert!(!removed.credentials.iter().any(|c| c.id == "cred_linked"));
+    assert_eq!(
+        state.deleted.lock().unwrap().as_slice(),
+        &["cred_linked".to_string()]
+    );
+
+    // OAuth device flow for the OpenCode account.
+    assert!(companion
+        .opencode_start_oauth("opencode-go", "device", None)
+        .await
+        .is_err());
+    assert!(companion
+        .opencode_start_oauth("opencode", "key", None)
+        .await
+        .is_err());
+    let attempt = companion
+        .opencode_start_oauth("opencode", "device", Some("Me".into()))
+        .await
+        .unwrap();
+    assert_eq!(attempt.attempt_id, "con_mock");
+    assert!(attempt.url.starts_with("https://"));
+    assert_eq!(
+        attempt.instructions.as_deref(),
+        Some("Enter code: TEST-CODE")
+    );
+    assert_eq!(
+        companion
+            .opencode_oauth_status("opencode", "con_mock")
+            .await
+            .unwrap()
+            .status,
+        "pending"
+    );
+    *state.oauth_status.lock().unwrap() = "complete".into();
+    let before = state.model_requests.load(Ordering::SeqCst);
+    let complete = companion
+        .opencode_oauth_status("opencode", "con_mock")
+        .await
+        .unwrap();
+    assert_eq!(complete.status, "complete");
+    assert!(
+        state.model_requests.load(Ordering::SeqCst) > before,
+        "completed OAuth attempt refreshes the model catalog"
+    );
+    companion
+        .opencode_cancel_oauth("opencode", "con_mock")
+        .await
+        .unwrap();
+    assert_eq!(state.oauth_cancelled.load(Ordering::SeqCst), 1);
+    assert!(companion
+        .opencode_cancel_oauth("opencode-go", "con_mock")
+        .await
+        .is_err());
 }

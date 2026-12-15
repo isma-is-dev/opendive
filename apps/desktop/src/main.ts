@@ -3,7 +3,8 @@ import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
 import {
-  clampQuestionPosition, cursorTransforms, isOnMonitor, isSendEnter, mergeDictation,
+  clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
+  isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
   monitorCssSize, normalizeHudKind, questionStatusFromDictation, resolveQuestionAnchor,
   resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
 } from "./liveHudCore";
@@ -102,6 +103,8 @@ interface ComposerCtl { get: () => string; set: (v: string) => void; focus: () =
 const state = {
   snapshot: null as T.AppSnapshot | null,
   models: [] as T.ModelInfo[],
+  opencodeAccounts: null as T.OpenCodeAccounts | null,
+  opencodeAccountsError: null as string | null,
   sessions: [] as T.SessionSummary[],
   search: "",
   view: "chat" as ViewName,
@@ -227,6 +230,7 @@ async function bootstrap(): Promise<void> {
   if (WINDOW_VIEW === "overlay") { await initOverlay(); return; }
   if (WINDOW_VIEW === "guide") { await initGuideOverlay(); return; }
   if (WINDOW_VIEW === "livehud") { await initLiveHud(); return; }
+  if (WINDOW_VIEW === "statusbar") { await initStatusBar(); return; }
   try {
     const snapshot = await snapshotWithRetry();
     state.snapshot = snapshot;
@@ -1580,6 +1584,241 @@ async function reloadAfterProviderChange(): Promise<void> {
   } catch (err) { toast(errorMessage(err), "error"); }
 }
 
+let opencodeOAuth: { integrationId: string; attemptId: string; url: string; instructions: string; status: string; message?: string | null } | null = null;
+let opencodeOAuthTimer: number | null = null;
+let opencodeAccountsLoading = false;
+
+function openCodeLang(es: string, en: string): string {
+  return getLang() === "es" ? es : en;
+}
+
+function renderOpenCodeAccountsHost(): void {
+  const host = document.getElementById("opencode-accounts-host");
+  if (host) renderOpenCodeAccountsInto(host);
+}
+
+async function refreshOpenCodeAccountsPanel(): Promise<void> {
+  if (opencodeAccountsLoading) return;
+  opencodeAccountsLoading = true;
+  try {
+    state.opencodeAccounts = await api.opencodeAccounts();
+    state.opencodeAccountsError = null;
+  } catch (err) {
+    state.opencodeAccounts = null;
+    state.opencodeAccountsError = errorMessage(err);
+  } finally {
+    opencodeAccountsLoading = false;
+  }
+  renderOpenCodeAccountsHost();
+}
+
+function clearOpenCodeOAuth(): void {
+  if (opencodeOAuthTimer !== null) { window.clearTimeout(opencodeOAuthTimer); opencodeOAuthTimer = null; }
+  opencodeOAuth = null;
+}
+
+function confirmRemoveOpenCodeCredential(cred: T.OpenCodeCredential): void {
+  const content = h("div", {},
+    h("div", { class: "modal-head" }, h("h2", {}, openCodeLang("Quitar cuenta de OpenCode", "Remove OpenCode account"))),
+    h("p", {}, openCodeLang("Se eliminará la credencial guardada en OpenCode: ", "The credential stored in OpenCode will be removed: ") + (cred.label || cred.id) + " (" + cred.integrationId + ")."),
+    h("div", { class: "modal-actions" },
+      h("button", { class: "btn", onclick: () => closeModal() }, openCodeLang("Cancelar", "Cancel")),
+      h("button", { class: "btn btn-danger", onclick: async () => {
+        closeModal();
+        try {
+          state.opencodeAccounts = await api.opencodeRemoveCredential(cred.id);
+          toast(openCodeLang("Credencial eliminada", "Credential removed"), "ok");
+          await refreshModelsUI();
+          await refreshOpenCodeAccountsPanel();
+        } catch (err) { toast(errorMessage(err), "error"); }
+      } }, openCodeLang("Quitar", "Remove")),
+    ),
+  );
+  showModal(content);
+}
+
+async function startOpenCodeOAuth(): Promise<void> {
+  clearOpenCodeOAuth();
+  try {
+    const attempt = await api.opencodeStartOAuth("opencode", "device", "OpenCode account");
+    opencodeOAuth = {
+      integrationId: "opencode",
+      attemptId: attempt.attemptId,
+      url: attempt.url,
+      instructions: attempt.instructions ?? "",
+      status: "pending",
+      message: null,
+    };
+    renderOpenCodeAccountsHost();
+    scheduleOpenCodeOAuthPoll();
+  } catch (err) { toast(errorMessage(err), "error"); }
+}
+
+function scheduleOpenCodeOAuthPoll(): void {
+  if (opencodeOAuthTimer !== null) window.clearTimeout(opencodeOAuthTimer);
+  opencodeOAuthTimer = window.setTimeout(async () => {
+    opencodeOAuthTimer = null;
+    const active = opencodeOAuth;
+    if (!active) return;
+    try {
+      const status = await api.opencodeOAuthStatus(active.integrationId, active.attemptId);
+      if (opencodeOAuth !== active) return;
+      active.status = status.status;
+      active.message = status.message ?? null;
+      renderOpenCodeAccountsHost();
+      if (status.status === "pending") { scheduleOpenCodeOAuthPoll(); return; }
+      if (status.status === "complete") {
+        clearOpenCodeOAuth();
+        toast(openCodeLang("Cuenta de OpenCode vinculada", "OpenCode account linked"), "ok");
+        await refreshModelsUI();
+        await refreshOpenCodeAccountsPanel();
+      }
+    } catch (err) {
+      if (opencodeOAuth === active) {
+        active.status = "failed";
+        active.message = errorMessage(err);
+        renderOpenCodeAccountsHost();
+      }
+    }
+  }, 2000);
+}
+
+async function cancelOpenCodeOAuth(): Promise<void> {
+  const active = opencodeOAuth;
+  clearOpenCodeOAuth();
+  if (active) {
+    try { await api.opencodeCancelOAuth(active.integrationId, active.attemptId); } catch { /* attempt may already be gone */ }
+  }
+  renderOpenCodeAccountsHost();
+}
+
+function renderOpenCodeAccountsInto(host: HTMLElement): void {
+  host.replaceChildren();
+  host.append(h("div", { class: "panel-head" },
+    h("span", { class: "eyebrow" }, openCodeLang("Cuenta de OpenCode / OpenCode Go", "OpenCode / OpenCode Go account")),
+    h("span", { class: "spacer" }),
+    h("button", { class: "btn btn-sm", onclick: () => void refreshOpenCodeAccountsPanel() }, icon("refresh", "icon icon-sm"), h("span", {}, openCodeLang("Actualizar", "Refresh"))),
+  ));
+  host.append(h("div", { class: "hint muted" }, openCodeLang(
+    "Vincula tu cuenta de OpenCode o tu suscripción OpenCode Go mediante el servicio local de OpenCode. La API key se envía una sola vez al servicio local y la guarda OpenCode; OpenDive no la almacena ni la muestra. Tras vincular, pulsa Discover para cargar los modelos de Go (p. ej. opencode/opencode-go/muse-ember-1.1-free).",
+    "Link your OpenCode account or OpenCode Go subscription through the local OpenCode service. The API key is sent once to the local service and stored by OpenCode; OpenDive never stores or displays it. After linking, click Discover to load Go models (e.g. opencode/opencode-go/muse-ember-1.1-free).",
+  )));
+  if (state.opencodeAccountsError) {
+    host.append(
+      h("div", { class: "hint", style: "color: var(--danger)" }, state.opencodeAccountsError),
+      h("div", { class: "hint muted" }, openCodeLang(
+        "Conecta el servicio OpenCode en la vista Code o ejecuta 'opencode serve' y pulsa Refresh.",
+        "Connect the OpenCode service in the Code view or run 'opencode serve', then click Refresh.",
+      )),
+    );
+    return;
+  }
+  const accounts = state.opencodeAccounts;
+  if (!accounts) {
+    host.append(h("div", { class: "hint muted" }, openCodeLang("Cargando cuentas de OpenCode…", "Loading OpenCode accounts…")));
+    return;
+  }
+  for (const integration of accounts.integrations) {
+    const isGo = integration.id === "opencode-go";
+    const creds = accounts.credentials.filter((c) => c.integrationId === integration.id);
+    const section = h("div", { class: "col", style: "gap:8px; padding:10px 0; border-top:1px solid var(--border-subtle)" },
+      h("div", { class: "row", style: "gap:8px; align-items:center" },
+        h("strong", {}, isGo ? "OpenCode Go" : openCodeLang("Cuenta OpenCode", "OpenCode account")),
+        h("span", { class: `badge${creds.length ? " badge-ok" : ""}` }, creds.length
+          ? openCodeLang("vinculada", "linked")
+          : openCodeLang("sin vincular", "not linked")),
+      ),
+      h("div", { class: "hint muted" }, isGo
+        ? openCodeLang(
+            "Suscripción OpenCode Go (API key de opencode.ai/console). Incluye modelos gratuitos de Go como Muse Ember.",
+            "OpenCode Go subscription (API key from opencode.ai/console). Includes free Go models such as Muse Ember.",
+          )
+        : openCodeLang(
+            "Inicia sesión con tu cuenta de OpenCode (flujo de dispositivo) o vincula una API key.",
+            "Sign in with your OpenCode account (device flow) or link an API key.",
+          )),
+      ...creds.map((cred) => h("div", { class: "row", style: "gap:8px; align-items:center; flex-wrap:wrap" },
+        h("span", { class: "mono" }, cred.label || cred.id),
+        cred.kind ? h("span", { class: "badge" }, cred.kind) : null,
+        cred.active ? h("span", { class: "badge badge-ok" }, openCodeLang("activa", "active")) : null,
+        h("span", { class: "spacer" }),
+        !cred.active ? h("button", { class: "btn btn-sm", onclick: async (ev: Event) => {
+          const btn = ev.currentTarget as HTMLButtonElement;
+          btn.disabled = true;
+          try {
+            state.opencodeAccounts = await api.opencodeActivateCredential(cred.id);
+            toast(openCodeLang("Cuenta activa cambiada", "Active account switched"), "ok");
+            await refreshModelsUI();
+            await refreshOpenCodeAccountsPanel();
+          } catch (err) { toast(errorMessage(err), "error"); btn.disabled = false; }
+        } }, openCodeLang("Usar", "Use")) : null,
+        h("button", { class: "btn btn-sm btn-danger", onclick: () => confirmRemoveOpenCodeCredential(cred) }, openCodeLang("Quitar", "Remove")),
+      )),
+    );
+    if (isGo) {
+      const labelInput = h("input", { class: "input", value: "", placeholder: "OpenCode Go", autocomplete: "off" }) as HTMLInputElement;
+      const keyInput = h("input", { class: "input", type: "password", value: "", placeholder: "sk-…", autocomplete: "off" }) as HTMLInputElement;
+      const connectBtn = h("button", { class: "btn btn-primary btn-sm", onclick: async () => {
+        const key = keyInput.value.trim();
+        if (!key) {
+          toast(openCodeLang("Introduce una API key de OpenCode Go", "Enter an OpenCode Go API key"), "error");
+          keyInput.focus();
+          return;
+        }
+        connectBtn.disabled = true;
+        try {
+          state.opencodeAccounts = await api.opencodeConnectKey("opencode-go", key, labelInput.value.trim() || null);
+          keyInput.value = "";
+          toast(openCodeLang("OpenCode Go vinculado", "OpenCode Go linked"), "ok");
+          await refreshModelsUI();
+          await refreshOpenCodeAccountsPanel();
+        } catch (err) { toast(errorMessage(err), "error"); connectBtn.disabled = false; }
+      } }, openCodeLang("Vincular OpenCode Go", "Link OpenCode Go"));
+      section.append(
+        h("div", { class: "form-grid" },
+          field(openCodeLang("Etiqueta", "Label"), labelInput),
+          field(openCodeLang("API key de OpenCode Go", "OpenCode Go API key"), keyInput),
+        ),
+        h("div", { class: "row", style: "gap:8px; flex-wrap:wrap; align-items:center" },
+          connectBtn,
+          h("button", { class: "btn btn-sm", onclick: () => void api.openPath("https://opencode.ai/console").catch((err) => toast(errorMessage(err), "error")) }, openCodeLang("Abrir opencode.ai/console", "Open opencode.ai/console")),
+        ),
+      );
+    }
+    if (integration.id === "opencode") {
+      const oauthMethod = integration.methods.find((method) => method.type === "oauth" && method.id === "device");
+      if (oauthMethod) {
+        if (opencodeOAuth && opencodeOAuth.integrationId === "opencode") {
+          const active = opencodeOAuth;
+          const statusLine = active.status === "pending"
+            ? openCodeLang("Esperando aprobación en el navegador…", "Waiting for browser approval…")
+            : active.status === "complete"
+              ? openCodeLang("Cuenta vinculada.", "Account linked.")
+              : (active.message || active.status);
+          section.append(h("div", { class: "col", style: "gap:6px; padding:8px; border:1px solid var(--border); border-radius: var(--radius)" },
+            h("div", { class: "hint" }, statusLine),
+            active.instructions ? h("div", { class: "mono", style: "user-select:text" }, active.instructions) : null,
+            h("div", { class: "row", style: "gap:8px; flex-wrap:wrap" },
+              h("button", { class: "btn btn-sm", onclick: () => void api.openPath(active.url).catch((err) => toast(errorMessage(err), "error")) }, openCodeLang("Abrir en el navegador", "Open in browser")),
+              active.status === "pending" ? h("button", { class: "btn btn-sm", onclick: () => void cancelOpenCodeOAuth() }, openCodeLang("Cancelar", "Cancel")) : null,
+              active.status !== "pending" ? h("button", { class: "btn btn-sm", onclick: () => { clearOpenCodeOAuth(); renderOpenCodeAccountsHost(); } }, openCodeLang("Cerrar", "Close")) : null,
+            ),
+          ));
+        } else {
+          section.append(h("div", { class: "row", style: "gap:8px; flex-wrap:wrap" },
+            h("button", { class: "btn btn-sm", onclick: () => void startOpenCodeOAuth() }, openCodeLang("Iniciar sesión con OpenCode", "Sign in with OpenCode")),
+          ));
+        }
+      }
+    }
+    host.append(section);
+  }
+  host.append(h("div", { class: "hint muted" }, openCodeLang(
+    "Modelos gratuitos de OpenCode Go disponibles tras vincular: opencode/opencode-go/muse-ember-1.1-free, subq-savant-1.4-free, beam-contributor… Selecciónalos en el selector de modelo o en Code Mode.",
+    "Free OpenCode Go models available after linking: opencode/opencode-go/muse-ember-1.1-free, subq-savant-1.4-free, beam-contributor… Pick them in the model selector or Code Mode.",
+  )));
+}
+
 function settingsModels(): HTMLElement[] {
   const snap = state.snapshot!;
   const out: HTMLElement[] = [];
@@ -1593,6 +1832,10 @@ function settingsModels(): HTMLElement[] {
       ? "Las claves API se guardan solo en tu configuración local (o se leen de variables de entorno) y nunca se escriben en los registros."
       : "API keys are stored only in your local config (or read from environment variables) and are never written to logs."),
   ));
+  const accountsHost = h("div", { id: "opencode-accounts-host", class: "panel" });
+  out.push(accountsHost);
+  renderOpenCodeAccountsInto(accountsHost);
+  void refreshOpenCodeAccountsPanel();
   for (const p of snap.providers) {
     out.push(renderProviderCard(p, snap));
   }
@@ -2352,6 +2595,86 @@ async function initLiveHud(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Minimal top-center working pill (Listening / current reasoning / stop)
+// ---------------------------------------------------------------------------
+async function initStatusBar(): Promise<void> {
+  document.documentElement.dataset.theme = "dark";
+  document.documentElement.dataset.motion = "full";
+  document.body.classList.add("status-body");
+  const mark = brandMarkSvg("status-mark");
+  const dot = h("span", { class: "status-dot", "aria-hidden": "true" });
+  const labelEl = h("span", { class: "status-label" });
+  const detailEl = h("span", { class: "status-detail" });
+  const stopBtn = h("button", {
+    class: "status-stop", type: "button", title: "Stop", "aria-label": "Stop",
+    onclick: () => void stopFromStatusBar(),
+  }, h("span", { class: "status-stop-square", "aria-hidden": "true" })) as HTMLButtonElement;
+  const pill = h("div", { class: "status-pill", role: "status", "aria-live": "polite" }, mark, dot, labelEl, detailEl, stopBtn);
+  $("#app")!.replaceChildren(pill);
+
+  let lang: "en" | "es" = "en";
+  try {
+    const snap = await snapshotWithRetry();
+    lang = snap.settings.execution.language === "es" ? "es" : "en";
+    setLang(lang);
+  } catch { /* keep default */ }
+  const labels = () => ({
+    listening: lang === "es" ? "Escuchando" : "Listening",
+    thinking: lang === "es" ? "Pensando" : "Thinking",
+    working: lang === "es" ? "Trabajando" : "Working",
+    stop: lang === "es" ? "Detener" : "Stop",
+  });
+  stopBtn.title = labels().stop;
+  stopBtn.setAttribute("aria-label", labels().stop);
+
+  let tracker = initialStatusTracker();
+  let visible = false;
+  let hideTimer: number | null = null;
+  function render(): void {
+    const snap = deriveStatus(tracker);
+    if (snap.active) {
+      if (hideTimer !== null) { window.clearTimeout(hideTimer); hideTimer = null; }
+      pill.dataset.mode = snap.mode;
+      const L = labels();
+      labelEl.textContent = snap.mode === "listening" ? L.listening : snap.mode === "thinking" ? L.thinking : L.working;
+      detailEl.textContent = snap.detail;
+      detailEl.style.display = snap.detail ? "" : "none";
+      pill.classList.add("visible");
+      if (!visible) {
+        visible = true;
+        void api.statusBarVisible(true).catch(() => { visible = false; });
+      }
+    } else {
+      if (hideTimer !== null) { window.clearTimeout(hideTimer); hideTimer = null; }
+      pill.classList.remove("visible");
+      if (visible) {
+        visible = false;
+        void api.statusBarVisible(false).catch(() => { visible = true; });
+      }
+    }
+  }
+  async function stopFromStatusBar(): Promise<void> {
+    // Optimistically clear the pill; the backend cancellations emit events too.
+    tracker = reduceStatusEvent(tracker, { type: "emergency_stop", active: true });
+    render();
+    try { await api.statusStop(); } catch { /* ignore */ }
+  }
+  await onEvent((envelope) => {
+    const ev = envelope.event as any;
+    if (!ev) return;
+    tracker = reduceStatusEvent(tracker, ev);
+    render();
+  });
+  // Exposed for automated UI smoke checks (CDP) and debugging.
+  (window as any).__opendiveStatus = {
+    tracker: () => tracker,
+    snapshot: () => deriveStatus(tracker),
+    lastVisible: () => visible,
+  };
+  render();
+}
+
+// ---------------------------------------------------------------------------
 // Guide overlay window (transparent, click-through, created per monitor)
 // ---------------------------------------------------------------------------
 async function initGuideOverlay(): Promise<void> {
@@ -2483,6 +2806,30 @@ window.addEventListener("keydown", (ev) => {
     switchView("live");
   }
 });
+let lastEscapeAt: number | null = null;
+async function doubleEscapeStop(): Promise<void> {
+  try {
+    await api.emergencyStop();
+    await Promise.allSettled([api.cancelLive(), api.stopGuide(), api.voiceStop(), api.dictationCancel()]);
+    toast(getLang() === "es" ? "Emergencia: todo detenido (Esc ×2)" : "Emergency: everything stopped (Esc ×2)", "ok");
+  } catch (err) { toast(errorMessage(err), "error"); }
+}
+// Kill switch: pressing Esc twice within one second stops everything
+// (adapted from Freefall's double-Esc kill switch). Capture phase so it works
+// even when a modal or input is focused; the single Esc behaviour is unchanged.
+window.addEventListener("keydown", (ev) => {
+  if (WINDOW_VIEW !== "main" && WINDOW_VIEW !== "overlay") return;
+  if (ev.key !== "Escape" || ev.repeat || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
+  const now = performance.now();
+  if (isDoubleEscape(lastEscapeAt, now)) {
+    lastEscapeAt = null;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    void doubleEscapeStop();
+    return;
+  }
+  lastEscapeAt = now;
+}, true);
 if (window.matchMedia) {
   window.matchMedia("(prefers-color-scheme: light)").addEventListener?.("change", () => {
     if (state.snapshot?.settings.execution.theme === "system") applyAppearance();

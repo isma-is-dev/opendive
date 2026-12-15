@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import {
   clampQuestionPosition,
   cursorTransforms,
+  clampStatusDetail,
+  deriveStatus,
+  initialStatusTracker,
+  isDoubleEscape,
   isOnMonitor,
+  reduceStatusEvent,
   isSendEnter,
   mergeDictation,
   monitorCssSize,
@@ -143,4 +148,82 @@ test("HUD kind labels replace underscores and fall back to action", () => {
   assert.equal(normalizeHudKind("click"), "click");
   assert.equal(normalizeHudKind(""), "action");
   assert.equal(normalizeHudKind(null), "action");
+});
+
+test("double Escape within one second triggers the kill switch", () => {
+  assert.equal(isDoubleEscape(null, 1000), false);
+  assert.equal(isDoubleEscape(1000, 1000), true);
+  assert.equal(isDoubleEscape(1000, 1500), true);
+  assert.equal(isDoubleEscape(1000, 2000), true);
+  assert.equal(isDoubleEscape(1000, 2001), false);
+  assert.equal(isDoubleEscape(2000, 1500), false, "clock going backwards does not trigger");
+});
+
+test("status tracker shows Listening for voice/dictation and clears when done", () => {
+  let s = initialStatusTracker();
+  assert.equal(deriveStatus(s).active, false);
+  s = reduceStatusEvent(s, { type: "dictation", active: true, partial: "hola" });
+  assert.deepEqual(deriveStatus(s), { active: true, mode: "listening", detail: "hola" });
+  s = reduceStatusEvent(s, { type: "dictation", active: true, partial: "" });
+  assert.deepEqual(deriveStatus(s), { active: true, mode: "listening", detail: "" });
+  s = reduceStatusEvent(s, { type: "dictation", active: false });
+  assert.equal(deriveStatus(s).active, false);
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "state_changed", state: "listening" } });
+  assert.equal(deriveStatus(s).mode, "listening");
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "partial_transcript", text: "abre" } });
+  assert.equal(deriveStatus(s).detail, "abre");
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "state_changed", state: "idle" } });
+  assert.equal(deriveStatus(s).active, false);
+});
+
+test("status tracker shows streaming reasoning/answer text and hides on completion", () => {
+  let s = initialStatusTracker();
+  s = reduceStatusEvent(s, { type: "message_started", role: "user" });
+  assert.equal(deriveStatus(s).active, false, "user messages do not start the working pill");
+  s = reduceStatusEvent(s, { type: "message_started", role: "assistant", model: "opencode/opencode-go/muse-ember-1.1-free" });
+  assert.deepEqual(deriveStatus(s), { active: true, mode: "thinking", detail: "opencode/opencode-go/muse-ember-1.1-free" });
+  s = reduceStatusEvent(s, { type: "message_delta", delta: "Buscando " });
+  s = reduceStatusEvent(s, { type: "message_delta", delta: "la carpeta" });
+  assert.equal(deriveStatus(s).detail, "Buscando la carpeta");
+  s = reduceStatusEvent(s, { type: "message_completed" });
+  assert.equal(deriveStatus(s).active, false);
+  assert.equal(deriveStatus(s).detail, "");
+});
+
+test("status tracker follows Live task state, proposed actions and progress notes", () => {
+  let s = initialStatusTracker();
+  s = reduceStatusEvent(s, { type: "task_created", task: { id: "t1" } });
+  assert.equal(deriveStatus(s).mode, "working");
+  s = reduceStatusEvent(s, { type: "task_state_changed", state: "executing", detail: "planning next step" });
+  assert.equal(deriveStatus(s).detail, "planning next step");
+  s = reduceStatusEvent(s, { type: "task_action_proposed", summary: "Abrir Notepad" });
+  assert.equal(deriveStatus(s).detail, "Abrir Notepad");
+  s = reduceStatusEvent(s, { type: "task_progress", note: "Leyendo la pantalla" });
+  assert.equal(deriveStatus(s).detail, "Leyendo la pantalla");
+  s = reduceStatusEvent(s, { type: "agent_cursor", active: true, kind: "click", label: "Click Guardar" });
+  assert.equal(deriveStatus(s).detail, "Click Guardar");
+  s = reduceStatusEvent(s, { type: "task_finished", state: "completed" });
+  assert.equal(deriveStatus(s).active, false);
+});
+
+test("status tracker prioritises listening over thinking/working and clears on emergency stop", () => {
+  let s = initialStatusTracker();
+  s = reduceStatusEvent(s, { type: "message_started", role: "assistant" });
+  s = reduceStatusEvent(s, { type: "message_delta", delta: "pensando" });
+  s = reduceStatusEvent(s, { type: "dictation", active: true, partial: "dime" });
+  assert.equal(deriveStatus(s).mode, "listening");
+  s = reduceStatusEvent(s, { type: "dictation", active: false });
+  assert.equal(deriveStatus(s).mode, "thinking");
+  s = reduceStatusEvent(s, { type: "task_created" });
+  s = reduceStatusEvent(s, { type: "emergency_stop", active: true });
+  assert.equal(deriveStatus(s).active, false);
+});
+
+test("status detail collapses whitespace and keeps the latest tail", () => {
+  assert.equal(clampStatusDetail("  hola\n\nmundo  "), "hola mundo");
+  const long = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const clamped = clampStatusDetail(long, 10);
+  assert.equal(clamped.length, 10);
+  assert.ok(clamped.startsWith("…"));
+  assert.ok(clamped.endsWith("9"));
 });

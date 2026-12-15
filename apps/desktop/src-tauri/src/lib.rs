@@ -14,7 +14,8 @@ use companion_protocol::{
 };
 use companion_runtime::{
     ActionLogEntry, ChatSendRequest, Companion, DoctorReport, HexStatus, LiveStartInfo,
-    OpenCodeConnectRequest, OpenCodePromptInput, OpenCodeStatus, PreviewResult, SettingsPatch,
+    OpenCodeAccounts, OpenCodeConnectRequest, OpenCodeOAuthAttempt, OpenCodeOAuthStatus,
+    OpenCodePromptInput, OpenCodeStatus, PreviewResult, SettingsPatch,
     SettingsSnapshot,
 };
 use serde::{Deserialize, Serialize};
@@ -145,7 +146,8 @@ fn default_voice_mode() -> String {
 }
 
 fn err_str(err: impl std::fmt::Display) -> String {
-    err.to_string()
+    // Never surface echoed API keys/tokens in UI error toasts.
+    companion_security::redact_secrets_and_env(&err.to_string())
 }
 
 fn parse_mode(raw: &str) -> VoiceMode {
@@ -740,6 +742,89 @@ async fn opencode_connect(
 }
 
 #[tauri::command]
+async fn opencode_accounts(state: State<'_, AppState>) -> Result<OpenCodeAccounts, String> {
+    state.companion.opencode_accounts().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_connect_key(
+    state: State<'_, AppState>,
+    integration_id: String,
+    key: String,
+    label: Option<String>,
+) -> Result<OpenCodeAccounts, String> {
+    state
+        .companion
+        .opencode_connect_key(&integration_id, &key, label)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_activate_credential(
+    state: State<'_, AppState>,
+    credential_id: String,
+) -> Result<OpenCodeAccounts, String> {
+    state
+        .companion
+        .opencode_activate_credential(&credential_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_remove_credential(
+    state: State<'_, AppState>,
+    credential_id: String,
+) -> Result<OpenCodeAccounts, String> {
+    state
+        .companion
+        .opencode_remove_credential(&credential_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_start_oauth(
+    state: State<'_, AppState>,
+    integration_id: String,
+    method_id: String,
+    label: Option<String>,
+) -> Result<OpenCodeOAuthAttempt, String> {
+    state
+        .companion
+        .opencode_start_oauth(&integration_id, &method_id, label)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_oauth_status(
+    state: State<'_, AppState>,
+    integration_id: String,
+    attempt_id: String,
+) -> Result<OpenCodeOAuthStatus, String> {
+    state
+        .companion
+        .opencode_oauth_status(&integration_id, &attempt_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_cancel_oauth(
+    state: State<'_, AppState>,
+    integration_id: String,
+    attempt_id: String,
+) -> Result<(), String> {
+    state
+        .companion
+        .opencode_cancel_oauth(&integration_id, &attempt_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
 async fn opencode_sessions(
     state: State<'_, AppState>,
 ) -> Result<Vec<companion_opencode::OpenCodeSession>, String> {
@@ -1028,6 +1113,91 @@ async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
     labels.clone()
 }
 
+const STATUS_BAR_LABEL: &str = "statusbar";
+const STATUS_BAR_WIDTH: f64 = 460.0;
+const STATUS_BAR_HEIGHT: f64 = 52.0;
+const STATUS_BAR_TOP_MARGIN: f64 = 8.0;
+
+/// Create (once) the minimal top-center working pill window on the primary
+/// monitor. It stays transparent and click-through while idle and becomes
+/// interactive (stop button) only while a task/response is active.
+async fn ensure_status_bar_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(w) = app.get_webview_window(STATUS_BAR_LABEL) {
+        return Some(w);
+    }
+    let state = app.state::<AppState>();
+    let companion = state.companion.clone();
+    let monitors = companion.backend().monitors().await.unwrap_or_default();
+    let monitor = monitors
+        .iter()
+        .find(|m| m.is_primary)
+        .or_else(|| monitors.first());
+    let (mx, my, mw, scale) = monitor
+        .map(|m| {
+            (
+                m.bounds.x,
+                m.bounds.y,
+                m.bounds.width,
+                m.scale_factor.max(0.1),
+            )
+        })
+        .unwrap_or((0, 0, 1920, 1.0));
+    let builder = WebviewWindowBuilder::new(
+        app,
+        STATUS_BAR_LABEL,
+        WebviewUrl::App("index.html?view=statusbar".into()),
+    )
+    .title("OpenDive Status")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .resizable(false)
+    .focused(false)
+    .visible(false);
+    match builder.build() {
+        Ok(w) => {
+            let phys_w = (STATUS_BAR_WIDTH * scale).round() as i32;
+            let phys_h = (STATUS_BAR_HEIGHT * scale).round() as i32;
+            let x = mx + ((mw - phys_w) / 2).max(0);
+            let y = my + (STATUS_BAR_TOP_MARGIN * scale).round() as i32;
+            let _ = w.set_size(PhysicalSize::new(phys_w.max(1) as u32, phys_h.max(1) as u32));
+            let _ = w.set_position(PhysicalPosition::new(x, y));
+            let _ = w.set_ignore_cursor_events(true);
+            let _ = w.show();
+            Some(w)
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "could not create status bar window");
+            None
+        }
+    }
+}
+
+#[tauri::command]
+async fn status_bar_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+    if let Some(w) = ensure_status_bar_window(&app).await {
+        // Interactive only while the pill is visible; click-through when idle.
+        w.set_ignore_cursor_events(!visible)
+            .map_err(err_str)?;
+    }
+    Ok(())
+}
+
+/// Red stop button in the status pill: cancel whatever is running without
+/// latching the global emergency stop (chat stream, Live task, Guide, voice
+/// and dictation are stopped through the same runtime cancellation paths).
+#[tauri::command]
+async fn status_stop(state: State<'_, AppState>) -> Result<(), String> {
+    state.companion.cancel_all_chat_generations().await;
+    let _ = state.companion.cancel_live().await;
+    let _ = state.companion.stop_guide().await;
+    let _ = state.companion.voice_stop().await;
+    let _ = state.companion.dictation_cancel().await;
+    Ok(())
+}
+
 async fn sync_hud_windows(app: &AppHandle, _show: bool) {
     // The HUD windows stay alive (transparent and click-through) once created;
     // the webview hides its cursor, caption and question when tasks end.
@@ -1212,6 +1382,7 @@ pub fn run() {
                 let preload_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     ensure_hud_windows(&preload_handle).await;
+                    ensure_status_bar_window(&preload_handle).await;
                 });
             }
 
@@ -1330,6 +1501,15 @@ pub fn run() {
             voice_devices,
             opencode_status,
             opencode_connect,
+            opencode_accounts,
+            opencode_connect_key,
+            opencode_activate_credential,
+            opencode_remove_credential,
+            opencode_start_oauth,
+            opencode_oauth_status,
+            opencode_cancel_oauth,
+            status_bar_visible,
+            status_stop,
             opencode_sessions,
             opencode_create_session,
             opencode_messages,
@@ -1464,5 +1644,6 @@ mod tests {
         assert!(capability.contains("\"live-*\""), "capability: {capability}");
         assert!(capability.contains("\"main\""));
         assert!(capability.contains("\"overlay\""));
+        assert!(capability.contains("\"statusbar\""));
     }
 }

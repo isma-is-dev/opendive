@@ -64,6 +64,20 @@ before redistribution):
   separate repository and weight licenses (some AGPL/commercial differences —
   see `docs/research/visual-perception-and-benchmarks.md`); none are bundled.
 
+## Design ideas adapted from Freefall (MIT)
+
+[Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar is
+MIT-licensed. OpenDive reimplemented three ideas from it in its own code (no
+Freefall source files are copied verbatim):
+
+- password/secure fields never expose their values in the Windows UI
+  Automation tree (`crates/companion-windows`);
+- broader credential redaction rules (Authorization schemes, query-string keys,
+  JWTs) plus exact secret-environment scrubbing, applied at UI/CLI error
+  boundaries (`crates/companion-security/src/redact.rs`);
+- double-Esc kill switch within one second in the main/overlay windows
+  (`apps/desktop`); a global OS keyboard hook is not implemented yet.
+
 ## Trademarks and independence
 
 OpenDive is an independent community project. It is not affiliated with,

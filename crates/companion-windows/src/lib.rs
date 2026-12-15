@@ -1083,6 +1083,16 @@ fn patterns_of(element: &IUIAutomationElement) -> Vec<String> {
     out
 }
 
+/// Privacy rule: password/secure field values are never read or exposed.
+/// (Idea ported from Freefall's UIA privacy mapping, MIT.)
+fn non_password_value(is_password: bool, value: Option<String>) -> Option<String> {
+    if is_password {
+        None
+    } else {
+        value
+    }
+}
+
 fn node_from_element(element: &IUIAutomationElement, depth: u32) -> AxNode {
     let control_type = unsafe { element.CurrentControlType() }
         .map(|c| c.0)
@@ -1110,11 +1120,20 @@ fn node_from_element(element: &IUIAutomationElement, depth: u32) -> AxNode {
         .map(bstr_string)
         .ok()
         .filter(|s| !s.is_empty());
-    let value =
+    let is_password = unsafe { element.CurrentIsPassword() }
+        .map(bool_ok)
+        .unwrap_or(false);
+    let read_value =
         unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
             .ok()
             .and_then(|pattern| unsafe { pattern.CurrentValue() }.ok())
             .map(bstr_string);
+    let value = non_password_value(is_password, read_value);
+    let mut patterns = patterns_of(element);
+    if is_password {
+        // Do not advertise value patterns for password fields either.
+        patterns.retain(|pattern| pattern != "value");
+    }
     AxNode {
         runtime_id: runtime_id_of(element),
         role: role_name_from_control_type(control_type),
@@ -1136,7 +1155,7 @@ fn node_from_element(element: &IUIAutomationElement, depth: u32) -> AxNode {
             .map(bool_ok)
             .unwrap_or(false),
         depth,
-        patterns: patterns_of(element),
+        patterns,
     }
 }
 
@@ -2287,6 +2306,15 @@ mod tests {
         let ids = vec![1, -2, 3, 0, 999];
         assert_eq!(decode_runtime_id(&encode_runtime_id(&ids)), ids);
         assert_eq!(decode_runtime_id(" 1, x, ,3 "), vec![1, 3]);
+    }
+
+    #[test]
+    fn password_fields_never_expose_values() {
+        assert_eq!(non_password_value(true, Some("hunter2".into())), None);
+        assert_eq!(
+            non_password_value(false, Some("visible".into())),
+            Some("visible".to_string())
+        );
     }
 
     #[test]

@@ -113,6 +113,14 @@ export interface OpenCodeAgent { name: string; id?: string | null; description?:
 export interface OpenCodeModel { providerId: string; modelId: string; name?: string; free: boolean; variants: string[]; }
 export interface OpenCodeProviders { providers: { id: string; name: string; models: { id: string; name?: string | null }[] }[]; default?: { providerId: string; modelId: string } | null; }
 export interface OpenCodeMessage { id: string; role: string; text: string; parts: unknown[]; }
+export interface OpenCodeIntegrationMethod { id?: string | null; type: string; label?: string | null; names: string[]; }
+export interface OpenCodeIntegrationConnection { id: string; label: string; method?: string | null; }
+export interface OpenCodeIntegration { id: string; name: string; methods: OpenCodeIntegrationMethod[]; connections: OpenCodeIntegrationConnection[]; }
+export interface OpenCodeCredential { id: string; integrationId: string; label: string; active: boolean; kind?: string | null; }
+export interface OpenCodeAccounts { integrations: OpenCodeIntegration[]; credentials: OpenCodeCredential[]; }
+export interface OpenCodeAttemptTime { created?: number | null; expires?: number | null; }
+export interface OpenCodeOAuthAttempt { attemptId: string; url: string; instructions?: string | null; mode?: string | null; time?: OpenCodeAttemptTime | null; }
+export interface OpenCodeOAuthStatus { status: string; message?: string | null; time?: OpenCodeAttemptTime | null; }
 export interface AppSnapshot {
   settings: SettingsSnapshot; session?: SessionDetail | null; sessions: SessionSummary[];
   models: ModelInfo[]; providers: ProviderStatus[]; platform: PlatformCapabilities;

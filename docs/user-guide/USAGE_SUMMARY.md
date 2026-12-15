@@ -24,6 +24,15 @@ Spanish summary follows at the end.
 - Provider cards now show and edit the real configuration (base URL, API key
   environment variable, optional inline key, default model, enabled and remote
   authorization). Leaving the API key field blank keeps the stored key.
+- **OpenCode / OpenCode Go account (Settings → Models):** the "OpenCode /
+  OpenCode Go account" panel reads linked accounts from the local OpenCode
+  service (credential metadata only; keys are never shown or stored by
+  OpenDive). Paste an OpenCode Go API key (from opencode.ai/console) and click
+  **Link OpenCode Go**, or use **Sign in with OpenCode** for the device OAuth
+  flow. You can switch the active credential (**Use**) or remove one
+  (**Remove**). After linking, **Discover** loads OpenCode Go models such as
+  `opencode/opencode-go/muse-ember-1.1-free` into the model selector and Code
+  Mode.
 - Every OpenDive request through OpenCode creates a **temporary session bound
   to the chosen model and with all OpenCode-native tools denied**
   (`permissions: deny * *`), forwards text deltas, bridges OpenDive's own Live
@@ -31,6 +40,18 @@ Spanish summary follows at the end.
   finished. In the Offline profile models marked remote are refused.
 - Free-tier quota belongs to OpenCode. If you see "Free usage limit reached",
   switch to another model/provider or wait for the quota to reset.
+
+## 2b. Minimal top-center working pill
+
+While OpenDive is working, a small floating pill appears centered at the very
+top of the primary screen (no drop shadow, pill/squircle rounded corners,
+click-through while idle): brand mark + pulse + state (**Listening**,
+**Thinking** or **Working**) + the current reasoning/action detail (streamed
+reply tail, model name, Live action summary, progress note or guide step) +
+a **red square stop button** that cancels the active chat reply, Live task,
+Guide, voice or dictation. It hides immediately when work finishes. The chat
+composer text box itself shows no highlighted focus border/ring; other inputs
+keep their accessibility focus ring.
 
 ## 3. Live Mode: floating cursor, screen analysis and spoken questions
 
@@ -89,6 +110,12 @@ its live status (running/installed/version).
 - `Alt+Space` toggle overlay.
 - `Ctrl+K` search chats, `Ctrl+N` new chat.
 - `Ctrl+Shift+E` emergency stop, `Ctrl+Shift+L` Live view.
+- **Esc twice within one second** (main or overlay window focused) triggers the
+  emergency stop and cancels Live/Guide/voice/dictation. A single Esc keeps
+  its normal behaviour (close modal, leave a view, hide overlay).
+- Privacy: Windows accessibility tree reads never return password/secure field
+  values; error messages are scrubbed of API keys/tokens (including echoed
+  Authorization headers, query keys and JWTs).
 
 ## 6. Verified in this milestone (Windows 11)
 
@@ -99,6 +126,14 @@ its live status (running/installed/version).
   frame handling and deterministic move-pointer parsing.
 - Release NSIS installer built and launched; frontend `tsc` + Vite build
   clean.
+- OpenCode Go account linking verified live in the desktop app against the
+  local OpenCode V2 service: Settings → Models shows the stored OpenCode Go
+  credentials, Discover loads the Go catalog and the free model
+  `opencode/opencode-go/muse-ember-1.1-free` replied "hola-muse-go" in chat.
+- Safety/privacy adaptations from Freefall (MIT): password fields never read in
+  Windows UIA, stronger secret redaction at Tauri/CLI/OpenCode error boundaries
+  and the Esc×2 kill switch; covered by unit tests (`cargo test --workspace`,
+  `npm test` 24 pass) and recorded in `THIRD_PARTY_NOTICES.md`.
 - Real desktop checks: deterministic `mueve el ratón a 780,420` moved the real
   cursor from 518,362 to 780,420 in 167 ms while the HUD showed the cursor at
   the target with the move caption, ripple and ✓; `lee lo que aparece en

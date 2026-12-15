@@ -151,6 +151,16 @@ export function resultMatchesAction(
 }
 
 /** Enter sends; Shift+Enter inserts a newline; IME composition never sends. */
+/** Double-Esc kill switch window (Freefall-style): second Esc within 1 s stops everything. */
+export const DOUBLE_ESCAPE_WINDOW_MS = 1000;
+export function isDoubleEscape(
+  previousEscapeAt: number | null,
+  now: number,
+  windowMs = DOUBLE_ESCAPE_WINDOW_MS,
+): boolean {
+  return previousEscapeAt !== null && now >= previousEscapeAt && now - previousEscapeAt <= windowMs;
+}
+
 export function isSendEnter(key: string, shiftKey: boolean, isComposing: boolean): boolean {
   return key === "Enter" && !shiftKey && !isComposing;
 }
@@ -163,4 +173,185 @@ export function mergeDictation(base: string, addition: string): string {
 
 export function normalizeHudKind(kind: string | null | undefined): string {
   return (kind || "action").replace(/_/g, " ");
+}
+
+// ---------------------------------------------------------------------------
+// Minimal top-center working status pill ("Listening" / reasoning / stop)
+// ---------------------------------------------------------------------------
+
+export interface StatusTracker {
+  listening: boolean;
+  listeningDetail: string;
+  chatStreaming: boolean;
+  chatHasText: boolean;
+  taskActive: boolean;
+  guideActive: boolean;
+  detail: string;
+}
+
+export interface StatusSnapshot {
+  active: boolean;
+  mode: "listening" | "thinking" | "working";
+  detail: string;
+}
+
+export function initialStatusTracker(): StatusTracker {
+  return {
+    listening: false,
+    listeningDetail: "",
+    chatStreaming: false,
+    chatHasText: false,
+    taskActive: false,
+    guideActive: false,
+    detail: "",
+  };
+}
+
+/** Keep the tail of live reasoning text, collapsed to a single line. */
+export function clampStatusDetail(text: string, max = 72): string {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  return "…" + clean.slice(-(max - 1));
+}
+
+export function deriveStatus(state: StatusTracker): StatusSnapshot {
+  if (state.listening) {
+    return { active: true, mode: "listening", detail: clampStatusDetail(state.listeningDetail) };
+  }
+  if (state.chatStreaming) {
+    return { active: true, mode: "thinking", detail: clampStatusDetail(state.detail) };
+  }
+  if (state.taskActive || state.guideActive) {
+    return { active: true, mode: "working", detail: clampStatusDetail(state.detail) };
+  }
+  return { active: false, mode: "working", detail: "" };
+}
+
+/**
+ * Reduce a CompanionEvent (the deserialized camelCase event payload) into the
+ * minimal status shown in the top-center pill. Pure so it is unit-tested.
+ */
+export function reduceStatusEvent(prev: StatusTracker, ev: any): StatusTracker {
+  if (!ev || typeof ev.type !== "string") return prev;
+  const next: StatusTracker = { ...prev };
+  switch (ev.type) {
+    case "dictation": {
+      next.listening = Boolean(ev.active);
+      next.listeningDetail = ev.active ? String(ev.partial ?? "") : "";
+      break;
+    }
+    case "voice": {
+      const inner = ev.event ?? {};
+      if (inner.type === "state_changed") {
+        const listening = inner.state === "listening" || inner.state === "capturing";
+        next.listening = listening;
+        if (!listening) next.listeningDetail = "";
+      } else if (inner.type === "partial_transcript") {
+        next.listening = true;
+        next.listeningDetail = String(inner.text ?? "");
+      } else if (inner.type === "final_transcript") {
+        next.listening = false;
+        next.listeningDetail = "";
+      } else if (inner.type === "speech_started") {
+        next.listeningDetail = "";
+      }
+      break;
+    }
+    case "message_started": {
+      if (String(ev.role ?? "").toLowerCase() === "assistant") {
+        next.chatStreaming = true;
+        next.chatHasText = false;
+        const m: any = ev.model;
+        next.detail = typeof m === "string"
+          ? m
+          : m && typeof m === "object"
+            ? [m.provider ?? m.providerId, m.model ?? m.modelId].filter(Boolean).join("/")
+            : "";
+      }
+      break;
+    }
+    case "message_delta": {
+      if (next.chatStreaming) {
+        const delta = String(ev.delta ?? "");
+        next.detail = (next.chatHasText ? next.detail + delta : delta).slice(-240);
+        next.chatHasText = next.chatHasText || delta.length > 0;
+      }
+      break;
+    }
+    case "message_completed":
+    case "message_failed":
+    case "generation_cancelled": {
+      next.chatStreaming = false;
+      next.chatHasText = false;
+      if (!next.taskActive) next.detail = "";
+      break;
+    }
+    case "task_created": {
+      next.taskActive = true;
+      break;
+    }
+    case "task_state_changed": {
+      const state = String(ev.state ?? "");
+      if (["completed", "failed", "cancelled"].includes(state)) {
+        next.taskActive = false;
+        if (!next.chatStreaming) next.detail = "";
+      } else {
+        next.taskActive = true;
+        if (typeof ev.detail === "string" && ev.detail.trim()) next.detail = ev.detail;
+      }
+      break;
+    }
+    case "task_progress": {
+      next.taskActive = true;
+      if (typeof ev.note === "string" && ev.note.trim()) next.detail = ev.note;
+      break;
+    }
+    case "task_action_proposed": {
+      next.taskActive = true;
+      if (typeof ev.summary === "string" && ev.summary.trim()) next.detail = ev.summary;
+      break;
+    }
+    case "agent_cursor": {
+      if (ev.active) {
+        next.taskActive = true;
+        const label = String(ev.label ?? ev.kind ?? "").trim();
+        if (label) next.detail = label;
+      }
+      break;
+    }
+    case "task_finished": {
+      next.taskActive = false;
+      if (!next.chatStreaming) next.detail = "";
+      break;
+    }
+    case "guide_updated": {
+      const guide = ev.guide;
+      if (guide) {
+        next.guideActive = true;
+        const steps = Array.isArray(guide.steps) ? guide.steps : [];
+        const current = steps.find((s: any) => s && s.status === "active") ?? steps.find((s: any) => s && s.status !== "done");
+        const text = current?.instruction ?? current?.title ?? guide.instruction ?? "";
+        if (text) next.detail = String(text);
+      } else {
+        next.guideActive = false;
+        if (!next.chatStreaming && !next.taskActive) next.detail = "";
+      }
+      break;
+    }
+    case "emergency_stop": {
+      if (ev.active) {
+        next.listening = false;
+        next.listeningDetail = "";
+        next.chatStreaming = false;
+        next.chatHasText = false;
+        next.taskActive = false;
+        next.guideActive = false;
+        next.detail = "";
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  return next;
 }
