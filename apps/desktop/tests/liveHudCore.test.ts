@@ -13,6 +13,7 @@ import {
   mergeDictation,
   monitorCssSize,
   normalizeHudKind,
+  normalizeMicLevel,
   questionStatusFromDictation,
   resolveQuestionAnchor,
   resultMatchesAction,
@@ -246,4 +247,13 @@ test("status tracker keeps Listening during continuous voice turns and shows par
   assert.equal(deriveStatus(s).active, true);
   s = reduceStatusEvent(s, { type: "voice", event: { type: "state_changed", state: "idle", mode: "hands_free" } });
   assert.equal(deriveStatus(s).active, false);
+});
+
+
+test("microphone level normalization maps silence and speech sensibly", () => {
+  assert.equal(normalizeMicLevel(0), 0);
+  assert.equal(normalizeMicLevel(Number.NaN), 0);
+  assert.ok(normalizeMicLevel(0.02) > 0.15 && normalizeMicLevel(0.02) < 0.75);
+  assert.equal(normalizeMicLevel(0.5), 1);
+  assert.equal(normalizeMicLevel(2), 1);
 });

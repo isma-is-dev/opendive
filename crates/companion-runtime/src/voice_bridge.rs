@@ -742,7 +742,7 @@ async fn voice_capture_loop(
             frame = rx.recv() => {
                 let Some(frame) = frame else { break };
                 level_counter += 1;
-                if level_counter >= 12 {
+                if level_counter >= 2 {
                     level_counter = 0;
                     let level = companion_voice::rms(&frame);
                     events.publish_voice(VoiceEvent::AudioLevel { rms: level, peak: level.min(1.0) });

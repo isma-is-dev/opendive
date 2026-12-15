@@ -24,7 +24,7 @@ use crate::pcm::rms;
 
 /// Detector configuration. See [`VadConfig::default`] for the defaults:
 /// 16 kHz, 20 ms frames, absolute threshold −38 dBFS, adaptive floor with a
-/// 12 dB margin, 100 ms minimum speech, 400 ms hangover, 30 s maximum
+/// 12 dB margin, 100 ms minimum speech, 1200 ms hangover, 30 s maximum
 /// segment.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VadConfig {
@@ -49,7 +49,7 @@ impl Default for VadConfig {
             adaptive_noise_floor: true,
             noise_margin_db: 12.0,
             speech_start_ms: 100,
-            hangover_ms: 400,
+            hangover_ms: 1200,
             max_speech_ms: 30000,
         }
     }
@@ -242,7 +242,7 @@ mod tests {
         let mut vad = EnergyVad::new(VadConfig::default());
         let events = feed(&mut vad, &tone(0.5, 50)); // 1 s loud tone
         assert_eq!(events, vec![VadEvent::SpeechStart]);
-        let events = feed(&mut vad, &silence(50)); // 1 s silence
+        let events = feed(&mut vad, &silence(70)); // 1.4 s silence > 1.2 s hangover
         assert_eq!(events.len(), 1);
         match events[0] {
             VadEvent::SpeechEnd { duration_ms } => {
@@ -291,9 +291,9 @@ mod tests {
         let mut events = Vec::new();
         events.extend(feed(&mut vad, &silence(5)));
         events.extend(feed(&mut vad, &tone(0.5, 25))); // 500 ms speech
-        events.extend(feed(&mut vad, &silence(30))); // 600 ms silence > hangover
+        events.extend(feed(&mut vad, &silence(70))); // 1.4 s silence > hangover
         events.extend(feed(&mut vad, &tone(0.5, 25)));
-        events.extend(feed(&mut vad, &silence(30)));
+        events.extend(feed(&mut vad, &silence(70)));
         let starts = events
             .iter()
             .filter(|e| matches!(e, VadEvent::SpeechStart))
@@ -343,6 +343,25 @@ mod tests {
     }
 
     #[test]
+    fn natural_pause_shorter_than_hangover_keeps_one_utterance() {
+        let mut vad = EnergyVad::new(VadConfig::default());
+        let mut events = Vec::new();
+        events.extend(feed(&mut vad, &tone(0.5, 15))); // 300 ms speech
+        events.extend(feed(&mut vad, &silence(30))); // 600 ms pause (was > old 400 ms)
+        events.extend(feed(&mut vad, &tone(0.5, 15))); // continue same phrase
+        events.extend(feed(&mut vad, &silence(70))); // 1.4 s silence ends it
+        let starts = events
+            .iter()
+            .filter(|e| matches!(e, VadEvent::SpeechStart))
+            .count();
+        let ends = events
+            .iter()
+            .filter(|e| matches!(e, VadEvent::SpeechEnd { .. }))
+            .count();
+        assert_eq!((starts, ends), (1, 1), "events: {events:?}");
+    }
+
+    #[test]
     fn defaults_match_spec() {
         let c = VadConfig::default();
         assert_eq!(c.sample_rate, 16000);
@@ -351,7 +370,7 @@ mod tests {
         assert!(c.adaptive_noise_floor);
         assert_eq!(c.noise_margin_db, 12.0);
         assert_eq!(c.speech_start_ms, 100);
-        assert_eq!(c.hangover_ms, 400);
+        assert_eq!(c.hangover_ms, 1200);
         assert_eq!(c.max_speech_ms, 30000);
     }
 }

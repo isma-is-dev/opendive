@@ -229,6 +229,19 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
 
 ### Fixed
 
+- **Voice phrase cutoff fix:** the energy VAD hangover was 400 ms, so
+  natural pauses split a single sentence into several tiny segments ("Genial.",
+  "was coming.", "Mido Dev.") and triggered the planner immediately. The
+  default end-of-turn silence is now 1200 ms, so continuous voice waits for a
+  finished phrase (push-to-talk still finalizes on release). Audio-level events
+  are published more frequently (every 2 capture frames).
+- **Real microphone-reactive listening UI:** replaced the fake CSS bar wave and
+  expanding orb pulse with real audio-level visualizers driven by
+  `voice.audio_level` events: the top capsule shows five level bars (only in
+  Listening mode instead of the old pulsing dot), the chat voice strip bars
+  follow the mic RMS, and the minimal orb ring/mark softly scale and brighten
+  with the real microphone level (`normalizeMicLevel` in `liveHudCore.ts`).
+  Reduced-motion disables the transitions/animations.
 - **Raw DSML/tool commands printed in chat:** DeepSeek/OpenCode models can emit
   full-width DSML (`<｜DSML｜calls><｜DSML｜invoke name="...">...</｜DSML｜invoke></｜DSML｜calls>`)
   or XML tool markup even in plain chat. The provider now parses full-width

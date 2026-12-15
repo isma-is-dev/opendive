@@ -360,3 +360,9 @@ export function reduceStatusEvent(prev: StatusTracker, ev: any): StatusTracker {
   }
   return next;
 }
+
+/** Map raw microphone RMS (0..~0.15 typical speech) to a 0..1 visual level. */
+export function normalizeMicLevel(rms: number): number {
+  if (!Number.isFinite(rms) || rms <= 0) return 0;
+  return Math.min(1, Math.pow(Math.min(1, rms) * 14, 0.55));
+}

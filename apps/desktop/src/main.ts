@@ -6,7 +6,7 @@ import { looksLikeDesktopAction } from "./desktopIntent";
 import {
   clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
   isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
-  monitorCssSize, normalizeHudKind, questionStatusFromDictation, resolveQuestionAnchor,
+  monitorCssSize, normalizeHudKind, normalizeMicLevel, questionStatusFromDictation, resolveQuestionAnchor,
   resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
 } from "./liveHudCore";
 import type * as T from "./types";
@@ -717,6 +717,10 @@ function pushLiveLog(entry: LiveLogEntry): void {
 
 async function handleVoiceEvent(ev: any): Promise<void> {
   if (!state.snapshot) return;
+  if (ev.type === "audio_level") {
+    updateVoiceStripLevel(Number(ev.rms || 0));
+    return;
+  }
   state.snapshot.voice.state = ev.type === "state_changed" ? ev.state : state.snapshot.voice.state;
   if (ev.type === "state_changed") state.snapshot.voice.listening = ev.state === "listening" || ev.state === "capturing";
   if (ev.type === "partial_transcript") state.snapshot.voice.partial = ev.text;
@@ -963,6 +967,16 @@ async function refreshSnapshot(): Promise<void> {
   } catch { /* ignore */ }
 }
 
+const voiceLevelHistory = [0, 0, 0, 0];
+function updateVoiceStripLevel(rms: number): void {
+  const strip = $("#voice-strip");
+  if (!strip) return;
+  voiceLevelHistory.shift();
+  voiceLevelHistory.push(normalizeMicLevel(rms));
+  strip.querySelectorAll<HTMLElement>(".voice-bars i").forEach((bar, i) => {
+    bar.style.setProperty("--h", (voiceLevelHistory[i] ?? 0).toFixed(3));
+  });
+}
 function updateVoiceStrip(): void {
   const strip = $("#voice-strip");
   if (!strip || !state.snapshot) return;
@@ -978,6 +992,9 @@ function updateVoiceStrip(): void {
     h("span", { class: "truncate muted", style: "flex:1" }, v.partial || v.lastTranscript || ""),
     h("span", { class: "eyebrow mono" }, v.state),
   );
+  strip.querySelectorAll<HTMLElement>(".voice-bars i").forEach((bar, i) => {
+    bar.style.setProperty("--h", (voiceLevelHistory[i] ?? 0).toFixed(3));
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2819,6 +2836,7 @@ async function initOrb(): Promise<void> {
     const label = lastError ? labels().error : active ? labels().pause : labels().resume;
     orb.title = lastError ? label + " · " + labels().exit : label + " · " + labels().exit;
     orb.setAttribute("aria-label", label);
+    if (st !== "listening") orb.style.setProperty("--mic", "0");
     const badge = orb.querySelector(".orb-badge");
     if (badge) badge.replaceChildren(h("span", { class: active ? "orb-stop-square" : "orb-play" }));
   }
@@ -2853,6 +2871,10 @@ async function initOrb(): Promise<void> {
     if (!ev) return;
     if (ev.type === "voice") {
       const inner = ev.event ?? {};
+      if (inner.type === "audio_level") {
+        orb.style.setProperty("--mic", normalizeMicLevel(Number(inner.rms || 0)).toFixed(3));
+        return;
+      }
       if (inner.type === "state_changed") {
         const vst = String(inner.state ?? "");
         if (["listening", "capturing", "transcribing", "thinking", "speaking"].includes(vst)) {
@@ -2893,13 +2915,21 @@ async function initStatusBar(): Promise<void> {
   document.body.classList.add("status-body");
   const mark = cursorMarkSvg("status-mark cursor-mark");
   const dot = h("span", { class: "status-dot", "aria-hidden": "true" });
+  const vizBars = [0, 1, 2, 3, 4].map(() => h("i"));
+  const vizEl = h("span", { class: "status-viz", "aria-hidden": "true" }, ...vizBars);
+  const micHistory = [0, 0, 0, 0, 0];
+  const applyMicLevel = (rms: number): void => {
+    micHistory.shift();
+    micHistory.push(normalizeMicLevel(rms));
+    vizBars.forEach((bar, i) => bar.style.setProperty("--h", micHistory[i].toFixed(3)));
+  };
   const labelEl = h("span", { class: "status-label" });
   const detailEl = h("span", { class: "status-detail" });
   const stopBtn = h("button", {
     class: "status-stop", type: "button", title: "Stop", "aria-label": "Stop",
     onclick: () => void stopFromStatusBar(),
   }, h("span", { class: "status-stop-square", "aria-hidden": "true" })) as HTMLButtonElement;
-  const pill = h("div", { class: "status-pill", role: "status", "aria-live": "polite" }, mark, dot, labelEl, detailEl, stopBtn);
+  const pill = h("div", { class: "status-pill", role: "status", "aria-live": "polite" }, mark, dot, vizEl, labelEl, detailEl, stopBtn);
   $("#app")!.replaceChildren(pill);
 
   let lang: "en" | "es" = "en";
@@ -2929,6 +2959,10 @@ async function initStatusBar(): Promise<void> {
       labelEl.textContent = snap.mode === "listening" ? L.listening : snap.mode === "thinking" ? L.thinking : L.working;
       detailEl.textContent = snap.detail;
       detailEl.style.display = snap.detail ? "" : "none";
+      if (snap.mode !== "listening") {
+        micHistory.fill(0);
+        vizBars.forEach((bar) => bar.style.setProperty("--h", "0"));
+      }
       pill.classList.add("visible");
       if (!visible) {
         visible = true;
@@ -2952,6 +2986,10 @@ async function initStatusBar(): Promise<void> {
   await onEvent((envelope) => {
     const ev = envelope.event as any;
     if (!ev) return;
+    if (ev.type === "voice" && ev.event?.type === "audio_level") {
+      applyMicLevel(Number(ev.event.rms || 0));
+      return;
+    }
     tracker = reduceStatusEvent(tracker, ev);
     render();
   });
@@ -2960,6 +2998,7 @@ async function initStatusBar(): Promise<void> {
     tracker: () => tracker,
     snapshot: () => deriveStatus(tracker),
     lastVisible: () => visible,
+    setLevel: (rms: number) => applyMicLevel(rms),
   };
   render();
 }
