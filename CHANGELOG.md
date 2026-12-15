@@ -54,6 +54,22 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
   event flags, per-monitor HUD URL and `live-*` capability.
 - Docs: `docs/user-guide/USAGE_SUMMARY.md` (English + Spanish), README,
   GETTING_STARTED, PRIVACY, BENCHMARKS and STATUS updated.
+- **Code Mode live-server fixes:** `OpenCodeClient::list_sessions` now sends
+  the V2-valid `order=desc` query (the live server rejects `order=updated`
+  with HTTP 400), V2 assistant messages with a `content` array (reasoning +
+  text blocks) are parsed into message text, the Code view loads the initial
+  OpenCode status from the snapshot, and partial session/agent/model load
+  errors no longer discard a successful connection. Added a runtime mock V2
+  test covering connect/auth, sessions, messages, agents, models, providers,
+  prompt body mapping, SSE event forwarding and interrupt.
+- **Accessibility automated audit:** added 10 Node tests for WCAG AA contrast
+  in dark/light/high-contrast themes, badge composites, focus accent, reduced
+  motion, landmarks, live regions, dialogs and label association; fixed
+  low-contrast tokens, added active-row contrast overrides, explicit
+  `:focus-visible` outlines for inputs/selects, associated `field()` labels
+  and aria-labels in Code view. Live CDP DOM + keyboard audit found 0 issues
+  across all main views and 7 Settings tabs; report in
+  `docs/accessibility/AUDIT_2026-12-15.md`.
 
 ### Fixed
 

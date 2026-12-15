@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -17,7 +18,7 @@ use companion_protocol::{
 };
 use companion_runtime::{
     ChatSendRequest, Companion, CompanionConfig, ExecutionSettingsPatch, OpenCodeConnectRequest,
-    SettingsPatch, VoiceTurnResult,
+    OpenCodePromptInput, SettingsPatch, VoiceTurnResult,
 };
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -1423,4 +1424,251 @@ async fn opencode_provider_bridges_tool_calls_from_text_protocol() {
         assert_eq!(creates[0]["permissions"][0]["effect"], "deny");
         assert_eq!(creates[0]["model"]["id"], "mock-free");
     }
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode Code Mode bridge (runtime <-> mock OpenCode V2 server)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct MockCodeV2 {
+    prompts: Arc<Mutex<Vec<Value>>>,
+    interrupts: Arc<AtomicUsize>,
+    auth_headers: Arc<Mutex<Vec<String>>>,
+    notify: Arc<tokio::sync::broadcast::Sender<()>>,
+}
+
+impl MockCodeV2 {
+    async fn start() -> (Self, String) {
+        let (notify, _) = tokio::sync::broadcast::channel(8);
+        let state = Self {
+            prompts: Arc::new(Mutex::new(Vec::new())),
+            interrupts: Arc::new(AtomicUsize::new(0)),
+            auth_headers: Arc::new(Mutex::new(Vec::new())),
+            notify: Arc::new(notify),
+        };
+        let app = Router::new()
+            .route("/api/info", get(mock_code_info))
+            .route(
+                "/api/session",
+                get(mock_code_sessions).post(mock_code_create),
+            )
+            .route("/api/session/ses_code/message", get(mock_code_messages))
+            .route("/api/session/ses_code/prompt", post(mock_code_prompt))
+            .route("/api/session/ses_code/interrupt", post(mock_code_interrupt))
+            .route("/api/agent", get(mock_code_agents))
+            .route("/api/model", get(mock_code_models))
+            .route("/api/provider", get(mock_code_providers))
+            .route("/api/event", get(mock_code_events))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (state, format!("http://{addr}"))
+    }
+}
+
+async fn mock_code_info(State(st): State<MockCodeV2>, headers: HeaderMap) -> Json<Value> {
+    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+        st.auth_headers.lock().unwrap().push(auth.to_string());
+    }
+    Json(json!({ "healthy": true, "version": "2.4.1-mock" }))
+}
+
+async fn mock_code_sessions(
+    uri: axum::http::Uri,
+) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+    let order_ok = uri
+        .query()
+        .map(|q| q.split('&').any(|p| p == "order=desc" || p == "order=asc"))
+        .unwrap_or(false);
+    if !order_ok {
+        return Err((
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({ "message": "Expected \"asc\" | \"desc\"" })),
+        ));
+    }
+    Ok(Json(json!([{
+        "id": "ses_code",
+        "title": "Code Mode Test",
+        "time": { "updated": 123 }
+    }])))
+}
+
+async fn mock_code_create(Json(body): Json<Value>) -> Json<Value> {
+    let title = body
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("New session");
+    Json(json!({ "data": { "id": "ses_code", "title": title } }))
+}
+
+async fn mock_code_messages() -> Json<Value> {
+    Json(json!([
+        { "type": "user", "id": "msg_1", "text": "Hola OpenCode" },
+        { "type": "assistant", "id": "msg_2", "content": [{ "type": "text", "text": "Hola desde el mock" }] }
+    ]))
+}
+
+async fn mock_code_prompt(State(st): State<MockCodeV2>, Json(body): Json<Value>) -> Json<Value> {
+    st.prompts.lock().unwrap().push(body);
+    let _ = st.notify.send(());
+    Json(json!({ "data": { "id": "msg_prompt", "sessionID": "ses_code", "type": "user" } }))
+}
+
+async fn mock_code_interrupt(State(st): State<MockCodeV2>) -> Json<Value> {
+    st.interrupts.fetch_add(1, Ordering::SeqCst);
+    Json(json!({ "interrupted": true }))
+}
+
+async fn mock_code_agents() -> Json<Value> {
+    Json(json!({ "data": [
+        { "id": "build", "name": "Build", "description": "Default agent", "mode": "primary" },
+        { "id": "plan", "name": "Plan", "description": "Read-only planner", "mode": "primary" }
+    ] }))
+}
+
+async fn mock_code_models() -> Json<Value> {
+    Json(json!({ "models": [
+        { "providerID": "opencode", "modelID": "mock-free", "name": "Mock Free", "variants": ["max"] }
+    ] }))
+}
+
+async fn mock_code_providers() -> Json<Value> {
+    Json(json!({ "data": { "providers": [
+        { "id": "opencode", "name": "OpenCode", "models": {} }
+    ] } }))
+}
+
+async fn mock_code_events(State(st): State<MockCodeV2>) -> Response {
+    let mut rx = st.notify.subscribe();
+    let stream = futures_util::stream::once(async move {
+        let _ = rx.recv().await;
+        let chunk = "data: {\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"ses_code\",\"delta\":\"Hola\"}}\n\n";
+        Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(chunk))
+    });
+    Response::builder()
+        .status(200)
+        .header("content-type", "text/event-stream")
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn opencode_code_mode_bridge_connects_lists_sessions_prompts_and_streams_events() {
+    use base64::Engine as _;
+
+    let (server, base_url) = MockCodeV2::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let companion = Companion::open_with_backend(
+        Some(dir.path().to_path_buf()),
+        Some(Arc::new(MockPlatform::new())),
+    )
+    .unwrap();
+
+    let status = companion
+        .opencode_connect(OpenCodeConnectRequest {
+            base_url: Some(base_url.clone()),
+            password: Some("secret".into()),
+            directory: None,
+        })
+        .await
+        .unwrap();
+    assert!(status.available, "status: {status:?}");
+    assert_eq!(status.base_url.as_deref(), Some(base_url.as_str()));
+    assert!(
+        status.detail.contains("2.4.1-mock"),
+        "detail: {}",
+        status.detail
+    );
+
+    // Password is sent as Basic auth (username opencode).
+    let expected = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("opencode:secret")
+    );
+    let auth = server.auth_headers.lock().unwrap().clone();
+    assert!(
+        auth.iter().any(|h| h == &expected),
+        "expected Basic auth header, got {auth:?}"
+    );
+
+    let agents = companion.opencode_agents().await.unwrap();
+    assert_eq!(agents.len(), 2);
+    assert_eq!(agents[0].name, "Build");
+    assert_eq!(agents[1].name, "Plan");
+
+    let models = companion.opencode_models().await.unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].model_id, "mock-free");
+    assert_eq!(models[0].variants, vec!["max".to_string()]);
+
+    let providers = companion.opencode_providers().await.unwrap();
+    assert_eq!(providers.providers.len(), 1);
+    assert_eq!(providers.providers[0].id, "opencode");
+
+    let created = companion
+        .opencode_create_session(Some("Code Mode Test".into()))
+        .await
+        .unwrap();
+    assert_eq!(created.id, "ses_code");
+    assert_eq!(created.title, "Code Mode Test");
+
+    let sessions = companion.opencode_sessions().await.unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "ses_code");
+
+    let messages = companion.opencode_messages("ses_code").await.unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].role, "user");
+    assert_eq!(messages[0].text, "Hola OpenCode");
+    assert_eq!(messages[1].role, "assistant");
+    assert_eq!(messages[1].text, "Hola desde el mock");
+
+    let mut rx = companion.events().subscribe();
+    companion
+        .opencode_prompt(OpenCodePromptInput {
+            session_id: "ses_code".into(),
+            text: "Explica este repositorio".into(),
+            provider_id: Some("opencode".into()),
+            model_id: Some("mock-free".into()),
+            variant: Some("max".into()),
+            agent: Some("build".into()),
+        })
+        .await
+        .unwrap();
+
+    let streamed = wait_for(&mut rx, 3_000, |ev| {
+        matches!(
+            ev,
+            CompanionEvent::OpenCodeEvent { payload }
+                if payload.get("type").and_then(|v| v.as_str()) == Some("session.text.delta")
+        )
+    })
+    .await
+    .expect("OpenCode SSE event should be forwarded to the UI bus");
+    match streamed {
+        CompanionEvent::OpenCodeEvent { payload } => {
+            assert_eq!(payload["data"]["sessionID"], "ses_code");
+            assert_eq!(payload["data"]["delta"], "Hola");
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+
+    let prompts = server.prompts.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["text"], "Explica este repositorio");
+    assert_eq!(prompts[0]["model"]["id"], "mock-free");
+    assert_eq!(prompts[0]["model"]["providerID"], "opencode");
+    assert_eq!(prompts[0]["model"]["variant"], "max");
+    assert_eq!(prompts[0]["agent"], "build");
+
+    companion.opencode_interrupt("ses_code").await.unwrap();
+    assert_eq!(server.interrupts.load(Ordering::SeqCst), 1);
+
+    let status_again = companion.opencode_status().await;
+    assert!(status_again.available);
+    assert_eq!(status_again.base_url.as_deref(), Some(base_url.as_str()));
 }

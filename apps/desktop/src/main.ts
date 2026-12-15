@@ -233,6 +233,7 @@ async function bootstrap(): Promise<void> {
     state.models = snapshot.models;
     state.sessions = snapshot.sessions;
     state.guide = snapshot.guide ?? null;
+    state.code.status = snapshot.opencode ?? null;
     applyAppearance();
     await buildShell();
     await onEvent(handleEvent);
@@ -1260,14 +1261,17 @@ function renderCodeView(): HTMLElement {
   const page = h("div", { class: "page" });
   const inner = h("div", { class: "page-inner" });
   const code = state.code;
-  const urlInput = h("input", { class: "input", placeholder: "http://127.0.0.1:4096 (empty = env/discovery)", value: code.status?.baseUrl ?? "" }) as HTMLInputElement;
-  const pwInput = h("input", { class: "input", type: "password", placeholder: t("codePassword") }) as HTMLInputElement;
+  const urlInput = h("input", { class: "input", "aria-label": t("codeBaseUrl"), placeholder: "http://127.0.0.1:4096 (empty = env/discovery)", value: code.status?.baseUrl ?? "" }) as HTMLInputElement;
+  const pwInput = h("input", { class: "input", type: "password", "aria-label": t("codePassword"), placeholder: t("codePassword") }) as HTMLInputElement;
   const connectBtn = h("button", { class: "btn btn-primary", onclick: async () => {
     connectBtn.disabled = true;
     try {
       const status = await api.opencodeConnect({ url: urlInput.value.trim() || null, password: pwInput.value || null, directory: null });
       state.code.status = status;
-      code.sessions = await api.opencodeSessions();
+      code.sessions = await api.opencodeSessions().catch((err) => {
+        toast(errorMessage(err), "error");
+        return code.sessions;
+      });
       code.agents = await api.opencodeAgents().catch(() => []);
       code.models = await api.opencodeModels().catch(() => []);
       renderView();
@@ -1283,8 +1287,8 @@ function renderCodeView(): HTMLElement {
       h("div", { class: "page-head" }, h("h2", {}, t("codeTitle")), h("p", {}, t("codeHint"))),
       h("div", { class: "row" }, statusLine, h("span", { class: "muted truncate" }, code.status?.detail ?? "")),
       h("div", { class: "form-grid" },
-        h("div", { class: "field" }, h("label", {}, t("codeBaseUrl")), urlInput),
-        h("div", { class: "field" }, h("label", {}, t("codePassword")), pwInput),
+        field(t("codeBaseUrl"), urlInput),
+        field(t("codePassword"), pwInput),
       ),
       h("div", { class: "row" }, connectBtn, code.status?.cliVersion ? h("span", { class: "badge" }, `CLI ${code.status.cliVersion}`) : null),
     ),
@@ -1310,11 +1314,11 @@ function renderCodeView(): HTMLElement {
     } }, "+ " + t("codeNewSession")),
   );
   // model/agent pickers
-  const agentSel = h("select", { class: "select" }) as HTMLSelectElement;
+  const agentSel = h("select", { class: "select", "aria-label": t("codeAgents") }) as HTMLSelectElement;
   agentSel.append(h("option", { value: "" }, t("codeAgents") + " (default)"));
   for (const a of code.agents) { const o = h("option", { value: a.name }, `${a.name}${a.mode ? ` (${a.mode})` : ""}`); if (a.name === code.agent) o.selected = true; agentSel.append(o); }
   agentSel.onchange = () => { code.agent = agentSel.value; };
-  const modelSel = h("select", { class: "select" }) as HTMLSelectElement;
+  const modelSel = h("select", { class: "select", "aria-label": t("codeModel") }) as HTMLSelectElement;
   modelSel.append(h("option", { value: "" }, t("codeModel") + " (default)"));
   for (const m of code.models) {
     const value = `${m.providerId}/${m.modelId}`;
@@ -1323,7 +1327,7 @@ function renderCodeView(): HTMLElement {
     modelSel.append(o);
   }
   modelSel.onchange = () => { const [p, m] = modelSel.value.split("/"); code.providerId = p ?? ""; code.modelId = m ?? ""; };
-  const promptInput = h("textarea", { class: "textarea", rows: "3", placeholder: t("codePromptPlaceholder") }) as HTMLTextAreaElement;
+  const promptInput = h("textarea", { class: "textarea", rows: "3", "aria-label": t("codePromptPlaceholder"), placeholder: t("codePromptPlaceholder") }) as HTMLTextAreaElement;
   const sendBtn = h("button", { class: "btn btn-primary", onclick: async () => {
     const text = promptInput.value.trim();
     if (!text || !code.activeSessionId) { toast(code.activeSessionId ? "Prompt is empty" : t("codeNewSession"), "error"); return; }
@@ -1409,7 +1413,7 @@ function renderSettingsView(): HTMLElement {
     ["permissions", t("tabPermissions")], ["data", t("tabData")],
     ["accessibility", t("tabAccessibility")], ["doctor", t("tabDoctor")],
   ];
-  const tabBar = h("div", { class: "settings-tabs", role: "tablist" }, ...tabs.map(([id, label]) =>
+  const tabBar = h("div", { class: "settings-tabs", role: "tablist", "aria-label": t("settingsTitle") }, ...tabs.map(([id, label]) =>
     h("button", { class: `settings-tab${state.settingsTab === id ? " active" : ""}`, role: "tab", "aria-selected": state.settingsTab === id ? "true" : "false", onclick: () => { state.settingsTab = id; if (id === "voice") void loadDevices(); if (id === "models") void refreshModelsUI(); renderView(); } }, label),
   ));
   const content = h("div", { class: "settings-content", id: "settings-content" });
@@ -1458,8 +1462,18 @@ async function saveVoice(patch: Partial<T.VoiceSettings>): Promise<boolean> {
   } catch (err) { toast(errorMessage(err), "error"); return false; }
 }
 
+let fieldSeq = 0;
 function field(label: string, control: HTMLElement, hint?: string): HTMLElement {
-  return h("div", { class: "field" }, h("label", {}, label), control, hint ? h("span", { class: "hint" }, hint) : null);
+  // Associate labels with their form control for screen readers (the control
+  // may be wrapped in a layout container such as .scale-row).
+  const target = (control.matches?.("input, select, textarea")
+    ? control
+    : (control.querySelector?.("input, select, textarea") as HTMLElement | null)) as HTMLElement | null;
+  if (!target) {
+    return h("div", { class: "field" }, h("label", {}, label), control, hint ? h("span", { class: "hint" }, hint) : null);
+  }
+  if (!target.id) target.id = `field-${++fieldSeq}`;
+  return h("div", { class: "field" }, h("label", { for: target.id }, label), control, hint ? h("span", { class: "hint" }, hint) : null);
 }
 function checkboxRow(label: string, checked: boolean, onChange: (v: boolean) => void, hint?: string): HTMLElement {
   return h("div", { class: "field" }, h("label", { class: "checkbox-row" },

@@ -123,6 +123,30 @@ its live status (running/installed/version).
 - Multi-monitor behaviour is implemented per monitor but was only exercised
   on a single 1920x1080 display here.
 
+## 7. Code Mode UI against a live OpenCode V2 server
+
+Open **Code**; the status badge loads from the current snapshot and updates
+when you click **Connect** (empty URL discovers the local OpenCode service and
+reads its password from `service.json`/`OPENCODE_PASSWORD`). The view lists
+OpenCode sessions, agents and models, lets you create a session and send a
+prompt while streaming `session.text.delta` / tool events from `/api/event`.
+Verified against a live local OpenCode V2 service: Connect → reachable with
+100 sessions, 8 agents and 48 models; create session via button; empty message
+list; cleanup delete HTTP 204. Prompt/SSE/interrupt protocol is covered by the
+mock V2 runtime test; a live model prompt in Code Mode remains quota-limited.
+
+## 8. Accessibility checks
+
+- `npm test` runs 10 accessibility checks: contrast tokens for dark, light and
+  high-contrast themes (4.5:1 text, 3:1 focus accent), status badge
+  composites, reduced motion, landmarks, live regions, dialog ARIA and label
+  association.
+- A live DOM + keyboard audit over Chat, Live, Guide, Code and all Settings
+  tabs found 0 unnamed controls, 0 placeholder-only fields, 0 duplicate ids and
+  0 contrast failures; Tab traversal shows visible `:focus-visible` outlines.
+  Report and fixes: `docs/accessibility/AUDIT_2026-12-15.md`.
+
+
 ---
 
 ## Resumen de uso (Español)

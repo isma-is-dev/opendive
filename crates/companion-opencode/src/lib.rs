@@ -538,7 +538,7 @@ impl OpenCodeClient {
     }
 
     pub async fn list_sessions(&self) -> Result<Vec<OpenCodeSession>, OpenCodeError> {
-        let path = self.with_location("/api/session?limit=100&order=updated");
+        let path = self.with_location("/api/session?limit=100&order=desc");
         let value = self.send_json(reqwest::Method::GET, &path, None).await?;
         let inner = unwrap_data(value);
         let items = match inner {
@@ -1249,10 +1249,14 @@ fn parse_message(value: Value) -> OpenCodeMessage {
         .and_then(|v| v.as_str())
         .unwrap_or("unknown")
         .to_string();
+    // V1/message parts live under `parts`; V2 assistant messages return a
+    // `content` array (reasoning + text blocks). Accept both shapes so Code
+    // Mode shows assistant replies from live V2 servers.
     let parts: Vec<Value> = value
         .get("parts")
         .and_then(|v| v.as_array())
         .cloned()
+        .or_else(|| value.get("content").and_then(|v| v.as_array()).cloned())
         .unwrap_or_default();
     let mut texts = Vec::new();
     for part in &parts {
@@ -1357,6 +1361,17 @@ mod tests {
         let v2_user = parse_message(json!({ "type": "user", "id": "msg_2", "text": "Do it" }));
         assert_eq!(v2_user.role, "user");
         assert_eq!(v2_user.text, "Do it");
+        let v2_assistant = parse_message(json!({
+            "type": "assistant",
+            "id": "msg_3",
+            "content": [
+                { "type": "reasoning", "text": "thinking..." },
+                { "type": "text", "text": "Done" },
+                { "type": "text", "text": "Verified" }
+            ]
+        }));
+        assert_eq!(v2_assistant.role, "assistant");
+        assert_eq!(v2_assistant.text, "Done\nVerified");
     }
 
     #[test]

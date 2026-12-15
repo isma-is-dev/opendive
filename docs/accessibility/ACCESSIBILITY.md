@@ -58,9 +58,18 @@ Manual and scripted scenarios cover motor, visual and hearing limitations:
 
 ## Verification status (honest)
 
-- Automated browser-level axe/WCAG checks are not yet wired into CI; the UI
-  implements the semantics above and is checked manually in this milestone.
-- We do **not** claim WCAG conformance until an automated + manual audit with
-  assistive technologies is completed and recorded here.
+- **Automated checks (2026-12-15):** `apps/desktop/tests/accessibility.test.ts`
+  verifies WCAG AA contrast tokens for dark, light and high-contrast themes,
+  focus accent contrast, reduced-motion support, landmarks, live regions,
+  dialog ARIA and label association. A live CDP audit over every main view and
+  Settings tab in the default dark theme found 0 unnamed controls, 0
+  placeholder-only form controls, 0 duplicate ids, 0 missing image alts and 0
+  text-contrast failures; keyboard Tab traversal showed visible
+  `:focus-visible` outlines. Details, fixes and limits:
+  [`AUDIT_2026-12-15.md`](AUDIT_2026-12-15.md).
+- **Still pending:** manual screen-reader testing (NVDA/Narrator), live DOM
+  passes in light/high-contrast themes and a full automated axe/WCAG suite.
+  We do **not** claim WCAG conformance until that manual audit with assistive
+  technologies is completed and recorded here.
 - Reporting an accessibility barrier is a priority bug: open an issue with the
   `accessibility` label.
