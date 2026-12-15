@@ -1,9 +1,17 @@
 [package]
 name = "companion-macos"
-description = "companion-macos"
+description = "Experimental macOS platform adapter (AppleScript/CLI) for OpenCode Companion"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+async-trait.workspace = true
+companion-platform = { path = "../companion-platform" }
+companion-protocol = { path = "../companion-protocol" }
+image.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+walkdir.workspace = true
