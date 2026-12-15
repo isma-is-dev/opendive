@@ -1,9 +1,22 @@
 [package]
 name = "companion-opencode"
-description = "companion-opencode"
+description = "OpenCode server/client integration for Code Mode"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+base64.workspace = true
+eventsource-stream.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
