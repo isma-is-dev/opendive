@@ -628,10 +628,11 @@ impl Companion {
             // agent first (deterministic intents or the tool-calling planner),
             // so questions and actions both work; if no tool-capable model is
             // available we fall back to plain streaming chat below.
-            if let Ok(info) = self
-                .start_live(Some(session_id.clone()), text.to_string())
-                .await
-            {
+            let start = self.start_live(Some(session_id.clone()), text.to_string()).await;
+            if Self::visual_request(text) && start.is_err() {
+                return Err("Local /vision is unavailable. Check your default model.".into());
+            }
+            if let Ok(info) = start {
                 let task_id = info.task.id;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
                 loop {

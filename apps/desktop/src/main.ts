@@ -358,6 +358,10 @@ function closeModal(): void {
   if (target && document.contains(target)) target.focus();
 }
 
+function isVisualRequest(text: string): boolean {
+  return /^\/vision(?:\s|$)/i.test(text.trimStart());
+}
+
 async function releaseOverlayFocus(): Promise<void> {
   await getCurrentWindow().hide();
   for (let i = 0; i < 20 && document.hasFocus(); i++) {
@@ -1198,6 +1202,7 @@ function renderChatView(): HTMLElement {
       // (deterministic intents or the tool-calling planner) so it can both
       // answer and act; if no tool-capable model is available, fall back to
       // plain streaming chat instead of refusing.
+      if (isVisualRequest(text) && attachments.length) throw new Error(t("visionAttachments"));
       if (!attachments.length) {
         try {
           const started = await api.startLive(text, snap.session?.id ?? null);
@@ -1215,6 +1220,7 @@ function renderChatView(): HTMLElement {
           state.composerCtl?.update();
           return;
         } catch (liveErr) {
+          if (isVisualRequest(text)) throw liveErr;
           console.warn("Desktop agent unavailable, falling back to chat:", liveErr);
         }
       }
@@ -2370,6 +2376,7 @@ async function initOverlay(): Promise<void> {
   let route = "";
   let starting = false;
   let sentInBackground = false;
+  let visualTask = false;
   let running: T.TaskInfo | null = null;
   let cancelling = false;
   // Tauri may publish the first token or even finish a local task before
@@ -2389,6 +2396,17 @@ async function initOverlay(): Promise<void> {
   const listenBtn = makeVoiceToggleButton();
   const dictationEl = h("span", { class: "dictation-status hidden", "aria-live": "polite" });
   const strip = h("div", { class: "voice-strip hidden", id: "voice-strip", style: "margin:6px 8px 0" });
+  const visionHint = h("span", {}, t("overlayKeys"));
+  const visionBtn = h("button", {
+    class: "vision-toggle", type: "button", title: t("visionHint"), "aria-label": t("visionHint"),
+    onclick: () => {
+      textarea.value = isVisualRequest(textarea.value)
+        ? textarea.value.trimStart().slice("/vision".length).trimStart()
+        : "/vision " + textarea.value;
+      textarea.focus();
+      updateOverlayChrome();
+    },
+  }, "/vision") as HTMLButtonElement;
   const shell = h("div", { class: "overlay-shell" },
     h("div", { class: "overlay-bar", "data-tauri-drag-region": "" },
       cursorMarkSvg("brand-mark cursor-mark"),
@@ -2405,7 +2423,7 @@ async function initOverlay(): Promise<void> {
         micBtn, listenBtn, modelSel, dictationEl,
         h("span", { class: "spacer" }),
         sendBtn),
-      h("div", { class: "overlay-hint" }, h("span", {}, t("overlayKeys")), h("span", {}, profileLabel(snap.settings.execution.profile))),
+      h("div", { class: "overlay-hint" }, visionHint, visionBtn),
     ),
   );
   $("#app")!.replaceChildren(shell, h("div", { id: "toast-stack", class: "toast-stack", "aria-live": "polite" }));
@@ -2454,7 +2472,11 @@ async function initOverlay(): Promise<void> {
     newBtn.disabled = busy || d.active;
     micBtn.disabled = busy || d.busy;
     micBtn.title = micLabel + " (Ctrl+M)";
-    modelSel.hidden = d.active;
+    const visual = isVisualRequest(textarea.value);
+    modelSel.hidden = d.active || visual;
+    visionBtn.disabled = busy || d.active;
+    visionBtn.setAttribute("aria-pressed", String(visual));
+    visionHint.textContent = t(visual ? "visionHint" : "overlayKeys");
     const status = cancelling ? t("stoppingTask") : starting ? t("startingTask") : running ? route + " · " + stateLabel(running.state) : "";
     activity.classList.toggle("hidden", !status);
     if (activity.textContent !== status) activity.textContent = status;
@@ -2498,7 +2520,8 @@ async function initOverlay(): Promise<void> {
     sentInBackground = background;
     updateOverlayChrome();
     try {
-      if (!background && await api.needsDesktopFocus(text)) {
+      visualTask = isVisualRequest(text);
+      if (!background && (visualTask || await api.needsDesktopFocus(text))) {
         background = true;
         sentInBackground = true;
       }
@@ -2512,7 +2535,7 @@ async function initOverlay(): Promise<void> {
         state.overlay.sessionId = started.task.sessionId;
       } catch (err) {
         // Explicit local shortcuts must never turn into provider requests.
-        if (command || background) throw err;
+        if (command || background || visualTask) throw err;
         const response = await api.sendChat({
           sessionId: state.overlay.sessionId, content: text, model: modelSel.value || null,
           ephemeral: snap.settings.execution.ephemeralByDefault,
@@ -2613,7 +2636,7 @@ async function initOverlay(): Promise<void> {
       running.state = ev.state;
       if (ev.type === "task_finished" || ev.state === "cancelled" || ev.state === "interrupted") {
         running = null;
-        if (sentInBackground && (ev.state === "failed" || ev.state === "paused")) void reveal().catch(() => {});
+        if (sentInBackground && (visualTask || ev.state === "failed" || ev.state === "paused")) void reveal().catch(() => {});
         sentInBackground = false;
         const summary = String(ev.summary || stateLabel(ev.state));
         const reply: T.ChatMessage = { id: crypto.randomUUID(), role: "assistant", content: summary, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() };

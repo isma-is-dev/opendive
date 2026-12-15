@@ -4,7 +4,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use companion_computer::{ExecuteOptions, ExecutionStatus};
 use companion_models::{
-    ChatRequest, ChatTurn, ModelProvider, StreamEvent, TaskRequirements, ToolSpec,
+    ChatRequest, ChatTurn, ModelProvider, NetworkPolicy, OpenAiCompatibleProvider, StreamEvent,
+    TaskRequirements, ToolSpec,
 };
 use companion_planner::{
     AgentPlanner, ConfirmationBroker, DirectIntent, GuideEngine, GuideStepSpec, GuideTarget,
@@ -75,10 +76,55 @@ pub struct LiveStartInfo {
 
 pub(crate) struct RuntimeObservations {
     companion: Arc<Companion>,
+    visual: bool,
 }
 
 #[async_trait]
 impl ObservationProvider for RuntimeObservations {
+    fn uses_vision(&self) -> bool {
+        self.visual
+    }
+
+    async fn observe_visual(&self) -> Result<(ObservationBundle, String), String> {
+        use base64::Engine as _;
+
+        if !self.visual {
+            return Err("visual input is disabled".into());
+        }
+        let mut bundle = self.companion.semantic_context().await;
+        let (snapshot, frame) = self.companion.perception.observe_with_frame().await
+            .map_err(|_| "Could not capture the desktop for /vision".to_string())?;
+        if snapshot.active_window_id != bundle.active_window_id || frame.content_hash.is_empty() {
+            return Err("Desktop context changed during capture. Retry /vision.".into());
+        }
+        if u64::from(frame.width) * u64::from(frame.height) > 16_777_216 {
+            return Err("Desktop image exceeds the 16 megapixel limit for /vision".into());
+        }
+        let mut token = snapshot.token;
+        token.frame_hash = frame.content_hash.clone();
+        bundle.token = Some(token);
+        bundle.items.push(UntrustedContent::new(
+            UntrustedSource::Screen,
+            format!(
+                "Screenshot size {}x{} physical pixels. Desktop origin ({}, {}). Add this origin to image coordinates.",
+                frame.width, frame.height, frame.origin_x, frame.origin_y
+            ),
+        ));
+        let image = tokio::task::spawn_blocking(move || {
+            let png = companion_perception::encode_png(&frame)
+                .map_err(|_| "Could not encode the desktop image".to_string())?;
+            if png.len() > 12 * 1024 * 1024 {
+                return Err("Desktop image exceeds the 12 MiB limit for /vision".to_string());
+            }
+            let data = base64::engine::general_purpose::STANDARD.encode(png);
+            Ok(format!("data:image/png;base64,{data}"))
+        })
+        .await
+        .map_err(|_| "Desktop image processing interrupted".to_string())??;
+        Ok((bundle, image))
+    }
+
+
     async fn observe(
         &self,
         _task_id: &str,
@@ -151,6 +197,44 @@ impl Companion {
             active_window_title: active.map(|w| w.title),
             items,
         }
+    }
+
+    pub(crate) fn visual_request(text: &str) -> bool {
+        text.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("/vision"))
+    }
+
+    // Explicit, per-task permission to show the desktop to the user's chosen
+    // local model. Never probe other providers or fall back to a cloud model.
+    fn local_vision_model(&self) -> RuntimeResult<(ModelRef, Arc<dyn ModelProvider>)> {
+        let config = self.config();
+        let unavailable = "Select a local default model with vision and tool calling for /vision";
+        let reference = config.execution.default_model.as_deref()
+            .and_then(|id| ModelRef::parse(id).ok())
+            .ok_or(unavailable)?;
+        let info = self.registry.read().unwrap_or_else(|e| e.into_inner())
+            .get(&reference).ok_or(unavailable)?;
+        if !info.local || !info.capabilities.vision || !info.capabilities.tool_calling {
+            return Err(unavailable.into());
+        }
+        let cfg = config.providers.into_iter()
+            .find(|p| p.id == reference.provider && p.enabled && p.kind.is_local_by_default())
+            .ok_or(unavailable)?;
+        let url = cfg.resolved_base_url()
+            .and_then(|base| reqwest::Url::parse(&base).ok())
+            .ok_or(unavailable)?;
+        if !cfg.is_local() || !matches!(url.scheme(), "http" | "https")
+            || !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        {
+            return Err(unavailable.into());
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .build().map_err(|_| unavailable)?;
+        let provider = OpenAiCompatibleProvider::with_client(cfg, NetworkPolicy::LocalOnly, client)
+            .map_err(|_| unavailable)?;
+        Ok((reference, Arc::new(provider)))
     }
 
     async fn resolve_live_model(&self) -> RuntimeResult<(ModelRef, Arc<dyn ModelProvider>)> {
@@ -269,13 +353,19 @@ impl Companion {
         if objective.is_empty() {
             return Err("objective is empty".into());
         }
-        let intent = IntentRouter::parse(&objective);
+        let visual = Self::visual_request(&objective);
+        if visual && objective.split_whitespace().nth(1).is_none() {
+            return Err("Add a task after /vision".into());
+        }
+        let intent = if visual { None } else { IntentRouter::parse(&objective) };
         // Resolve the planner before persisting a turn. Chat fallback must
         // not create a second session or add the same user message twice.
         if direct_only && intent.is_none() {
             return Err("unrecognized local command".into());
         }
-        let planner_model = if intent.is_none() {
+        let planner_model = if visual {
+            Some(self.local_vision_model()?)
+        } else if intent.is_none() {
             Some(self.resolve_live_model().await?)
         } else {
             None
@@ -283,7 +373,7 @@ impl Companion {
         let (session_id, prior_context) = match session_id {
             Some(id) => {
                 // Appending validates the session, including for direct intents.
-                let context = if intent.is_some() {
+                let context = if intent.is_some() || visual {
                     String::new()
                 } else {
                     self.recent_session_context(&id, 6)
@@ -342,6 +432,7 @@ impl Companion {
             self.emergency.clone(),
             Arc::new(RuntimeObservations {
                 companion: self.clone(),
+                visual,
             }),
             self.broker.clone(),
             Some(self.events.clone()),
@@ -362,7 +453,9 @@ impl Companion {
             .publish(CompanionEvent::TaskCreated { task: info.clone() });
         let sid = session_id.clone();
         let runtime = self.clone();
-        let planner_objective = if prior_context.is_empty() {
+        let planner_objective = if visual {
+            objective["/vision".len()..].trim().to_string()
+        } else if prior_context.is_empty() {
             objective.clone()
         } else {
             format!(
