@@ -2388,6 +2388,7 @@ async function initOverlay(): Promise<void> {
   let starting = false;
   let sentInBackground = false;
   let visualTask = false;
+  let hexChecked = false;
   let running: T.TaskInfo | null = null;
   let cancelling = false;
   // Tauri may publish the first token or even finish a local task before
@@ -2487,7 +2488,7 @@ async function initOverlay(): Promise<void> {
     modelSel.hidden = d.active || visual;
     visionBtn.disabled = busy || d.active;
     visionBtn.setAttribute("aria-pressed", String(visual));
-    const windowsTyping = snap.platform.platform.toLowerCase().startsWith("win")
+    const windowsTyping = hexChecked && snap.platform.platform.toLowerCase().startsWith("win")
       && !snap.hex.installed && !snap.hex.available;
     visionHint.textContent = t(visual ? "visionHint" : windowsTyping ? "windowsVoiceKeys" : "overlayKeys");
     const status = cancelling ? t("stoppingTask") : starting ? t("startingTask") : running ? route + " · " + stateLabel(running.state) : "";
@@ -2595,6 +2596,11 @@ async function initOverlay(): Promise<void> {
   });
   updateOverlayChrome();
   await onEvent(receive);
+  void api.hexStatus().then((status) => {
+    snap.hex = status;
+    hexChecked = true;
+    updateOverlayChrome();
+  }).catch(() => {});
   function receive(envelope: T.CompanionEventEnvelope): void {
     const ev = envelope.event as any;
     if (starting && ["task_state_changed", "task_finished", "message_started", "message_delta", "message_completed", "message_failed", "generation_cancelled"].includes(ev.type)) {

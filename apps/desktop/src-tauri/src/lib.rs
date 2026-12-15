@@ -324,7 +324,7 @@ async fn sync_guide_windows(app: &AppHandle, guide: GuideSession) {
     *labels = new_labels;
 }
 
-async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnapshot {
+async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle, main: bool) -> AppSnapshot {
     let settings = companion.settings_snapshot();
     let models = companion.list_models_cached();
     let providers = companion.providers_status();
@@ -344,16 +344,22 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         .cloned()
         .or_else(|| tasks.last().cloned());
     let guide = companion.current_guide().await;
-    let opencode =
-        match tokio::time::timeout(Duration::from_millis(450), companion.opencode_status()).await {
-            Ok(status) => status,
-            Err(_) => OpenCodeStatus {
-                available: false,
-                base_url: None,
-                detail: "checking OpenCode server…".into(),
-                cli_version: None,
-            },
-        };
+    // HUDs and the launcher must not wait on code/voice HTTP probes.
+    let (code_status, hex) = if main {
+        let (status, hex) = tokio::join!(
+            tokio::time::timeout(Duration::from_millis(450), companion.opencode_status()),
+            companion.hex_status()
+        );
+        (status.ok(), hex)
+    } else {
+        (None, HexStatus::default())
+    };
+    let opencode = code_status.unwrap_or_else(|| OpenCodeStatus {
+        available: false,
+        base_url: None,
+        detail: "checking OpenCode server…".into(),
+        cli_version: None,
+    });
     let (vstate, listening, partial, last_transcript, speaking) = companion.voice_snapshot().await;
     let voice = VoiceSnapshot {
         state: serde_json::to_value(vstate)
@@ -370,7 +376,6 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         last_transcript,
         speaking,
     };
-    let hex = companion.hex_status().await;
     let (active_hotkey, hotkey_registered, hotkey_error) = {
         let state = app.state::<AppState>();
         let hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
@@ -379,7 +384,7 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
     AppSnapshot {
         settings,
         session: None,
-        sessions: companion.list_sessions(None, 120).unwrap_or_default(),
+        sessions: if main { companion.list_sessions(None, 120).unwrap_or_default() } else { Vec::new() },
         models,
         providers,
         platform,
@@ -403,8 +408,12 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-async fn get_snapshot(app: AppHandle, state: State<'_, AppState>) -> Result<AppSnapshot, String> {
-    Ok(build_snapshot(&state.companion, &app).await)
+async fn get_snapshot(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSnapshot, String> {
+    Ok(build_snapshot(&state.companion, &app, window.label() == "main").await)
 }
 
 #[tauri::command]
