@@ -1720,7 +1720,7 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
     const ok = await saveExecution({
       profile: profileSel.value as T.ExecutionSettings["profile"],
       defaultModel: defaultModelSel.value || "",
-      hotkey: hotkey.value.trim(),
+      ...(hotkey.value.trim() === exec.hotkey ? {} : { hotkey: hotkey.value.trim() }),
     });
     if (ok) renderView();
   } }, t("save"));
