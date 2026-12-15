@@ -709,6 +709,25 @@ impl Executor {
             }
         }
 
+        // Focus may have changed during HUD positioning or action pacing.
+        if matches!(action, Action::PressKeys { .. } | Action::TypeText { .. }) {
+            if let Some(expected) = envelope.expected_window_id {
+                let active = self.backend.active_window().await.ok().flatten();
+                if active.map(|w| w.id) != Some(expected) {
+                    let reason = "foreground changed before keyboard input".to_string();
+                    return finish(
+                        ExecutionStatus::ContextChanged { reason: reason.clone() },
+                        false,
+                        reason,
+                        serde_json::Value::Null,
+                        false,
+                        None,
+                        None,
+                    );
+                }
+            }
+        }
+
         // 7. Execute with timeout, cancellation and emergency pre-emption.
         let timeout = std::time::Duration::from_millis(options.timeout_ms.max(1));
         let cancel = options.cancel.clone().unwrap_or_default();

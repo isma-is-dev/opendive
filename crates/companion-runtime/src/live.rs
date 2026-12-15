@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use companion_computer::{requires_fresh_context, ExecuteOptions, ExecutionStatus};
+use companion_computer::{ExecuteOptions, ExecutionStatus};
 use companion_models::{
     ChatRequest, ChatTurn, ModelProvider, StreamEvent, TaskRequirements, ToolSpec,
 };
@@ -466,6 +466,20 @@ impl Companion {
         lines.join("\n")
     }
 
+    /// Reuse the same parser for overlay focus handoff and execution.
+    pub fn needs_desktop_focus(objective: &str) -> bool {
+        matches!(
+            IntentRouter::parse(objective),
+            Some(
+                DirectIntent::Navigate { .. }
+                    | DirectIntent::MaximizeActiveWindow
+                    | DirectIntent::MinimizeActiveWindow
+                    | DirectIntent::MoveActiveWindow { .. }
+                    | DirectIntent::ReadScreen
+            )
+        )
+    }
+
     async fn resolve_direct_action(
         &self,
         intent: &DirectIntent,
@@ -606,6 +620,30 @@ impl Companion {
                         "Resized window '{}' to {w}x{h} at ({px},{py}).",
                         active.title
                     ),
+                ))
+            }
+            DirectIntent::Navigate { keys, browser_only } => {
+                let active = self
+                    .backend
+                    .active_window()
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .filter(|window| window.pid != std::process::id())
+                    .ok_or_else(|| "Focus the target app before using this shortcut".to_string())?;
+                if *browser_only {
+                    let name = active.process_name.as_deref().unwrap_or("").to_ascii_lowercase();
+                    if !matches!(
+                        name.trim_end_matches(".exe"),
+                        "chrome" | "msedge" | "firefox" | "brave" | "vivaldi" | "opera"
+                            | "chromium" | "zen"
+                    ) {
+                        return Err("Focus a supported browser before using this shortcut".into());
+                    }
+                }
+                Ok((
+                    Action::PressKeys { keys: keys.clone() },
+                    Some(active.id),
+                    format!("Sent {}", keys.join("+")),
                 ))
             }
             DirectIntent::MovePointer { x, y } => Ok((
@@ -779,7 +817,6 @@ impl Companion {
         }
 
         let generation = task.generation().await;
-        let _ = requires_fresh_context(&action);
         let envelope = ActionEnvelope {
             action_id: new_id("act"),
             task_id: task_id.clone(),

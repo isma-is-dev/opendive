@@ -88,6 +88,11 @@ pub enum DirectIntent {
     FocusWindow {
         title_query: String,
     },
+    /// Only exact, known navigation commands can produce a chord.
+    Navigate {
+        keys: Vec<String>,
+        browser_only: bool,
+    },
     /// Move the visible mouse pointer to physical screen coordinates.
     MovePointer {
         x: i32,
@@ -111,6 +116,7 @@ impl DirectIntent {
             Self::MinimizeActiveWindow => "minimize_active_window",
             Self::MoveActiveWindow { .. } => "move_active_window",
             Self::FocusWindow { .. } => "focus_window",
+            Self::Navigate { .. } => "navigate",
             Self::MovePointer { .. } => "move_pointer",
         }
     }
@@ -247,6 +253,29 @@ impl IntentRouter {
             return None;
         }
         let folded = normalize_utterance(&clean);
+        let navigation: Option<(&[&str], bool)> = match folded.as_str() {
+            "siguiente campo" | "ve al siguiente campo" | "next field" => Some((&["tab"], false)),
+            "campo anterior" | "ve al campo anterior" | "previous field" => {
+                Some((&["shift", "tab"], false))
+            }
+            "nueva pestana" | "abre una pestana" | "abre una nueva pestana"
+            | "abre una pestana nueva" | "new tab" | "open a new tab" => Some((&["ctrl", "t"], true)),
+            "siguiente pestana" | "pestana siguiente" | "ve a la siguiente pestana"
+            | "next tab" | "switch to the next tab" => Some((&["ctrl", "tab"], true)),
+            "pestana anterior" | "ve a la pestana anterior" | "previous tab"
+            | "switch to the previous tab" => Some((&["ctrl", "shift", "tab"], true)),
+            "barra de direcciones" | "ve a la barra de direcciones" | "focus address bar"
+            | "address bar" => Some((&["ctrl", "l"], true)),
+            "buscar en la pagina" | "busca en esta pagina" | "find on page"
+            | "find in page" => Some((&["ctrl", "f"], true)),
+            _ => None,
+        };
+        if let Some((keys, browser_only)) = navigation {
+            return Some(DirectIntent::Navigate {
+                keys: keys.iter().map(|key| (*key).to_string()).collect(),
+                browser_only,
+            });
+        }
         // A bare known website name or URL ("LinkedIn", "infojobs.net",
         // "https://...") is an open-website request in this assistant.
         if let Some(url) = resolve_website(&clean) {

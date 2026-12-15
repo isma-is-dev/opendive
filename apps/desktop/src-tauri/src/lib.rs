@@ -633,6 +633,11 @@ async fn respond_confirmation(
 }
 
 #[tauri::command]
+fn needs_desktop_focus(objective: String) -> bool {
+    Companion::needs_desktop_focus(&objective)
+}
+
+#[tauri::command]
 async fn start_live(
     state: State<'_, AppState>,
     objective: String,
@@ -1667,6 +1672,7 @@ pub fn run() {
             revoke_all_grants,
             pending_confirmations,
             respond_confirmation,
+            needs_desktop_focus,
             start_live,
             cancel_live,
             start_guide,

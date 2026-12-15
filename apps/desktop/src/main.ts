@@ -2488,6 +2488,10 @@ async function initOverlay(): Promise<void> {
     sentInBackground = background;
     updateOverlayChrome();
     try {
+      if (!background && await api.needsDesktopFocus(text)) {
+        background = true;
+        sentInBackground = true;
+      }
       if (background) {
         await getCurrentWindow().hide();
         // Wait for WebView2 to relinquish focus before observing the desktop.
