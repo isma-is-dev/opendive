@@ -1,9 +1,36 @@
 [package]
 name = "companion-windows"
-description = "companion-windows"
+description = "Windows 11 platform backend (Win32, UIAutomation, GDI) for OpenCode Companion"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+async-trait.workspace = true
+companion-platform = { path = "../companion-platform" }
+companion-protocol = { path = "../companion-protocol" }
+hex.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+walkdir.workspace = true
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Accessibility",
+  "Win32_System_Com",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_Threading",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_SystemInformation",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_UI_Shell",
+  "Win32_Graphics_Dwm",
+  "Win32_UI_HiDpi",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
