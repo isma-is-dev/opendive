@@ -327,9 +327,8 @@ impl IntentRouter {
 
 fn clean_utterance(text: &str) -> String {
     let trimmed = text.trim();
-    let trimmed = trimmed
-        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | ';' | ',' | ' ' | '¡' | '¿'));
-    let trimmed = trimmed.trim_start_matches(|c: char| matches!(c, '¡' | '¿' | ' '));
+    let trimmed = trimmed.trim_end_matches(['.', '!', '?', ';', ',', ' ', '¡', '¿']);
+    let trimmed = trimmed.trim_start_matches(['¡', '¿', ' ']);
     trimmed
         .to_lowercase()
         .split_whitespace()

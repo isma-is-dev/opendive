@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use companion_protocol::{
-    AsrOptions, CompanionEvent, MessageRole, TtsOptions, VoiceEvent, VoiceMode, VoiceState,
+    AsrOptions, CompanionEvent, TtsOptions, VoiceEvent, VoiceMode, VoiceState,
 };
 use companion_security::match_emergency;
 use companion_voice::{

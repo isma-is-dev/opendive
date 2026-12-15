@@ -65,8 +65,8 @@ see what your platform/backend can actually do.
 
 ## Quick start (Windows)
 
-1. Install [Rust](https://rustup.rs), Node.js 20+, npm and (for the UI)
-   MSVC build tools + WebView2.
+1. Install [Rust](https://rustup.rs), Node.js 20+ (Node 24 recommended for
+   `npm test`), npm and (for the UI) MSVC build tools + WebView2.
 2. Clone and test:
    ```powershell
    git clone https://github.com/isma-is-dev/opendive
@@ -218,9 +218,14 @@ verification dates: [docs/research/](docs/research/). Architecture and ADRs:
 
 ```bash
 cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p opendive-cli -- doctor
-cargo run -p opendive-cli -- bench latency
-cd apps/desktop && npm install --no-audit --no-fund --legacy-peer-deps && npm run build
+cargo run -p opendive-cli -- bench latency --iterations 500
+cargo run -p opendive-cli -- bench daily
+cd apps/desktop && npm install --no-audit --no-fund --legacy-peer-deps
+npm test        # HUD/composer unit tests (Node 24 built-in TypeScript test runner)
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
 
 ## Extensions

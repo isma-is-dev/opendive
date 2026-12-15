@@ -441,8 +441,8 @@ impl PlatformBackend for MockPlatform {
         limit: u32,
     ) -> PlatformResult<Vec<FileHit>> {
         let base = directory
-            .map(|d| std::path::PathBuf::from(d))
-            .unwrap_or_else(|| std::env::temp_dir());
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
         let q = query.to_ascii_lowercase();
         let mut hits = Vec::new();
         if let Ok(entries) = std::fs::read_dir(&base) {

@@ -10,7 +10,7 @@ integration for Code Mode.
 
 ## Verified in this milestone (automated tests pass on Windows 11)
 
-Run `cargo test --workspace` to reproduce. Highlights:
+Run `cargo test --workspace` to reproduce. `cargo clippy --workspace --all-targets -- -D warnings` is clean (0 warnings/errors) and CI enforces it. Highlights:
 
 | Area | State | Evidence |
 |---|---|---|
@@ -28,8 +28,8 @@ Run `cargo test --workspace` to reproduce. Highlights:
 | Plugins: manifest validation, registry, MCP stdio client with Node fixture (`companion-plugins`) | Verified | 33 tests (initialize/list/call/error/timeout/cancel/crash/shutdown) |
 | Windows 11 backend (`companion-windows`): UIA tree, window/process/clipboard/file ops, GDI capture, SendInput | Verified for safe live checks on this Windows 11 machine | 15 tests passed, 2 destructive/manual tests ignored (never run automatically) |
 | Runtime facade: chat streaming, ephemeral isolation, cancellation, deterministic Live intents, Live confirmation approve/deny, emergency stop, remote authorization, settings persistence, save-provider preservation, data deletion, action log, Guide Mode, voice emergency + chat, doctor, preview, OpenCode error handling, OpenCode V2 provider, Hex dictation + spoken question window | Verified | 20 integration tests with mock platform + mock LLM/V2/Hex servers; manual ignored `real_voice` test against real Hex 3.8.1 returned a transcript after a 6.4 s capture |
-| CLI (`opendive`): doctor, chat/ask, live, voice simulate, models, providers, sessions, permissions, config, data, guide, bench latency, opencode | Verified manually with `--mock` and `--json`; bench runs | Commands tested in this milestone |
-| Desktop app (Tauri v2 + TypeScript): OpenCode-style neutral UI (no yellow), chat/overlay/live/guide/code/settings, Enter sends / Shift+Enter newline, send-to-stop, Hex composer mic, Live HUD overlays (agent cursor, caption, ripples, drag trail, floating question next to cursor, voiced answer state), prefilled/testable provider cards, tray, hotkey, confirmations, i18n EN/ES, themes | Verified by build, automated CDP-driven desktop runs and screenshots on Windows 11 | `tsc` + Vite clean; NSIS installer `OpenDive_0.1.0_x64-setup.exe` (5.68 MiB, unsigned) built; UI launched; settings provider Test showed "OpenCode: Reachable · 47 models"; Enter sent a chat message (Shift+Enter did not) and streamed reply rendered; deterministic Live "lee lo que aparece en pantalla" ran Windows OCR (1045 chars) and showed HUD caption; deterministic "mueve el ratón a 780,420" moved the real cursor (518,362 -> 780,420) and HUD showed cursor at (775.7,417.3), caption, ripple and ✓; real planner ask_user showed the floating question bubble next to the cursor and the real Hex voice window produced a transcript displayed as "You: ..." in the HUD; drag trail / question / listening / answered HUD states also verified visually with screenshots via the event protocol |
+| CLI (`opendive`): doctor, chat/ask, live, voice simulate, models, providers, sessions, permissions, config, data, guide, bench latency, bench daily, opencode | Verified with `--mock`/`--json` + automated tests | `bench daily` (mock backend): 10 pass, 0 fail, 2 partial (D8/D13 automated-test references), 2 blocked (D6/D7 need live planner model, free quota exhausted), recorded in `benchmarks/results/2026-12-15-daily-tasks-windows-mock.md`; `bench latency --iterations 500` recorded in `benchmarks/results/2026-12-15-windows-latency-500.md` |
+| Desktop app (Tauri v2 + TypeScript): OpenCode-style neutral UI (no yellow), chat/overlay/live/guide/code/settings, Enter sends / Shift+Enter newline, send-to-stop, Hex composer mic, Live HUD overlays (agent cursor, caption, ripples, drag trail, floating question next to cursor, voiced answer state), prefilled/testable provider cards, tray, hotkey, confirmations, i18n EN/ES, themes | Verified by build, automated tests, CDP-driven desktop runs and screenshots on Windows 11; `npm test` (Node test runner): 11 HUD-core/composer tests pass; `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib`: 3 Tauri HUD event/URL/capability tests pass | `tsc` + Vite clean; NSIS installer `OpenDive_0.1.0_x64-setup.exe` (5.68 MiB, unsigned) built; UI launched; settings provider Test showed "OpenCode: Reachable · 47 models"; Enter sent a chat message (Shift+Enter did not) and streamed reply rendered; deterministic Live "lee lo que aparece en pantalla" ran Windows OCR (1045 chars) and showed HUD caption; deterministic "mueve el ratón a 780,420" moved the real cursor (518,362 -> 780,420) and HUD showed cursor at (775.7,417.3), caption, ripple and ✓; real planner ask_user showed the floating question bubble next to the cursor and the real Hex voice window produced a transcript displayed as "You: ..." in the HUD; drag trail / question / listening / answered HUD states also verified visually with screenshots via the event protocol |
 
 ## Experimental / verified only partially
 
@@ -77,8 +77,11 @@ Run `cargo test --workspace` to reproduce. Highlights:
 
 ## Pending / not done
 
-- End-to-end manual validation against real third-party apps, virtual machines,
-  OSWorld / WindowsAgentArena; own daily-tasks benchmark execution.
+- End-to-end manual validation against real third-party apps, virtual machines
+  and OSWorld / WindowsAgentArena. The own daily-tasks benchmark is now
+  automated for deterministic/safety/security/privacy scenarios on the mock
+  backend (`opendive bench daily`); its real-model scenarios (D6, D7, live
+  Guide D13) and the GUI modal replay of D8 remain pending.
 - Extended model-driven Live tasks were paused by OpenCode's free-tier quota
   ("Free usage limit reached") during this testing session; multi-step LLM runs
   (beyond the verified OCR, cursor move, modal approval and ask_user voice

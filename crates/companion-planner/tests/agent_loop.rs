@@ -314,9 +314,11 @@ async fn confirmation_denied_is_reported_and_success_is_overridden() {
         .unwrap()
         .iter()
         .any(|w| w.id == 200));
-    let requests = h.broker.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].summary.to_lowercase().contains("close"));
+    {
+        let requests = h.broker.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].summary.to_lowercase().contains("close"));
+    }
     assert_eq!(h.permissions.pending_confirmation_count(), 0);
     assert_eq!(
         h.tasks.get(&id).unwrap().state().await,

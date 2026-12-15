@@ -4,12 +4,12 @@
 //! helpers for validating tool calls, converting them to companion-protocol
 //! actions and publishing OpenAI-style function specifications.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::manifest::{load_manifest, PluginManifest, PluginToolDecl, SCHEMA_VERSION};
+use crate::manifest::{load_manifest, PluginManifest, PluginToolDecl};
 use crate::PluginError;
 use companion_protocol::action::Action;
 
@@ -208,7 +208,7 @@ impl PluginRegistry {
 
 /// Replace `.` and `-` with `_` so a name is safe as an OpenAI function name.
 fn sanitize(name: &str) -> String {
-    name.replace('.', "_").replace('-', "_")
+    name.replace(['.', '-'], "_")
 }
 
 #[cfg(test)]
@@ -218,7 +218,7 @@ mod tests {
 
     fn manifest_with(id: &str, tools: &[(&str, &str)]) -> PluginManifest {
         PluginManifest {
-            schema_version: super::SCHEMA_VERSION,
+            schema_version: crate::manifest::SCHEMA_VERSION,
             id: id.to_string(),
             name: id.to_string(),
             version: "1.0.0".to_string(),

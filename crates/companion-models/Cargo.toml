@@ -1,9 +1,11 @@
-[package]
+﻿[package]
 name = "companion-models"
 description = "Provider-neutral model layer for OpenDive (OpenAI-compatible and Anthropic providers, registry and routing)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use companion_protocol::{
     Attachment, CompanionEvent, ConfirmationRequest, GuideSession, ModelInfo, ModelRef,
-    PermissionGrant, PlatformCapabilities, ProviderConfig, ProviderStatus, SessionDetail,
-    SessionSummary, TaskInfo, TaskState, VoiceMode,
+    MonitorInfo, PermissionGrant, PlatformCapabilities, ProviderConfig, ProviderStatus,
+    SessionDetail, SessionSummary, TaskInfo, TaskState, VoiceMode,
 };
 use companion_runtime::{
     ActionLogEntry, ChatSendRequest, Companion, DoctorReport, HexStatus, LiveStartInfo,
@@ -928,6 +928,53 @@ async fn open_config_path(path: String) -> Result<(), String> {
 /// Create/show or hide the transparent click-through Live HUD overlays (one
 /// per monitor). The HUD renders the visible agent cursor and action caption
 /// like a live operator pointer (Skydive-style feedback).
+/// Which HUD state transitions a runtime event triggers. Extracted so the
+/// forwarder's window/state logic can be unit-tested without Tauri.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct HudEventFlags {
+    cursor_event: bool,
+    hide_cursor: bool,
+    question_event: bool,
+    question_resolved: bool,
+}
+
+fn hud_event_flags(event: &CompanionEvent) -> HudEventFlags {
+    HudEventFlags {
+        cursor_event: matches!(event, CompanionEvent::AgentCursor { active: true, .. }),
+        hide_cursor: matches!(
+            event,
+            CompanionEvent::AgentCursor { active: false, .. }
+                | CompanionEvent::TaskFinished { .. }
+                | CompanionEvent::EmergencyStop { active: true, .. }
+        ) || matches!(
+            event,
+            CompanionEvent::TaskStateChanged { state, .. }
+                if matches!(
+                    state,
+                    TaskState::Completed | TaskState::Failed | TaskState::Cancelled
+                )
+        ),
+        question_event: matches!(event, CompanionEvent::AgentQuestion { active: true, .. }),
+        question_resolved: matches!(event, CompanionEvent::AgentQuestion { active: false, .. }),
+    }
+}
+
+/// URL of the transparent Live HUD overlay for a monitor. The HUD uses the
+/// same mapping as the guide overlay plus whether this monitor is primary
+/// (coordinate-less actions fall back to the primary monitor).
+fn live_hud_window_url(monitor: &MonitorInfo) -> String {
+    format!(
+        "index.html?view=livehud&monitor={}&mx={}&my={}&mw={}&mh={}&scale={}&primary={}",
+        monitor.id,
+        monitor.bounds.x,
+        monitor.bounds.y,
+        monitor.bounds.width,
+        monitor.bounds.height,
+        monitor.scale_factor,
+        if monitor.is_primary { 1 } else { 0 }
+    )
+}
+
 async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
     let state = app.state::<AppState>();
     let companion = state.companion.clone();
@@ -936,16 +983,7 @@ async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
     for monitor in &monitors {
         let label = format!("live-{}", monitor.id);
         if !labels.contains(&label) {
-            let url = format!(
-                "index.html?view=livehud&monitor={}&mx={}&my={}&mw={}&mh={}&scale={}&primary={}",
-                monitor.id,
-                monitor.bounds.x,
-                monitor.bounds.y,
-                monitor.bounds.width,
-                monitor.bounds.height,
-                monitor.scale_factor,
-                if monitor.is_primary { 1 } else { 0 }
-            );
+            let url = live_hud_window_url(monitor);
             let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
                 .title("OpenDive Live")
                 .decorations(false)
@@ -1201,31 +1239,12 @@ pub fn run() {
                                     .body(reason.clone())
                                     .show();
                             }
-                            let cursor_event = matches!(
-                                &envelope.event,
-                                CompanionEvent::AgentCursor { active: true, .. }
-                            );
-                            let question_event = matches!(
-                                &envelope.event,
-                                CompanionEvent::AgentQuestion { active: true, .. }
-                            );
-                            let question_resolved = matches!(
-                                &envelope.event,
-                                CompanionEvent::AgentQuestion { active: false, .. }
-                            );
-                            let hide_cursor = matches!(
-                                &envelope.event,
-                                CompanionEvent::AgentCursor { active: false, .. }
-                                    | CompanionEvent::TaskFinished { .. }
-                                    | CompanionEvent::EmergencyStop { active: true, .. }
-                            ) || matches!(
-                                &envelope.event,
-                                CompanionEvent::TaskStateChanged { state, .. }
-                                    if matches!(
-                                        state,
-                                        TaskState::Completed | TaskState::Failed | TaskState::Cancelled
-                                    )
-                            );
+                            let HudEventFlags {
+                                cursor_event,
+                                hide_cursor,
+                                question_event,
+                                question_resolved,
+                            } = hud_event_flags(&envelope.event);
                             {
                                 let st = forward_handle.state::<AppState>();
                                 let mut last = st.last_cursor.lock().unwrap_or_else(|e| e.into_inner());
@@ -1334,4 +1353,116 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running OpenDive");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use companion_protocol::Rect;
+
+    fn cursor(active: bool) -> CompanionEvent {
+        CompanionEvent::AgentCursor {
+            active,
+            kind: "click".into(),
+            label: "Click".into(),
+            x: Some(10),
+            y: Some(20),
+            to_x: None,
+            to_y: None,
+            action_id: Some("act_1".into()),
+        }
+    }
+
+    fn question(active: bool) -> CompanionEvent {
+        CompanionEvent::AgentQuestion {
+            active,
+            question_id: "q_1".into(),
+            question: "¿Color?".into(),
+            x: None,
+            y: None,
+            answer: if active { None } else { Some("azul".into()) },
+            error: None,
+        }
+    }
+
+    #[test]
+    fn hud_flags_follow_cursor_question_and_terminal_events() {
+        let show = hud_event_flags(&cursor(true));
+        assert!(show.cursor_event && !show.hide_cursor && !show.question_event);
+
+        let hide = hud_event_flags(&cursor(false));
+        assert!(hide.hide_cursor && !hide.cursor_event);
+
+        let open_q = hud_event_flags(&question(true));
+        assert!(open_q.question_event && !open_q.question_resolved && !open_q.hide_cursor);
+        let close_q = hud_event_flags(&question(false));
+        assert!(close_q.question_resolved && !close_q.question_event && !close_q.hide_cursor);
+
+        let finished = hud_event_flags(&CompanionEvent::TaskFinished {
+            task_id: "task_1".into(),
+            state: TaskState::Completed,
+            summary: "done".into(),
+        });
+        assert!(finished.hide_cursor);
+
+        let state_done = hud_event_flags(&CompanionEvent::TaskStateChanged {
+            task_id: "task_1".into(),
+            state: TaskState::Failed,
+            detail: "failed".into(),
+        });
+        assert!(state_done.hide_cursor);
+        let state_running = hud_event_flags(&CompanionEvent::TaskStateChanged {
+            task_id: "task_1".into(),
+            state: TaskState::Executing,
+            detail: "running".into(),
+        });
+        assert!(!state_running.hide_cursor && !state_running.cursor_event);
+
+        let emergency = hud_event_flags(&CompanionEvent::EmergencyStop {
+            active: true,
+            reason: "stop".into(),
+        });
+        assert!(emergency.hide_cursor);
+        let emergency_cleared = hud_event_flags(&CompanionEvent::EmergencyStop {
+            active: false,
+            reason: String::new(),
+        });
+        assert!(!emergency_cleared.hide_cursor);
+    }
+
+    #[test]
+    fn live_hud_url_maps_monitor_geometry_and_primary_flag() {
+        let primary = MonitorInfo {
+            id: 7,
+            name: "\\.\\DISPLAY1".into(),
+            bounds: Rect::new(0, 0, 1920, 1080),
+            work_area: Rect::new(0, 0, 1920, 1040),
+            scale_factor: 1.0,
+            is_primary: true,
+        };
+        assert_eq!(
+            live_hud_window_url(&primary),
+            "index.html?view=livehud&monitor=7&mx=0&my=0&mw=1920&mh=1080&scale=1&primary=1"
+        );
+        let secondary = MonitorInfo {
+            id: 9,
+            name: "\\.\\DISPLAY2".into(),
+            bounds: Rect::new(1920, -200, 2560, 1440),
+            work_area: Rect::new(1920, -200, 2560, 1400),
+            scale_factor: 1.5,
+            is_primary: false,
+        };
+        assert_eq!(
+            live_hud_window_url(&secondary),
+            "index.html?view=livehud&monitor=9&mx=1920&my=-200&mw=2560&mh=1440&scale=1.5&primary=0"
+        );
+    }
+
+    #[test]
+    fn default_capability_grants_live_hud_windows() {
+        let capability = include_str!("../capabilities/default.json");
+        assert!(capability.contains("\"live-*\""), "capability: {capability}");
+        assert!(capability.contains("\"main\""));
+        assert!(capability.contains("\"overlay\""));
+    }
 }

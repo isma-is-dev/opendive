@@ -4,8 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use companion_computer::testing::MockPlatform;
@@ -28,7 +27,6 @@ enum Script {
     Text(String),
     ToolCall { name: String, arguments: Value },
     Slow(Vec<(String, u64)>),
-    Error { status: u16, message: String },
 }
 
 #[derive(Clone)]
@@ -92,11 +90,6 @@ async fn completions(State(state): State<LlmState>, Json(body): Json<Value>) -> 
         .pop_front()
         .unwrap_or(Script::Text("ok".into()));
     match script {
-        Script::Error { status, message } => (
-            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            Json(json!({ "error": { "message": message, "type": "error" } })),
-        )
-            .into_response(),
         Script::Text(text) => {
             let body = [
                 format!(
@@ -133,7 +126,7 @@ async fn completions(State(state): State<LlmState>, Json(body): Json<Value>) -> 
             sse_response(body)
         }
         Script::Slow(chunks) => {
-            let (tx, mut rx) =
+            let (tx, rx) =
                 tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(8);
             tokio::spawn(async move {
                 for (text, delay) in chunks {
@@ -493,10 +486,7 @@ async fn live_confirmation_approved_once_closes_window() {
         "summary: {}",
         confirmation.summary
     );
-    assert_eq!(
-        confirmation.consequences.to_lowercase().contains("unsaved"),
-        true
-    );
+    assert!(confirmation.consequences.to_lowercase().contains("unsaved"));
     // Before the user answers, the window is untouched.
     assert!(h
         .platform

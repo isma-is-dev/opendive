@@ -1,9 +1,11 @@
-[package]
+﻿[package]
 name = "companion-runtime"
 description = "Facade wiring sessions, models, voice, perception, computer use, guidance and OpenCode"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
@@ -21,8 +23,6 @@ companion-planner = { path = "../companion-planner" }
 companion-voice = { path = "../companion-voice" }
 companion-plugins = { path = "../companion-plugins" }
 companion-windows = { path = "../companion-windows" }
-companion-macos = { path = "../companion-macos" }
-companion-linux = { path = "../companion-linux" }
 async-trait.workspace = true
 base64.workspace = true
 dirs.workspace = true

@@ -53,6 +53,7 @@ fn version_regex() -> &'static regex::Regex {
 /// Capabilities a plugin may request. All default to `false` when absent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
 pub struct PluginPermissions {
     pub filesystem: bool,
     pub network: bool,
@@ -60,19 +61,6 @@ pub struct PluginPermissions {
     pub screen_capture: bool,
     pub microphone: bool,
     pub shell: bool,
-}
-
-impl Default for PluginPermissions {
-    fn default() -> Self {
-        Self {
-            filesystem: false,
-            network: false,
-            clipboard: false,
-            screen_capture: false,
-            microphone: false,
-            shell: false,
-        }
-    }
 }
 
 /// A tool declared by a plugin manifest.
@@ -354,30 +342,24 @@ mod tests {
     #[test]
     fn env_with_equals_rejected() {
         let mut m = valid_manifest();
-        if let PluginEntry::StdioMcp { ref mut env, .. } = m.entry {
-            env.push("KEY=VALUE".into());
-        }
+        let PluginEntry::StdioMcp { env, .. } = &mut m.entry;
+        env.push("KEY=VALUE".into());
         assert!(m.validate().is_err());
     }
 
     #[test]
     fn env_value_not_name_rejected() {
         let mut m = valid_manifest();
-        if let PluginEntry::StdioMcp { ref mut env, .. } = m.entry {
-            env.push("123BAD".into());
-        }
+        let PluginEntry::StdioMcp { env, .. } = &mut m.entry;
+        env.push("123BAD".into());
         assert!(m.validate().is_err());
     }
 
     #[test]
     fn empty_command_rejected() {
         let mut m = valid_manifest();
-        if let PluginEntry::StdioMcp {
-            ref mut command, ..
-        } = m.entry
-        {
-            *command = "".into();
-        }
+        let PluginEntry::StdioMcp { command, .. } = &mut m.entry;
+        *command = String::new();
         assert!(m.validate().is_err());
     }
 

@@ -1,9 +1,11 @@
-[package]
+﻿[package]
 name = "companion-windows"
 description = "Windows 11 platform backend (Win32, UIAutomation, GDI) for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]

@@ -277,8 +277,8 @@ impl PerceptionEngine {
                                 regions: latest.regions.len(),
                             });
                         }
-                    } else if settle_remaining > 0 {
-                        settle_remaining -= 1;
+                    } else {
+                        settle_remaining = settle_remaining.saturating_sub(1);
                     }
                     interval_ms = if settle_remaining > 0 {
                         self.config.active_interval_ms.max(1)

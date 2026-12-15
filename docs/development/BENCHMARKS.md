@@ -30,6 +30,19 @@ with verification criteria. Run them manually or via the CLI/desktop app and
 record results with hardware, OS, model, quantization and profile. Do not
 report only favourable tasks; failures must be listed.
 
+Automated runner (deterministic/safety/privacy scenarios on the mock backend):
+
+```bash
+opendive bench daily
+opendive bench daily --json
+```
+
+It covers D1-D5, D9-D12 and D14 automatically, reports D8/D13 as partial with
+the automated tests that cover their mechanisms, and reports model-dependent
+planner tasks (D6, D7, live Guide) as blocked when no planner model/quota is
+available. It exits non-zero if any automated scenario fails. Recorded run:
+`benchmarks/results/2026-12-15-daily-tasks-windows-mock.md`.
+
 ## External benchmarks (planned / not yet run)
 
 - **OSWorld / OSWorld 2.0** — real desktop tasks in VMs; requires adapting

@@ -5,7 +5,6 @@
 //! `initialize`/`notifications/initialized`, then supports `tools/list` and
 //! `tools/call` with per-request timeouts, cancellation and crash detection.
 
-use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -396,7 +395,7 @@ impl McpClient {
 
     /// Gracefully shut down the client: close stdin, wait for the process to
     /// exit (up to the request timeout) and kill it if it is still running.
-    pub async fn shutdown(mut self) -> Result<(), PluginError> {
+    pub async fn shutdown(self) -> Result<(), PluginError> {
         // Close stdin so the plugin sees EOF and can exit on its own.
         {
             let stdin = self.stdin.lock().await.take();
@@ -592,7 +591,7 @@ rl.on('line', (line) => {
 
     #[tokio::test]
     async fn timeout_uses_short_duration() {
-        let (mut client, _dir) = client_with_echo_server().await;
+        let (client, _dir) = client_with_echo_server().await;
         // slow tool takes 10 s; give it 100 ms.
         let mut short = McpClient {
             stdin: client.stdin,
@@ -658,7 +657,6 @@ rl.on('line', (line) => {
 
     #[tokio::test]
     async fn shutdown_closes_client() {
-        let (mut client, _dir) = client_with_echo_server().await;
         // Rebuild an owned client for shutdown by cloning fields is not possible;
         // instead spawn a fresh one and shut it down.
         let dir = tempfile::tempdir().unwrap();

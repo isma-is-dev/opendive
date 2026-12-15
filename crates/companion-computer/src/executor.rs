@@ -163,33 +163,6 @@ pub struct ExecuteOutcome {
     pub executed: bool,
 }
 
-impl ExecuteOutcome {
-    fn rejected(
-        envelope: &ActionEnvelope,
-        status: ExecutionStatus,
-        message: impl Into<String>,
-        duration_ms: u64,
-    ) -> Self {
-        let action = envelope.action.clone();
-        Self {
-            action_id: envelope.action_id.clone(),
-            task_id: envelope.task_id.clone(),
-            generation: envelope.generation,
-            category: action.category(),
-            risk: action.risk(),
-            action,
-            ok: false,
-            status,
-            message: message.into(),
-            data: serde_json::Value::Null,
-            duration_ms,
-            confirmation: None,
-            observation_after: None,
-            executed: false,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct ExecuteOptions {
     pub timeout_ms: u64,

@@ -2,6 +2,11 @@ import "./styles.css";
 import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
+import {
+  clampQuestionPosition, cursorTransforms, isOnMonitor, isSendEnter, mergeDictation,
+  monitorCssSize, normalizeHudKind, questionStatusFromDictation, resolveQuestionAnchor,
+  resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
+} from "./liveHudCore";
 import type * as T from "./types";
 
 // ---------------------------------------------------------------------------
@@ -352,9 +357,8 @@ function currentComposerText(): string {
 function applyFinalDictation(finalText: string): void {
   const d = state.dictation;
   const base = d.baseText || currentComposerText();
-  const sep = base && finalText && !/\s$/.test(base) ? " " : "";
   resetDictation();
-  state.composerCtl?.set(base + sep + finalText);
+  state.composerCtl?.set(mergeDictation(base, finalText));
   state.composerCtl?.update();
 }
 function handleDictationEvent(ev: any): void {
@@ -368,8 +372,7 @@ function handleDictationEvent(ev: any): void {
     }
     if (d.phase === "stopping") return; // keep the last stable text until finish resolves
     d.partial = ev.partial ?? "";
-    const sep = d.baseText && d.partial && !/\s$/.test(d.baseText) ? " " : "";
-    state.composerCtl?.set(d.baseText + sep + d.partial);
+    state.composerCtl?.set(mergeDictation(d.baseText, d.partial));
     state.composerCtl?.update();
     return;
   }
@@ -922,7 +925,7 @@ function renderChatView(): HTMLElement {
   textarea = h("textarea", {
     class: "textarea", rows: "1", placeholder: t("composerPlaceholder"), "aria-label": t("composerPlaceholder"),
     onkeydown: (ev: KeyboardEvent) => {
-      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      if (isSendEnter(ev.key, ev.shiftKey, ev.isComposing)) {
         ev.preventDefault();
         if (streamingHere()) return;
         void submit();
@@ -1942,7 +1945,7 @@ async function initOverlay(): Promise<void> {
     finally { updateOverlayChrome(); textarea.focus(); }
   }
   textarea.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+    if (isSendEnter(ev.key, ev.shiftKey, ev.isComposing)) {
       ev.preventDefault();
       if (!state.overlay.streaming) void submit();
     }
@@ -2027,10 +2030,8 @@ async function initLiveHud(): Promise<void> {
   document.body.classList.add("hud-body");
   document.documentElement.dataset.theme = "dark";
   document.documentElement.dataset.motion = "full";
-  const m = GUIDE_MONITOR;
-  const scale = m.scale || 1;
-  const W = m.width / scale;
-  const H = m.height / scale;
+  const m = { ...GUIDE_MONITOR, primary: HUD_PRIMARY };
+  const { width: W, height: H } = monitorCssSize(m);
   const canvas = h("div", { class: "hud-canvas" });
   const svgNS = "http://www.w3.org/2000/svg";
   const trailSvg = document.createElementNS(svgNS, "svg");
@@ -2054,8 +2055,8 @@ async function initLiveHud(): Promise<void> {
     setLang(snap.settings.execution.language === "es" ? "es" : "en");
   } catch { /* keep default */ }
 
-  const toLocal = (x: number, y: number) => ({ x: (x - m.x) / scale, y: (y - m.y) / scale });
-  const onMonitor = (p: { x: number; y: number }) => p.x >= -40 && p.y >= -40 && p.x <= W + 40 && p.y <= H + 40;
+  const toLocal = (x: number, y: number) => toLocalPoint(m, x, y);
+  const onMonitor = (p: { x: number; y: number }) => isOnMonitor(m, p);
   let pos: { x: number; y: number } | null = null;
   let currentActionId: string | null = null;
   let activeQuestionId: string | null = null;
@@ -2067,8 +2068,9 @@ async function initLiveHud(): Promise<void> {
 
   function place(p: { x: number; y: number }): void {
     pos = p;
-    cursor.style.transform = `translate3d(${p.x - 4.3}px, ${p.y - 2.7}px, 0)`;
-    halo.style.transform = `translate3d(${p.x - 15}px, ${p.y - 15}px, 0)`;
+    const transforms = cursorTransforms(p);
+    cursor.style.transform = transforms.cursor;
+    halo.style.transform = transforms.halo;
   }
   function showCursor(visible: boolean): void {
     cursor.classList.toggle("visible", visible);
@@ -2116,8 +2118,9 @@ async function initLiveHud(): Promise<void> {
     if (!p) return;
     const w = questionEl.offsetWidth || 320;
     const hgt = questionEl.offsetHeight || 130;
-    questionEl.style.left = Math.min(Math.max(12, p.x + 22), Math.max(12, W - w - 12)) + "px";
-    questionEl.style.top = Math.min(Math.max(12, p.y + 20), Math.max(12, H - hgt - 12)) + "px";
+    const placed = clampQuestionPosition(p, w, hgt, W, H);
+    questionEl.style.left = placed.x + "px";
+    questionEl.style.top = placed.y + "px";
   }
   function renderQuestion(questionText: string, status: string, statusKind: string): void {
     questionEl.replaceChildren(
@@ -2142,32 +2145,21 @@ async function initLiveHud(): Promise<void> {
   function applyQuestion(ev: any): void {
     if (!ev) return;
     if (ev.active) {
-      const hasCoords = typeof ev.x === "number" && typeof ev.y === "number";
-      let anchor: { x: number; y: number } | null = null;
-      if (hasCoords) {
-        const local = toLocal(ev.x, ev.y);
-        if (!onMonitor(local)) {
-          // The question belongs to another monitor's HUD window.
-          if (activeQuestionId === ev.questionId) hideQuestion();
-          return;
-        }
-        // Prefer where the agent cursor already is on this monitor; if the
-        // cursor has not appeared here yet, move it to the anchor point.
-        if (pos && onMonitor(pos)) {
-          anchor = pos;
-        } else {
-          anchor = local;
-          place(local);
-          showCursor(true);
-        }
-      } else if (pos && onMonitor(pos)) {
-        anchor = pos;
-      } else if (HUD_PRIMARY) {
-        anchor = { x: W / 2, y: H / 2 };
+      const decision = resolveQuestionAnchor(
+        m,
+        ev,
+        Boolean(pos && onMonitor(pos)),
+        pos,
+      );
+      if (!decision) {
+        // The question belongs to another monitor's HUD window.
+        if (activeQuestionId === ev.questionId) hideQuestion();
+        return;
+      }
+      const anchor = decision.anchor;
+      if (decision.placeCursor) {
         place(anchor);
         showCursor(true);
-      } else {
-        return;
       }
       clearTimers();
       if (questionHideTimer !== null) { window.clearTimeout(questionHideTimer); questionHideTimer = null; }
@@ -2193,14 +2185,11 @@ async function initLiveHud(): Promise<void> {
   }
   function applyQuestionDictation(ev: any): void {
     if (!activeQuestionId) return;
-    if (ev.active) {
-      const partial = String(ev.partial ?? "");
-      updateQuestionStatus(partial || t("questionListening"), "listening");
-    } else if (ev.finalText) {
-      updateQuestionStatus(t("questionYou") + ": " + ev.finalText, "answer");
-    } else if (ev.error) {
-      updateQuestionStatus(String(ev.error), "error");
-    }
+    const next = questionStatusFromDictation(ev, {
+      listening: t("questionListening"),
+      you: t("questionYou"),
+    });
+    if (next) updateQuestionStatus(next.status, next.kind);
   }
   function hideAll(): void {
     clearTimers();
@@ -2210,7 +2199,7 @@ async function initLiveHud(): Promise<void> {
     currentActionId = null;
   }
   function renderCaption(kind: string, label: string, result?: { ok: boolean }): void {
-    const kindText = (kind || "action").replace(/_/g, " ");
+    const kindText = normalizeHudKind(kind);
     const resultEl = h("span", { class: `hud-result${result ? (result.ok ? " ok" : " fail") : ""}` }, result ? (result.ok ? "✓" : "✗") : "");
     caption.replaceChildren(
       h("span", { class: "hud-live-dot" }),
@@ -2233,15 +2222,8 @@ async function initLiveHud(): Promise<void> {
     // Only the HUD on the monitor that owns the action shows the cursor and
     // caption; actions without coordinates show on the monitor with the
     // cursor or on the primary monitor.
-    if (from && !onMonitor(from)) {
+    if (!shouldHandleCursorEvent(m, hasPoint, from, Boolean(pos))) {
       if (activeQuestionId && !questionHideTimer) hideQuestion();
-      clearTimers();
-      caption.className = "hud-caption";
-      showCursor(false);
-      currentActionId = null;
-      return;
-    }
-    if (!from && !HUD_PRIMARY) {
       clearTimers();
       caption.className = "hud-caption";
       showCursor(false);
@@ -2281,8 +2263,9 @@ async function initLiveHud(): Promise<void> {
     }
   }
   function applyResult(ev: any): void {
-    if (!ev || !currentActionId || ev.actionId !== currentActionId) return;
-    const ok = Boolean(ev.ok);
+    if (!ev) return;
+    const ok = resultMatchesAction(ev, currentActionId);
+    if (ok === null) return;
     renderCaption(lastKind, lastLabel, { ok });
     if (pos) ripple(pos, ok ? "ok" : "fail");
   }

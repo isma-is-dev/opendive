@@ -528,7 +528,7 @@ impl AgentPlanner {
                                     "{} — {}{}",
                                     outcome.status.label(),
                                     outcome.message,
-                                    if matches!(outcome.status, ExecutionStatus::Completed) {
+                                    if matches!(&outcome.status, ExecutionStatus::Completed) {
                                         ""
                                     } else {
                                         " (not completed)"
@@ -860,7 +860,7 @@ impl AgentPlanner {
             }
         }
         ActionAttempt::Executed {
-            outcome,
+            outcome: Box::new(outcome),
             fingerprint: action_fingerprint(bundle, action),
         }
     }
@@ -1131,7 +1131,7 @@ impl AgentPlanner {
 
 enum ActionAttempt {
     Executed {
-        outcome: companion_computer::ExecuteOutcome,
+        outcome: Box<companion_computer::ExecuteOutcome>,
         fingerprint: String,
     },
     Rejected {

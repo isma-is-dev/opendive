@@ -31,22 +31,17 @@ repository = "https://github.com/isma-is-dev/opendive"
 authors = ["Ismael Martín García and OpenDive contributors"]
 
 [workspace.dependencies]
-anyhow = "1"
 async-trait = "0.1"
 axum = "0.7"
 base64 = "0.22"
-bytes = "1"
 clap = { version = "4", features = ["derive"] }
-chrono = { version = "0.4", features = ["serde"] }
 cpal = "0.15"
 dirs = "5"
 eventsource-stream = "0.2"
-futures = "0.3"
 futures-util = "0.3"
 hex = "0.4"
 hound = "3.5"
 image = { version = "0.25", default-features = false, features = ["png"] }
-rand = "0.8"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls"] }
 rodio = "0.17"
@@ -59,7 +54,6 @@ thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 walkdir = "2"

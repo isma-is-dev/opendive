@@ -3,6 +3,75 @@
 All notable changes to OpenDive are documented here. Format loosely follows
 Keep a Changelog; versioning follows SemVer once 1.0 is reached.
 
+## [Unreleased] — computer interaction, OpenCode provider, Hex and automated benchmarks
+
+### Added
+
+- **OpenCode V2 provider** (`companion-opencode/src/provider.rs`): stream chat
+  and Live planner requests through the local OpenCode service using free
+  models. Each request creates a temporary session **bound to the requested
+  model** (including variants such as `#max`) with **all OpenCode-native tools
+  denied**, bridges OpenDive planner tools through a strict JSON protocol,
+  streams deltas and deletes the session afterwards.
+- **Live HUD overlays** per monitor (transparent, click-through, always-on-top,
+  preloaded): visible agent cursor that glides to actions, click/arrival
+  ripples, dashed drag trails, action caption with ✓/✗ result, multi-monitor
+  coordinate mapping and automatic hiding on task end/emergency.
+- **Spoken ask_user in Live Mode:** planner asks a short question via
+  `ask_user`, the HUD draws a floating question bubble next to the cursor and
+  OpenDive captures a short voice answer with Hex (6 s window, partials when
+  available), or accepts a typed answer through `answer_live_question`, then
+  continues the same task with the answer.
+- **Hex dictation in the composer/overlay** (partials into the composer,
+  auto-start of an installed but closed Hex, scoped dictation events, status
+  card in Settings -> Voice).
+- **Built-in Windows OCR** (`Windows.Media.Ocr` via WinRT in
+  `companion-perception`), used automatically when Tesseract is absent.
+- **Deterministic move-pointer intent** in ES/EN ("mueve el ratón a X,Y").
+- **Planner robustness:** semantic re-observation right before modifying
+  actions, retry on transient stale mismatches while semantic state is
+  unchanged, empty-response nudge retry, assistant tool calls preserved in
+  flattened OpenCode transcripts, spoken `ask_user` continuation.
+- **Provider editing and model discovery:** ProviderStatus carries non-secret
+  base URL / key env / default model / remote authorization fields; provider
+  cards are prefilled and testable; saving preserves stored inline keys,
+  headers and default models; the first free OpenCode model is preselected
+  when no default is configured.
+- **OpenCode-style neutral UI:** near-black surfaces, hairline borders, Inter +
+  mono type, restrained blue accent (no yellow), SVG icons, Enter sends /
+  Shift+Enter newline, send-to-stop button, background model discovery, EN/ES
+  i18n.
+- **Automated everyday-tasks benchmark:** `opendive bench daily [--json]` runs
+  D1-D5, D9-D12 and D14 of `benchmarks/daily-tasks.md` on the mock backend
+  (recorded run: 10 pass, 0 fail, 2 partial, 2 blocked), exits non-zero on
+  failures and is wired into CI; raw results recorded under
+  `benchmarks/results/2026-12-15-daily-tasks-windows-mock.md` and
+  `benchmarks/results/2026-12-15-windows-latency-500.md`.
+- **HUD/Tauri automated tests:** extracted DOM-free `liveHudCore.ts` helpers
+  with 11 Node tests (monitor/DPI mapping, monitor ownership, cursor
+  transforms, question anchor/clamping, dictation status, result matching,
+  Enter/IME send, dictation text merge), plus 3 Rust tests for the Tauri HUD
+  event flags, per-monitor HUD URL and `live-*` capability.
+- Docs: `docs/user-guide/USAGE_SUMMARY.md` (English + Spanish), README,
+  GETTING_STARTED, PRIVACY, BENCHMARKS and STATUS updated.
+
+### Fixed
+
+- Event JSON fields are camelCase (`rename_all_fields = "camelCase"`), fixing
+  frontend handling of streaming, task, confirmation, voice and OpenCode
+  events that previously used snake_case on the wire.
+- Live Mode no longer picks an unreachable local model; it probes providers in
+  rank order and uses the first reachable tool-capable model.
+- Loading a newly created session no longer clears the live streaming state.
+- Saving provider settings from the UI no longer wipes stored inline API keys.
+- OpenCode V2 provider no longer lets the remote model invoke OpenCode's own
+  shell/file/browser tools (denied per temporary session) and no longer ignores
+  the selected model (bound at session creation).
+- Resolved all workspace clippy findings; removed unused workspace/crate
+  dependencies and made member crates inherit `authors`/`rust-version`. CI
+  now enforces `cargo clippy --workspace --all-targets -- -D warnings`, runs
+  `npm test`, Tauri lib tests and `bench daily`.
+
 ## [0.1.0] — 2026-12-15 (unreleased development milestone)
 
 ### Added

@@ -598,35 +598,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tracing",
-]
-
-[[package]]
-name = "companion-linux"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "companion-platform",
- "companion-protocol",
- "image",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "walkdir",
-]
-
-[[package]]
-name = "companion-macos"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "companion-platform",
- "companion-protocol",
- "image",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "walkdir",
 ]
 
 [[package]]
@@ -751,8 +722,6 @@ dependencies = [
  "base64 0.22.1",
  "companion-computer",
  "companion-events",
- "companion-linux",
- "companion-macos",
  "companion-models",
  "companion-opencode",
  "companion-perception",
@@ -790,7 +759,6 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -815,7 +783,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tracing",
 ]
 
 [[package]]

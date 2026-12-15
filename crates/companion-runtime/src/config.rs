@@ -102,20 +102,11 @@ impl Default for VoiceSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SettingsPatch {
     pub execution: Option<ExecutionSettingsPatch>,
     pub voice: Option<VoiceSettingsPatch>,
-}
-
-impl Default for SettingsPatch {
-    fn default() -> Self {
-        Self {
-            execution: None,
-            voice: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

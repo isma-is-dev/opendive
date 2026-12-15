@@ -420,7 +420,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -582,8 +581,6 @@ dependencies = [
  "base64 0.22.1",
  "companion-computer",
  "companion-events",
- "companion-linux",
- "companion-macos",
  "companion-models",
  "companion-opencode",
  "companion-perception",
@@ -622,7 +619,6 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -647,7 +643,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "tracing",
 ]
 
 [[package]]

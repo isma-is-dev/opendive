@@ -2,9 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::platform::Rect;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GuideShape {
+    #[default]
     Highlight,
     Arrow,
     Circle,
@@ -42,10 +43,4 @@ pub struct GuideSession {
     pub current_step: u32,
     pub active: bool,
     pub updated_at_unix_ms: u64,
-}
-
-impl Default for GuideShape {
-    fn default() -> Self {
-        Self::Highlight
-    }
 }

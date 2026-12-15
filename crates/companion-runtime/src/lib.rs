@@ -30,9 +30,7 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use companion_computer::{
-    ExecuteOptions, ExecutionStatus, Executor, ScreenText, ScreenTextBlock, ScreenTextReader,
-};
+use companion_computer::{Executor, ScreenText, ScreenTextBlock, ScreenTextReader};
 use companion_events::EventBus;
 use companion_models::{
     AnthropicProvider, ModelProvider, ModelRegistry, ModelRouter, NetworkPolicy,
@@ -50,22 +48,19 @@ use companion_protocol::{
     CompanionEvent, ConfirmationId, ConfirmationRequest, ExecutionProfile, FinishReason,
     GrantScope, MessageId, MessageRole, ModelInfo, ModelRef, PermissionGrant, PlatformCapabilities,
     ProviderConfig, ProviderKind, ProviderStatus, RiskLevel, SessionDetail, SessionId,
-    SessionSummary, TaskBudget,
+    SessionSummary,
 };
 use companion_security::{
     EmergencyStop, PermissionEngine, PolicyConfig, UntrustedContent, UntrustedSource,
 };
 use companion_storage::{Storage, StorageError};
 use companion_task::TaskRegistry;
-use companion_voice::{
-    AsrEngine, EspeakTts, HexServiceAsr, MacSayTts, OpenAiCompatibleAsr, OpenAiCompatibleTts,
-    PiperTts, Playback, RodioPlayback, TtsEngine, WhisperCliAsr, WindowsSapiTts,
-};
+use companion_voice::RodioPlayback;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, warn};
+use tracing::warn;
 
 use companion_planner::{ConfirmationBroker, ConfirmationDecision as PlannerDecision};
 
@@ -152,7 +147,7 @@ pub(crate) struct ProviderRuntime {
 pub(crate) struct ChatGeneration {
     pub generation: u64,
     pub token: CancellationToken,
-    pub assistant_message_id: MessageId,
+    pub _assistant_message_id: MessageId,
 }
 
 pub(crate) struct PendingConfirmation {
@@ -305,7 +300,6 @@ pub struct Companion {
         PluginRegistry,
         Vec<(PathBuf, companion_plugins::PluginError)>,
     )>,
-    pub(crate) ocr: Arc<dyn OcrEngine>,
     pub(crate) live_runs: StdMutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     pub(crate) self_weak: StdMutex<Weak<Companion>>,
 }
@@ -508,7 +502,6 @@ impl Companion {
             voice: Mutex::new(voice_bridge::VoiceRuntime::default()),
             dictation: Mutex::new(dictation::DictationState::default()),
             plugins: RwLock::new(plugins),
-            ocr,
             live_runs: StdMutex::new(HashMap::new()),
             self_weak: StdMutex::new(Weak::new()),
         });
@@ -1433,7 +1426,7 @@ impl Companion {
                 ChatGeneration {
                     generation,
                     token: token.clone(),
-                    assistant_message_id: assistant_message.id.clone(),
+                    _assistant_message_id: assistant_message.id.clone(),
                 },
             );
         }

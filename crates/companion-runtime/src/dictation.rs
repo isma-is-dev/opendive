@@ -274,8 +274,7 @@ impl Companion {
         active: bool,
         question_id: &str,
         question: &str,
-        x: Option<i32>,
-        y: Option<i32>,
+        position: (Option<i32>, Option<i32>),
         answer: Option<String>,
         error: Option<String>,
     ) {
@@ -283,8 +282,8 @@ impl Companion {
             active,
             question_id: question_id.to_string(),
             question: question.to_string(),
-            x,
-            y,
+            x: position.0,
+            y: position.1,
             answer,
             error,
         });
@@ -319,7 +318,7 @@ impl Companion {
             *pending = Some((question_id.clone(), answer_tx));
         }
         let mut events_rx = self.events.subscribe();
-        self.publish_question(true, &question_id, &question, x, y, None, None);
+        self.publish_question(true, &question_id, &question, (x, y), None, None);
         if let Err(err) = self.dictation_start_scoped("question").await {
             self.clear_pending_question(&question_id);
             let message = err.to_string();
@@ -327,8 +326,7 @@ impl Companion {
                 false,
                 &question_id,
                 &question,
-                x,
-                y,
+                (x, y),
                 None,
                 Some(message.clone()),
             );
@@ -407,8 +405,7 @@ impl Companion {
                     false,
                     &question_id,
                     &question,
-                    x,
-                    y,
+                    (x, y),
                     Some(answer.clone()),
                     None,
                 );
@@ -420,8 +417,7 @@ impl Companion {
                     false,
                     &question_id,
                     &question,
-                    x,
-                    y,
+                    (x, y),
                     None,
                     Some(message.clone()),
                 );

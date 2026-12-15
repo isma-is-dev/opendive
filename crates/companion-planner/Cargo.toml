@@ -1,9 +1,11 @@
-[package]
+﻿[package]
 name = "companion-planner"
 description = "Planner agent loop, deterministic intent router, guide engine and prompt-injection-safe prompts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]

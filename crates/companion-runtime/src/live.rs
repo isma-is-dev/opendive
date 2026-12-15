@@ -1,28 +1,22 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use companion_computer::{requires_fresh_context, ExecuteOptions, ExecutionStatus};
-use companion_events::EventBus;
 use companion_models::{
     ChatRequest, ChatTurn, ModelProvider, StreamEvent, TaskRequirements, ToolSpec,
 };
-use companion_perception::FrameSource;
 use companion_planner::{
     AgentPlanner, ConfirmationBroker, DirectIntent, GuideEngine, GuideStepSpec, GuideTarget,
-    IntentRouter, ObservationBundle, ObservationProvider, PlannerConfig, TaskRunOutcome,
+    IntentRouter, ObservationBundle, ObservationProvider, PlannerConfig,
 };
-use companion_platform::PlatformBackend;
 use companion_protocol::{
-    new_id, now_unix_ms, Action, ActionEnvelope, Attachment, AxTreeOptions, CompanionEvent,
-    ExecutionProfile, GuideSession, GuideShape, GuideStep, MessageRole, ModelRef, Rect,
-    SupportLevel, TaskBudget, TaskState, TaskTransition,
+    new_id, now_unix_ms, Action, ActionEnvelope, AxTreeOptions, CompanionEvent, GuideSession,
+    GuideShape, MessageRole, ModelRef, Rect, SupportLevel, TaskBudget, TaskState, TaskTransition,
 };
 use companion_security::{AuthContext, UntrustedContent, UntrustedSource};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::{Companion, RuntimeError, RuntimeResult};

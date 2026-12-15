@@ -1,9 +1,11 @@
-[package]
+﻿[package]
 name = "companion-events"
 description = "Bounded event bus, drop-oldest queues and latest-value channels for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
@@ -11,4 +13,3 @@ companion-protocol = { path = "../companion-protocol" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-tracing.workspace = true

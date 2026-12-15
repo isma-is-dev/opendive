@@ -1,3 +1,5 @@
+mod bench_daily;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -215,6 +217,8 @@ enum BenchCommand {
         #[arg(long, default_value_t = 500)]
         iterations: u32,
     },
+    /// Run the everyday-tasks benchmark suite (deterministic scenarios on the mock backend)
+    Daily,
 }
 
 #[derive(Subcommand)]
@@ -270,10 +274,7 @@ fn open(cli: &Cli) -> Result<Arc<Companion>, String> {
     Companion::open_with_backend(cli.home.clone(), backend).map_err(|e| e.to_string())
 }
 
-fn require_model(
-    cli: &Cli,
-    model: &Option<String>,
-) -> Result<Option<companion_protocol::ModelRef>, String> {
+fn require_model(model: &Option<String>) -> Result<Option<companion_protocol::ModelRef>, String> {
     match model {
         None => Ok(None),
         Some(raw) => companion_protocol::ModelRef::parse(raw).map(Some),
@@ -330,6 +331,7 @@ async fn run(cli: &Cli) -> Result<(), String> {
         Command::Guide { instruction } => cmd_guide(cli, instruction.join(" ")).await,
         Command::Bench { command } => match command {
             BenchCommand::Latency { iterations } => cmd_bench_latency(cli, *iterations).await,
+            BenchCommand::Daily => bench_daily::run(cli.json).await,
         },
         Command::Opencode { command } => cmd_opencode(cli, command).await,
     }
@@ -373,7 +375,6 @@ async fn cmd_doctor(cli: &Cli) -> Result<(), String> {
 }
 
 async fn wait_chat_turn(
-    companion: &Arc<Companion>,
     rx: &mut tokio::sync::broadcast::Receiver<companion_protocol::EventEnvelope>,
     session_id: &str,
     quiet: bool,
@@ -403,10 +404,8 @@ async fn wait_chat_turn(
                     ..
                 } if sid == session_id => {
                     if !quiet {
-                        if content.contains('\n') || true {
-                            // If deltas were printed, finish the line.
-                            println!();
-                        }
+                        // If deltas were printed, finish the line.
+                        println!();
                     }
                     return Ok(content);
                 }
@@ -442,7 +441,7 @@ async fn cmd_ask(
         return Err("prompt is empty".into());
     }
     let companion = open(cli)?;
-    let model_ref = require_model(cli, &model)?;
+    let model_ref = require_model(&model)?;
     let mut rx = companion.events().subscribe();
     let response = companion
         .send_chat(ChatSendRequest {
@@ -455,7 +454,7 @@ async fn cmd_ask(
         .await
         .map_err(|e| e.to_string())?;
     let quiet = cli.json;
-    let reply = wait_chat_turn(&companion, &mut rx, &response.session_id, quiet).await?;
+    let reply = wait_chat_turn(&mut rx, &response.session_id, quiet).await?;
     if cli.json {
         println!(
             "{}",
@@ -473,7 +472,7 @@ async fn cmd_chat(
     prompt: Vec<String>,
 ) -> Result<(), String> {
     let companion = open(cli)?;
-    let model_ref = require_model(cli, &model)?;
+    let model_ref = require_model(&model)?;
     let mut current_session = session;
     let is_ephemeral = ephemeral;
     let mut rx = companion.events().subscribe();
@@ -488,7 +487,6 @@ async fn cmd_chat(
             let summary = companion
                 .create_session(None, is_ephemeral, model_ref.as_ref())
                 .map_err(|e| e.to_string())?;
-            current_session = Some(summary.id.clone());
             Some(summary.id)
         };
         let response = companion
@@ -501,7 +499,7 @@ async fn cmd_chat(
             })
             .await
             .map_err(|e| e.to_string())?;
-        wait_chat_turn(&companion, &mut rx, &response.session_id, false).await?;
+        wait_chat_turn(&mut rx, &response.session_id, false).await?;
         return Ok(());
     }
 
@@ -579,9 +577,7 @@ async fn cmd_chat(
             .await
         {
             Ok(response) => {
-                if let Err(err) =
-                    wait_chat_turn(&companion, &mut rx, &response.session_id, false).await
-                {
+                if let Err(err) = wait_chat_turn(&mut rx, &response.session_id, false).await {
                     println!("error: {err}");
                 }
             }
@@ -1289,7 +1285,7 @@ async fn cmd_bench_latency(cli: &Cli, iterations: u32) -> Result<(), String> {
     open_samples.sort_unstable();
     let open_ms = open_samples[open_samples.len() / 2] as f64 / 1_000_000.0;
 
-    let mut report = json!({
+    let report = json!({
         "tool": "opendive bench latency",
         "version": env!("CARGO_PKG_VERSION"),
         "timestampUnixMs": now_unix_ms(),

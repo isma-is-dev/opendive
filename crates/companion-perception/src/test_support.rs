@@ -19,7 +19,7 @@ pub fn solid(width: u32, height: u32, value: u8) -> ScreenFrame {
         origin_x: 0,
         origin_y: 0,
         content_hash: String::new(),
-        rgba: vec![value, value, value, 255].repeat((width as usize) * (height as usize)),
+        rgba: [value, value, value, 255].repeat((width as usize) * (height as usize)),
     }
 }
 

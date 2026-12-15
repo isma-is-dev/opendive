@@ -4,7 +4,7 @@
 
 ### From source (all platforms, verified on Windows 11)
 
-Requirements: Rust stable 1.82+, Node.js 20+, npm. Windows needs MSVC Build
+Requirements: Rust stable 1.82+, Node.js 20+ (Node 24 recommended for the HUD unit tests), npm. Windows needs MSVC Build
 Tools and WebView2 (preinstalled on Windows 11); Linux needs `libasound2-dev`,
 `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`; macOS needs Xcode command line tools.
 

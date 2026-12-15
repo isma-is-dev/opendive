@@ -25,18 +25,16 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
-        if: runner.os == 'Windows'
-        with:
-          node-version: 20
       - name: Format
         run: cargo fmt --all -- --check
-      - name: Clippy (advisory warnings at 0.1.0)
-        run: cargo clippy --workspace --all-targets
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace --no-fail-fast
       - name: Build CLI
         run: cargo build --release -p opendive-cli
+      - name: Daily tasks benchmark (deterministic mock suite)
+        run: cargo run -q -p opendive-cli -- bench daily
 
   desktop:
     name: Desktop UI (${{ matrix.os }})
@@ -49,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -57,12 +55,18 @@ jobs:
       - name: Install frontend dependencies
         working-directory: apps/desktop
         run: npm install --no-audit --no-fund --legacy-peer-deps
+      - name: Frontend unit tests (HUD core and composer helpers)
+        working-directory: apps/desktop
+        run: npm test
       - name: Type-check and build frontend
         working-directory: apps/desktop
         run: npm run build
       - name: Check Tauri crate
         working-directory: apps/desktop
         run: cargo check --manifest-path src-tauri/Cargo.toml
+      - name: Tauri HUD/event unit tests
+        working-directory: apps/desktop
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
   audit:
     name: Supply chain and secrets

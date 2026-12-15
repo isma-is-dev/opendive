@@ -97,7 +97,7 @@ impl Default for TtsOptions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AsrOptions {
     #[serde(default)]
@@ -105,13 +105,4 @@ pub struct AsrOptions {
     /// Ask engines that support it to return partial hypotheses.
     #[serde(default)]
     pub partial: bool,
-}
-
-impl Default for AsrOptions {
-    fn default() -> Self {
-        Self {
-            language: None,
-            partial: false,
-        }
-    }
 }

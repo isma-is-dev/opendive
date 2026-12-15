@@ -319,11 +319,7 @@ impl PermissionEngine {
         let request = record.request.clone();
         let digest = record.digest.clone();
 
-        let grant_id = if matches!(scope, GrantScope::Once) {
-            Some(new_id("gr"))
-        } else {
-            Some(new_id("gr"))
-        };
+        let grant_id = Some(new_id("gr"));
         let grant = PermissionGrant {
             id: grant_id.clone().unwrap_or_default(),
             categories: vec![request.category],
@@ -744,7 +740,6 @@ pub fn looks_like_path(raw: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use companion_protocol::new_session_id;
 
     fn ctx() -> AuthContext {
         AuthContext::session("ses_test").at(1_000_000)
