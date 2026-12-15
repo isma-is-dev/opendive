@@ -87,7 +87,7 @@ export const api = {
   respondConfirmation: (id: string, approved: boolean, scope?: "once" | "session" | "always") =>
     call<void>("respond_confirmation", { id, approved, scope: scope ?? null }),
   // Live / guide
-  startLive: (objective: string, sessionId?: string | null) => call<LiveStartResult>("start_live", { objective, sessionId: sessionId ?? null }),
+  startLive: (objective: string, sessionId?: string | null, directOnly = false) => call<LiveStartResult>("start_live", { objective, sessionId: sessionId ?? null, directOnly }),
   cancelLive: (taskId?: string) => call<void>("cancel_live", { taskId: taskId ?? null }),
   startGuide: (instruction: string) => call<GuideStartResult>("start_guide", { instruction }),
   stopGuide: () => call<void>("stop_guide"),

@@ -1,3 +1,5 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { nearBottom, streamPainter } from "./streamPaint";
 import "./styles.css";
 import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
@@ -41,6 +43,7 @@ const $ = <E extends Element = HTMLElement>(sel: string, root: ParentNode = docu
 
 // Minimal line icons (16px, 1.75 stroke) used across the interface.
 const ICONS: Record<string, string> = {
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   live: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/>',
   guide: '<path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="5"/>',
@@ -148,6 +151,9 @@ const state = {
     streaming: null as StreamDeltaState | null,
   },
 };
+
+const paintChat = streamPainter(() => state.streaming, ".messages", "data-msg-id", ".msg-body");
+const paintOverlay = streamPainter(() => state.overlay.streaming, "#overlay-messages", "data-overlay-id", ".markdown");
 
 function applyAppearance(): void {
   const exec = state.snapshot?.settings.execution;
@@ -582,10 +588,7 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
         state.streaming.text += ev.delta;
         const msg = state.snapshot?.session?.messages.find((m) => m.id === ev.messageId);
         if (msg) msg.content = state.streaming.text;
-        const node = document.querySelector(`[data-msg-id="${ev.messageId}"] .msg-body`);
-        if (node) node.textContent = state.streaming.text;
-        const box = $(".messages");
-        if (box) box.scrollTop = box.scrollHeight;
+        paintChat();
       }
       break;
     }
@@ -1152,8 +1155,9 @@ function renderChatView(): HTMLElement {
     ));
   }
   async function onSendClick(): Promise<void> {
-    if (taskRunningHere()) {
-      try { await api.cancelLive(); } catch (err) { toast(errorMessage(err), "error"); }
+    const running = activeTaskForSession();
+    if (running) {
+      try { await api.cancelLive(running.id); } catch (err) { toast(errorMessage(err), "error"); }
       return;
     }
     if (streamingHere()) {
@@ -1181,7 +1185,7 @@ function renderChatView(): HTMLElement {
         try {
           const started = await api.startLive(text, snap.session?.id ?? null);
           state.liveSessionId = started.task.sessionId;
-          state.tasks[started.task.id] = started.task;
+          state.tasks[started.task.id] ??= started.task;
           state.liveLog = [];
           state.livePreview = null;
           if (state.dictation.active) { void api.dictationCancel().catch(() => {}); resetDictation(); }
@@ -1242,12 +1246,27 @@ function autoGrow(textarea: HTMLTextAreaElement): void {
   textarea.style.height = Math.min(190, textarea.scrollHeight) + "px";
 }
 
+// Cache only sanitized markup and only for the lifetime of a message.
+// Streaming text always uses textContent and never enters this cache.
+const formattedReplies = new WeakMap<T.ChatMessage, { source: string; html: string }>();
+function formattedReply(message: T.ChatMessage): string {
+  const source = message.content || "";
+  const previous = formattedReplies.get(message);
+  if (previous?.source === source) return previous.html;
+  const html = renderMarkdown(source);
+  formattedReplies.set(message, { source, html });
+  return html;
+}
+
 async function renderMessages(): Promise<void> {
   const inner = $("#messages-inner");
   if (!inner) return;
   const snap = state.snapshot;
   if (!snap) return;
   const session = snap.session;
+  const box = inner.parentElement;
+  const follow = !box || inner.dataset.session !== session?.id || nearBottom(box);
+  inner.dataset.session = session?.id ?? "";
   inner.replaceChildren();
   if (!session || session.messages.length === 0) {
     const hints: [string, string][] = getLang() === "es"
@@ -1270,7 +1289,7 @@ async function renderMessages(): Promise<void> {
     const body = h("div", { class: "msg-body" });
     if (msg.role === "assistant") {
       if (isStreaming) body.textContent = msg.content || "";
-      else body.innerHTML = renderMarkdown(msg.content || "");
+      else body.innerHTML = formattedReply(msg);
       body.classList.add("markdown");
     } else {
       body.textContent = msg.content;
@@ -1287,8 +1306,7 @@ async function renderMessages(): Promise<void> {
     );
     inner.append(el);
   }
-  const box = $(".messages");
-  if (box) box.scrollTop = box.scrollHeight;
+  if (box && follow) box.scrollTop = box.scrollHeight;
 }
 
 // ---------------------------------------------------------------------------
@@ -2324,7 +2342,18 @@ async function initOverlay(): Promise<void> {
   state.snapshot = snap;
   state.models = snap.models;
   applyAppearance();
-  const messages = h("div", { class: "overlay-messages", id: "overlay-messages" });
+  const timings = new WeakMap<T.ChatMessage, string>();
+  let startedAt = 0;
+  let route = "";
+  let starting = false;
+  let sentInBackground = false;
+  let running: T.TaskInfo | null = null;
+  let cancelling = false;
+  // Tauri may publish the first token or even finish a local task before
+  // invoke resolves with the IDs. Only replay events for our own response.
+  let early: T.CompanionEventEnvelope[] = [];
+  const activity = h("div", { class: "overlay-activity hidden", role: "status", "aria-live": "polite" });
+  const messages: HTMLElement = h("div", { class: "overlay-messages", id: "overlay-messages", role: "log", tabindex: "0" });
   const textarea = h("textarea", { class: "textarea", rows: "1", placeholder: t("composerPlaceholder"), "aria-label": t("composerPlaceholder") }) as HTMLTextAreaElement;
   const modelSel = h("select", { class: "select composer-model", "aria-label": t("model") }) as HTMLSelectElement;
   modelOptions(modelSel, snap.settings.execution.defaultModel || preferredModelRef());
@@ -2346,16 +2375,27 @@ async function initOverlay(): Promise<void> {
     ),
     strip,
     messages,
+    activity,
     h("div", { class: "overlay-composer" },
       textarea,
       h("div", { class: "row" },
         micBtn, listenBtn, modelSel, dictationEl,
         h("span", { class: "spacer" }),
         sendBtn),
-      h("div", { class: "overlay-hint" }, h("span", {}, t("enterHint")), h("span", {}, snap.settings.execution.profile)),
+      h("div", { class: "overlay-hint" }, h("span", {}, t("overlayKeys")), h("span", {}, snap.settings.execution.profile)),
     ),
   );
-  $("#app")!.replaceChildren(shell);
+  $("#app")!.replaceChildren(shell, h("div", { id: "toast-stack", class: "toast-stack", "aria-live": "polite" }));
+  micBtn.setAttribute("aria-keyshortcuts", "Control+M");
+  textarea.setAttribute("aria-keyshortcuts", "Control+Enter");
+  const reveal = async () => {
+    const win = getCurrentWindow();
+    await win.show();
+    await win.setFocus();
+  };
+  window.addEventListener("focus", () => {
+    if (!state.confirmation) textarea.focus();
+  });
   updateVoiceStrip();
   renderOverlayMessages();
 
@@ -2378,13 +2418,26 @@ async function initOverlay(): Promise<void> {
       dictationEl.className = "dictation-status hidden";
       dictationEl.replaceChildren();
     }
-    const streaming = Boolean(state.overlay.streaming);
-    sendBtn.classList.toggle("stop", streaming);
-    sendBtn.replaceChildren(icon(streaming ? "stop" : "send"));
-    const label = streaming ? t("stopTitle") : t("send");
-    sendBtn.title = label;
-    sendBtn.setAttribute("aria-label", label);
-    sendBtn.disabled = !streaming && !textarea.value.trim();
+    const stopping = Boolean(state.overlay.streaming || running);
+    const busy = starting || stopping || cancelling;
+    const label = running ? t("stop") : stopping ? t("stopTitle") : t("send");
+    if (sendBtn.title !== label || !sendBtn.firstChild) {
+      sendBtn.classList.toggle("stop", stopping);
+      sendBtn.replaceChildren(icon(stopping ? "stop" : "send"));
+      sendBtn.title = label;
+      sendBtn.setAttribute("aria-label", label);
+    }
+    sendBtn.disabled = cancelling || starting || (!stopping && (!textarea.value.trim() || d.active));
+    newBtn.disabled = busy || d.active;
+    micBtn.disabled = busy || d.busy;
+    micBtn.title = micLabel + " (Ctrl+M)";
+    modelSel.hidden = d.active;
+    const status = cancelling ? t("stoppingTask") : starting ? t("startingTask") : running ? route + " · " + stateLabel(running.state) : "";
+    activity.classList.toggle("hidden", !status);
+    if (activity.textContent !== status) activity.textContent = status;
+    for (const btn of messages.querySelectorAll<HTMLButtonElement>(".quick-action")) {
+      btn.disabled = busy || d.active || !!textarea.value.trim();
+    }
     autoGrow(textarea);
   }
   state.composerCtl = {
@@ -2393,50 +2446,103 @@ async function initOverlay(): Promise<void> {
     focus: () => textarea.focus(),
     update: updateOverlayChrome,
   };
-  sendBtn.onclick = () => {
-    if (state.overlay.streaming && state.overlay.sessionId) {
-      void api.cancelGeneration(state.overlay.sessionId).catch((err) => toast(errorMessage(err), "error"));
-    } else {
-      void submit();
+  sendBtn.onclick = async () => {
+    if (starting || cancelling) return;
+    const task = running;
+    const generation = state.overlay.streaming;
+    if (!task && !generation) return submit();
+    cancelling = true;
+    updateOverlayChrome();
+    try {
+      if (task) await api.cancelLive(task.id);
+      else if (generation) await api.cancelGeneration(generation.sessionId);
+    } catch (err) {
+      toast(errorMessage(err), "error");
+    } finally {
+      cancelling = false;
+      updateOverlayChrome();
     }
   };
-  textarea.addEventListener("input", () => updateOverlayChrome());
-  let overlayLiveTaskId: string | null = null;
-  async function submit(): Promise<void> {
-    const text = textarea.value.trim();
-    if (!text) return;
-    sendBtn.disabled = true;
+  textarea.addEventListener("input", updateOverlayChrome);
+
+  async function submit(command?: string, background = false): Promise<void> {
+    const text = command ?? textarea.value.trim();
+    if (!text || starting || running || cancelling || state.overlay.streaming || state.dictation.active || state.confirmation) return;
+    starting = true;
+    early = [];
+    const draft = textarea.value;
+    startedAt = performance.now();
+    sentInBackground = background;
+    updateOverlayChrome();
     try {
-      try {
-        const started = await api.startLive(text, state.overlay.sessionId);
-        overlayLiveTaskId = started.task.id;
-        state.overlay.sessionId = started.task.sessionId;
-        state.overlay.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
-        textarea.value = "";
-        renderOverlayMessages();
-        return;
-      } catch (liveErr) {
-        console.warn("Desktop agent unavailable, falling back to chat:", liveErr);
+      if (background) {
+        await getCurrentWindow().hide();
+        // Wait for WebView2 to relinquish focus before observing the desktop.
+        for (let i = 0; i < 20 && document.hasFocus(); i++) {
+          await new Promise(resolve => setTimeout(resolve, 16));
+        }
+        if (document.hasFocus()) throw new Error(t("overlayFocusError"));
       }
-      const res = await api.sendChat({ sessionId: state.overlay.sessionId, content: text, model: modelSel.value || null, ephemeral: false });
-      state.overlay.sessionId = res.sessionId;
+      try {
+        const started = await api.startLive(text, state.overlay.sessionId, command !== undefined);
+        route = started.direct ? t("localCommand") : t("live");
+        running = started.task;
+        state.overlay.sessionId = started.task.sessionId;
+      } catch (err) {
+        // Explicit local shortcuts must never turn into provider requests.
+        if (command || background) throw err;
+        const response = await api.sendChat({
+          sessionId: state.overlay.sessionId, content: text, model: modelSel.value || null,
+          ephemeral: snap.settings.execution.ephemeralByDefault,
+        });
+        state.overlay.sessionId = response.sessionId;
+      }
       state.overlay.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
-      textarea.value = "";
-      renderOverlayMessages();
-    } catch (err) { toast(errorMessage(err), "error"); }
-    finally { updateOverlayChrome(); textarea.focus(); }
+      if (!command && textarea.value === draft) textarea.value = "";
+      renderOverlayMessages(true);
+      starting = false;
+      for (const event of early) receive(event);
+    } catch (err) {
+      if (background) await reveal().catch(() => {});
+      sentInBackground = false;
+      toast(errorMessage(err), "error");
+    } finally {
+      early = [];
+      starting = false;
+      updateOverlayChrome();
+      if (!state.confirmation && !background) textarea.focus();
+    }
   }
   textarea.addEventListener("keydown", (ev) => {
     if (isSendEnter(ev.key, ev.shiftKey, ev.isComposing)) {
       ev.preventDefault();
-      if (!state.overlay.streaming) void submit();
+      if (ev.repeat) return;
+      if (state.dictation.active) void toggleHexDictation();
+      else void submit(undefined, ev.ctrlKey);
     }
-    if (ev.key === "Escape") { void api.hideOverlay(); }
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (state.confirmation || ev.defaultPrevented || ev.isComposing) return;
+    if (ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "m") {
+      ev.preventDefault();
+      if (!ev.repeat && !micBtn.disabled) void toggleHexDictation();
+    }
+    if (ev.key === "Escape" && !ev.repeat) {
+      if (state.dictation.active) {
+        if (!state.dictation.busy) void toggleHexDictation();
+      } else if (running || state.overlay.streaming) {
+        sendBtn.click();
+      } else if (!starting) void api.hideOverlay();
+    }
   });
   updateOverlayChrome();
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !state.confirmation) void api.hideOverlay(); });
-  await onEvent((envelope) => {
+  await onEvent(receive);
+  function receive(envelope: T.CompanionEventEnvelope): void {
     const ev = envelope.event as any;
+    if (starting && ["task_state_changed", "task_finished", "message_started", "message_delta", "message_completed", "message_failed", "generation_cancelled"].includes(ev.type)) {
+      early.push(envelope);
+      return;
+    }
     if (ev.type === "message_started" && ev.sessionId === state.overlay.sessionId) {
       state.overlay.messages.push({ id: ev.messageId, role: "assistant", content: "", attachments: [], toolCalls: [], createdAtUnixMs: Date.now(), model: ev.model ?? null });
       state.overlay.streaming = { messageId: ev.messageId, sessionId: ev.sessionId, text: "" };
@@ -2448,9 +2554,7 @@ async function initOverlay(): Promise<void> {
       streaming.text += ev.delta;
       const m = state.overlay.messages.find((x) => x.id === ev.messageId);
       if (m) m.content = streaming.text;
-      const node = document.querySelector(`[data-overlay-id="${ev.messageId}"] .markdown`);
-      if (node) node.textContent = streaming.text;
-      messages.scrollTop = messages.scrollHeight;
+      paintOverlay();
     } else if (ev.type === "message_completed" && ev.sessionId === state.overlay.sessionId) {
       const m = state.overlay.messages.find((x) => x.id === ev.messageId);
       if (m) m.content = ev.content;
@@ -2468,18 +2572,30 @@ async function initOverlay(): Promise<void> {
       updateOverlayChrome();
       renderOverlayMessages();
     } else if (ev.type === "dictation") {
-      if (!ev.scope || ev.scope === "composer") handleDictationEvent(ev);
+      if (ev.scope === "overlay") handleDictationEvent(ev);
     } else if (ev.type === "agent_question" || ev.type === "agent_cursor") {
       // rendered by the Live HUD overlay windows
     } else if (ev.type === "confirmation_requested") {
+      if (sentInBackground && (starting || running?.id === ev.request.taskId)) {
+        void reveal().catch(() => {});
+      }
       openConfirmation(ev.request as T.ConfirmationRequest);
     } else if (ev.type === "confirmation_resolved") {
       if (state.confirmation?.id === ev.id) { closeModal(); state.confirmation = null; }
-    } else if (ev.type === "task_finished" && overlayLiveTaskId && ev.taskId === overlayLiveTaskId) {
-      overlayLiveTaskId = null;
-      const summary = String(ev.summary || (ev.state === "completed" ? "Done." : "Task failed."));
-      state.overlay.messages.push({ id: crypto.randomUUID(), role: "assistant", content: summary, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
-      renderOverlayMessages();
+    } else if (running && ev.taskId === running.id && (ev.type === "task_state_changed" || ev.type === "task_finished")) {
+      running.state = ev.state;
+      if (ev.type === "task_finished" || ev.state === "cancelled" || ev.state === "interrupted") {
+        running = null;
+        if (sentInBackground && (ev.state === "failed" || ev.state === "paused")) void reveal().catch(() => {});
+        sentInBackground = false;
+        const summary = String(ev.summary || stateLabel(ev.state));
+        const reply: T.ChatMessage = { id: crypto.randomUUID(), role: "assistant", content: summary, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() };
+        const elapsed = performance.now() - startedAt;
+        const duration = elapsed < 1000 ? Math.round(elapsed) + " ms" : (elapsed / 1000).toFixed(1) + " s";
+        timings.set(reply, route + " · " + duration);
+        state.overlay.messages.push(reply);
+        renderOverlayMessages();
+      }
       updateOverlayChrome();
     } else if (ev.type === "voice") {
       void handleVoiceEvent(ev.event);
@@ -2487,11 +2603,21 @@ async function initOverlay(): Promise<void> {
       if (state.snapshot) state.snapshot.emergencyActive = ev.active;
       updateVoiceStrip();
     }
-  });
-  function renderOverlayMessages(): void {
+  }
+  function renderOverlayMessages(forceFollow = false): void {
+    const follow = forceFollow || nearBottom(messages);
     messages.replaceChildren();
     if (state.overlay.messages.length === 0) {
-      messages.append(h("div", { class: "empty-line" }, t("emptyChatBody")));
+      const shortcuts = [
+        ["window", "quickWindows"], ["live", "quickSystem"], ["code", "quickProcesses"],
+      ];
+      messages.append(h("div", { class: "quick-list" },
+        h("p", { class: "quick-title" }, t("localShortcuts")),
+        ...shortcuts.map(([glyph, key]) => h("button", {
+          type: "button", class: "quick-action",
+          onclick: () => void submit(t(key)),
+        }, icon(glyph), h("span", {}, t(key)), icon("arrow"))),
+      ));
       return;
     }
     for (const m of state.overlay.messages) {
@@ -2500,11 +2626,13 @@ async function initOverlay(): Promise<void> {
       } else {
         const streaming = state.overlay.streaming?.messageId === m.id;
         const body = h("div", { class: "markdown" });
-        if (streaming) body.textContent = m.content; else body.innerHTML = renderMarkdown(m.content || "");
-        messages.append(h("div", { class: "overlay-msg assistant", "data-overlay-id": m.id }, body));
+        if (streaming) body.textContent = m.content; else body.innerHTML = formattedReply(m);
+        const timing = timings.get(m);
+        messages.append(h("div", { class: "overlay-msg assistant", "data-overlay-id": m.id }, body,
+          timing ? h("div", { class: "overlay-timing" }, timing) : null));
       }
     }
-    messages.scrollTop = messages.scrollHeight;
+    if (follow) messages.scrollTop = messages.scrollHeight;
   }
   setTimeout(() => { textarea.focus(); updateOverlayChrome(); }, 60);
 }

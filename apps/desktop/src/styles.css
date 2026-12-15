@@ -815,3 +815,32 @@ body.orb-body #app { display: flex; align-items: center; justify-content: center
 :root[data-motion="reduce"] .orb-ring { animation: none; opacity: 0.5; transition: none; }
 :root[data-motion="reduce"] .orb-mark { transition: none; }
 @media (prefers-reduced-motion: reduce) { .orb-ring { animation: none !important; opacity: 0.5; transition: none; } }
+
+/* The floating window ranges from a small launcher to a running transcript. */
+.overlay-messages .quick-list { margin: auto 0; display: grid; gap: 2px; }
+.quick-title { margin: 0 10px 6px; font-size: .79em; font-weight: 500; color: var(--text-muted); }
+.quick-action {
+  display: grid; align-items: center; grid-template-columns: 20px 1fr auto;
+  gap: 10px; text-align: left; min-height: 38px; padding: 8px 10px;
+  color: var(--text); font: inherit; border: 0; border-radius: var(--radius);
+  background: transparent;
+}
+.quick-action > span:first-child { color: var(--accent); }
+.quick-action > span:last-child { color: var(--text-muted); }
+.quick-action:enabled:is(:hover, :focus-visible) { background: var(--bg-hover); }
+.quick-action:disabled { opacity: .6; }
+.overlay-activity {
+  display: flex; align-items: center; gap: 8px; padding: 6px 14px;
+  font-size: .84em; color: var(--accent); background: var(--accent-soft);
+}
+.overlay-activity::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.overlay-composer .composer-model { min-width: 0; flex-shrink: 1; }
+.overlay-composer .btn-icon.active { background: var(--accent-soft); color: var(--accent); }
+.overlay-composer .overlay-hint { color: var(--text-muted); flex-wrap: wrap; }
+.overlay-body .toast-stack { top: 46px; bottom: auto; max-width: calc(100vw - 32px); pointer-events: none; }
+@media (max-height: 330px) {
+  .overlay-messages { padding: 5px 10px; }
+  .quick-action { min-height: 30px; padding-block: 4px; }
+  .quick-title { margin-bottom: 0; }
+}
+.overlay-timing { margin-top: 5px; font-size: .79em; font-variant-numeric: tabular-nums; color: var(--text-muted); }

@@ -654,10 +654,11 @@ async fn start_live(
     state: State<'_, AppState>,
     objective: String,
     session_id: Option<String>,
+    direct_only: Option<bool>,
 ) -> Result<LiveStartInfo, String> {
     state
         .companion
-        .start_live(session_id, objective)
+        .start_live_with_policy(session_id, objective, direct_only.unwrap_or(false))
         .await
         .map_err(err_str)
 }

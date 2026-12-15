@@ -246,6 +246,17 @@ impl Companion {
         session_id: Option<String>,
         objective: String,
     ) -> RuntimeResult<LiveStartInfo> {
+        self.start_live_with_policy(session_id, objective, false).await
+    }
+
+    /// The launcher's local commands must fail closed if an intent stops
+    /// matching (for example after a translation change).
+    pub async fn start_live_with_policy(
+        self: &Arc<Self>,
+        session_id: Option<String>,
+        objective: String,
+        direct_only: bool,
+    ) -> RuntimeResult<LiveStartInfo> {
         let objective = objective.trim().to_string();
         if objective.is_empty() {
             return Err("objective is empty".into());
@@ -253,6 +264,9 @@ impl Companion {
         let intent = IntentRouter::parse(&objective);
         // Resolve the planner before persisting a turn. Chat fallback must
         // not create a second session or add the same user message twice.
+        if direct_only && intent.is_none() {
+            return Err("unrecognized local command".into());
+        }
         let planner_model = if intent.is_none() {
             Some(self.resolve_live_model().await?)
         } else {
