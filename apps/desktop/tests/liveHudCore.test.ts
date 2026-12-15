@@ -6,6 +6,7 @@ import {
   clampStatusDetail,
   deriveStatus,
   initialStatusTracker,
+  statusFromSnapshot,
   isDoubleEscape,
   isOnMonitor,
   reduceStatusEvent,
@@ -231,7 +232,7 @@ test("status detail collapses whitespace and keeps the latest tail", () => {
   assert.ok(clamped.endsWith("9"));
 });
 
-test("status tracker keeps Listening during continuous voice turns and shows partial/final transcript", () => {
+test("status tracker distinguishes listening from thinking and shows partial/final transcript", () => {
   let s = initialStatusTracker();
   s = reduceStatusEvent(s, { type: "voice", event: { type: "state_changed", state: "listening", mode: "hands_free" } });
   assert.equal(deriveStatus(s).mode, "listening");
@@ -241,7 +242,7 @@ test("status tracker keeps Listening during continuous voice turns and shows par
   assert.equal(deriveStatus(s).detail, "abre note");
   s = reduceStatusEvent(s, { type: "voice", event: { type: "state_changed", state: "thinking", mode: "hands_free" } });
   assert.equal(deriveStatus(s).active, true, "thinking stays active in continuous mode");
-  assert.equal(deriveStatus(s).mode, "listening");
+  assert.equal(deriveStatus(s).mode, "thinking");
   s = reduceStatusEvent(s, { type: "voice", event: { type: "final_transcript", text: "abre notepad" } });
   assert.equal(deriveStatus(s).detail, "abre notepad");
   s = reduceStatusEvent(s, { type: "voice", event: { type: "speech_interrupted", reason: "barge-in: user started speaking" } });
@@ -282,4 +283,80 @@ test("annotations render on the monitor that contains them, or primary when unpa
   assert.equal(annotationVisibleOnMonitor(secondary, packed), false);
   const large = { id: "c", shape: "box", points: [{ x: -20, y: 100 }, { x: 2010, y: 300 }] };
   assert.equal(annotationVisibleOnMonitor(primary, large), true);
+});
+
+test("the runtime voice sequence never presents playback as microphone capture", () => {
+  let state = initialStatusTracker();
+  function voice(type: string, extra = {}) {
+    state = reduceStatusEvent(state, { type: "voice", event: { type, ...extra } });
+    return deriveStatus(state);
+  }
+  assert.equal(voice("state_changed", { state: "listening" }).mode, "listening");
+  voice("speech_started");
+  assert.equal(voice("end_of_turn").mode, "transcribing");
+  assert.equal(voice("partial_transcript", { text: "hola" }).detail, "hola");
+  assert.equal(voice("final_transcript", { text: "hola" }).mode, "thinking");
+  assert.equal(voice("state_changed", { state: "listening" }).detail, "");
+  assert.deepEqual(voice("speaking_started", { text: "private" }), { active: true, mode: "speaking", detail: "" });
+  assert.equal(voice("speaking_finished").mode, "listening");
+  voice("speaking_started");
+  voice("speech_interrupted");
+  voice("speech_started");
+  voice("partial_transcript", { text: "otra" });
+  assert.equal(voice("speaking_finished").detail, "otra", "late completion must not erase a new turn");
+  voice("state_changed", { state: "idle" });
+  assert.equal(voice("partial_transcript", { text: "late" }).active, false);
+  assert.equal(voice("final_transcript", { text: "late" }).active, false);
+  assert.equal(voice("speaking_started").mode, "speaking");
+  assert.equal(voice("speaking_finished").active, false, "standalone TTS does not turn on the microphone");
+});
+
+test("dictation and always-on voice can end independently", () => {
+  let s = reduceStatusEvent(initialStatusTracker(), { type: "voice", event: { type: "state_changed", state: "listening" } });
+  s = reduceStatusEvent(s, { type: "dictation", active: true, partial: "draft" });
+  assert.equal(deriveStatus(s).detail, "draft");
+  s = reduceStatusEvent(s, { type: "dictation", active: false });
+  assert.deepEqual(deriveStatus(s), { active: true, mode: "listening", detail: "" });
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "emergency_command" } });
+  assert.deepEqual(s, initialStatusTracker());
+});
+
+test("review takes precedence, hides sensitive details and cannot be resolved by a transcript", () => {
+  let s = initialStatusTracker();
+  const first = { id: "a", taskId: "one", summary: "private", action: { data: "private" } };
+  for (const request of [first, first, { id: "b", taskId: "two" }]) {
+    s = reduceStatusEvent(s, { type: "confirmation_requested", request });
+  }
+  assert.deepEqual(s.pending, [{ id: "a", taskId: "one" }, { id: "b", taskId: "two" }]);
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "state_changed", state: "listening" } });
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "final_transcript", text: "yes" } });
+  s = reduceStatusEvent(s, { type: "message_started", role: "assistant" });
+  s = reduceStatusEvent(s, { type: "message_delta", delta: "approve" });
+  s = reduceStatusEvent(s, { type: "confirmation_resolved", id: "unrelated" });
+  assert.deepEqual(deriveStatus(s), { active: true, mode: "review", detail: "" });
+  s = reduceStatusEvent(s, { type: "task_state_changed", state: "cancelled", taskId: "one" });
+  assert.equal(deriveStatus(s).mode, "review");
+  s = reduceStatusEvent(s, { type: "confirmation_resolved", id: "b" });
+  assert.notEqual(deriveStatus(s).mode, "review");
+  assert.deepEqual(reduceStatusEvent(s, { type: "emergency_stop", active: true }), initialStatusTracker());
+});
+
+test("startup restores active review and listening, but never a stale guide or an emergency", () => {
+  const snapshot = {
+    emergencyActive: false,
+    voice: { state: "listening", listening: true, partial: "", lastTranscript: "old secret" },
+    guide: { active: false },
+    activeTask: { state: "completed" },
+    pendingConfirmations: [{ id: "a", taskId: "one" }],
+  };
+  let s = statusFromSnapshot(snapshot);
+  assert.equal(deriveStatus(s).mode, "review");
+  s = reduceStatusEvent(s, { type: "task_finished", taskId: "one" });
+  assert.deepEqual(deriveStatus(s), { active: true, mode: "listening", detail: "" });
+  s = reduceStatusEvent(s, { type: "voice", event: { type: "state_changed", state: "idle" } });
+  s = reduceStatusEvent(s, { type: "guide_updated", guide: { active: true, instruction: "Show me" } });
+  assert.equal(deriveStatus(s).active, true);
+  s = reduceStatusEvent(s, { type: "guide_updated", guide: { active: false } });
+  assert.equal(deriveStatus(s).active, false);
+  assert.equal(deriveStatus(statusFromSnapshot({ ...snapshot, emergencyActive: true })).active, false);
 });

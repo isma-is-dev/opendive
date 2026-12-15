@@ -4,7 +4,7 @@ import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
 import {
   ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
-  clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
+  clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape, statusFromSnapshot,
   isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
   monitorCssSize, normalizeHudKind, normalizeMicLevel, questionStatusFromDictation, resolveQuestionAnchor,
   resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
@@ -3117,83 +3117,116 @@ async function initStatusBar(): Promise<void> {
     micHistory.push(normalizeMicLevel(rms));
     vizBars.forEach((bar, i) => bar.style.setProperty("--h", micHistory[i].toFixed(3)));
   };
-  const labelEl = h("span", { class: "status-label" });
-  const detailEl = h("span", { class: "status-detail" });
+  // Announce phase changes, not each token, microphone sample or button label.
+  const labelEl = h("span", { class: "status-label", role: "status", "aria-live": "polite", "aria-atomic": "true" });
+  const detailEl = h("span", { class: "status-detail", dir: "auto" });
+  const reviewBtn = h("button", {
+    class: "status-review hidden", type: "button", onclick: () => void reviewRequest(),
+  }) as HTMLButtonElement;
   const stopBtn = h("button", {
-    class: "status-stop", type: "button", title: "Stop", "aria-label": "Stop",
+    class: "status-stop", type: "button", title: "Stop", "aria-label": "Stop", "aria-keyshortcuts": "Escape",
     onclick: () => void stopFromStatusBar(),
   }, h("span", { class: "status-stop-square", "aria-hidden": "true" })) as HTMLButtonElement;
-  const pill = h("div", { class: "status-pill", role: "status", "aria-live": "polite" }, mark, dot, vizEl, labelEl, detailEl, stopBtn);
+  const pill = h("div", { class: "status-pill" }, mark, dot, vizEl, labelEl, detailEl, reviewBtn, stopBtn);
   $("#app")!.replaceChildren(pill);
-
-  let lang: "en" | "es" = "en";
-  try {
-    const snap = await snapshotWithRetry();
-    lang = snap.settings.execution.language === "es" ? "es" : "en";
-    setLang(lang);
-  } catch { /* keep default */ }
-  const labels = () => ({
-    listening: lang === "es" ? "Escuchando" : "Listening",
-    thinking: lang === "es" ? "Pensando" : "Thinking",
-    working: lang === "es" ? "Trabajando" : "Working",
-    stop: lang === "es" ? "Detener" : "Stop",
-  });
-  stopBtn.title = labels().stop;
-  stopBtn.setAttribute("aria-label", labels().stop);
 
   let tracker = initialStatusTracker();
   let visible = false;
-  let hideTimer: number | null = null;
+  let stopping = false;
+  let failure: "stopFailed" | "reviewFailed" | null = null;
+  let visibility = Promise.resolve();
   function render(): void {
     const snap = deriveStatus(tracker);
-    if (snap.active) {
-      if (hideTimer !== null) { window.clearTimeout(hideTimer); hideTimer = null; }
-      pill.dataset.mode = snap.mode;
-      const L = labels();
-      labelEl.textContent = snap.mode === "listening" ? L.listening : snap.mode === "thinking" ? L.thinking : L.working;
-      detailEl.textContent = snap.detail;
-      detailEl.style.display = snap.detail ? "" : "none";
-      if (snap.mode !== "listening") {
-        micHistory.fill(0);
-        vizBars.forEach((bar) => bar.style.setProperty("--h", "0"));
-      }
-      pill.classList.add("visible");
-      if (!visible) {
-        visible = true;
-        void api.statusBarVisible(true).catch(() => { visible = false; });
-      }
-    } else {
-      if (hideTimer !== null) { window.clearTimeout(hideTimer); hideTimer = null; }
-      pill.classList.remove("visible");
-      if (visible) {
-        visible = false;
-        void api.statusBarVisible(false).catch(() => { visible = true; });
-      }
+    const show = snap.active || stopping || !!failure;
+    const review = snap.mode === "review" && !stopping;
+    const mode = failure ?? (stopping ? "stopping" : snap.mode);
+    pill.dataset.mode = mode;
+    const label = show ? t(mode) : "";
+    if (labelEl.textContent !== label) labelEl.textContent = label;
+    const detail = stopping || failure ? "" : snap.detail;
+    if (detailEl.textContent !== detail) detailEl.textContent = detail;
+    detailEl.classList.toggle("hidden", !detail);
+    reviewBtn.classList.toggle("hidden", !review);
+    stopBtn.setAttribute("aria-disabled", String(stopping));
+    if (mode !== "listening") {
+      micHistory.fill(0);
+      vizBars.forEach((bar) => bar.style.setProperty("--h", "0"));
+    }
+    pill.classList.toggle("visible", show);
+    if (visible !== show) {
+      visible = show;
+      // Preserve ordering when short tasks finish before the first IPC returns.
+      visibility = visibility.then(() => api.statusBarVisible(show)).catch(() => {
+        if (visible === show) visible = !show;
+      });
     }
   }
-  async function stopFromStatusBar(): Promise<void> {
-    // Optimistically clear the pill; the backend cancellations emit events too.
-    tracker = reduceStatusEvent(tracker, { type: "emergency_stop", active: true });
+
+  async function reviewRequest(): Promise<void> {
+    if (stopping || !tracker.pending.length) return;
+    failure = null;
     render();
-    try { await api.statusStop(); } catch { /* ignore */ }
+    try {
+      // Navigation only. Decisions belong exclusively to the main dialog.
+      await api.expandOverlay();
+    } catch {
+      if (tracker.pending.length) failure = "reviewFailed";
+      render();
+    }
   }
-  await onEvent((envelope) => {
-    const ev = envelope.event as any;
+
+  async function stopFromStatusBar(): Promise<void> {
+    if (stopping || !visible) return;
+    stopping = true;
+    failure = null;
+    render();
+    try {
+      await api.statusStop();
+      tracker = initialStatusTracker();
+    } catch {
+      // Keep Stop reachable when cancellation cannot be confirmed.
+      failure = "stopFailed";
+    } finally {
+      stopping = false;
+      render();
+    }
+  }
+  window.addEventListener("keydown", (ev) => {
+    if (!visible || ev.key !== "Escape" || ev.repeat || ev.isComposing || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
+    ev.preventDefault();
+    void stopFromStatusBar();
+  });
+
+  // Attach before awaiting the (potentially slow) startup snapshot. Replay
+  // events received meanwhile, excluding high-frequency meter samples.
+  let startup: T.CompanionEventEnvelope["event"][] | null = [];
+  await onEvent(({ event: ev }) => {
     if (!ev) return;
-    if (ev.type === "voice" && ev.event?.type === "audio_level") {
-      applyMicLevel(Number(ev.event.rms || 0));
+    if (ev.type === "voice" && (ev.event as any)?.type === "audio_level") {
+      if (pill.dataset.mode === "listening") applyMicLevel(Number((ev.event as any).rms || 0));
+      return;
+    }
+    if (startup) {
+      startup.push(ev);
+      if (startup.length > 256) startup.shift();
       return;
     }
     tracker = reduceStatusEvent(tracker, ev);
+    if (!tracker.pending.length && failure === "reviewFailed") failure = null;
+    if (ev.type === "emergency_stop" && ev.active) failure = null;
     render();
   });
-  // Exposed for automated UI smoke checks (CDP) and debugging.
-  (window as any).__opendiveStatus = {
-    tracker: () => tracker,
-    snapshot: () => deriveStatus(tracker),
-    lastVisible: () => visible,
-    setLevel: (rms: number) => applyMicLevel(rms),
-  };
+  try {
+    const snap = await snapshotWithRetry();
+    setLang(snap.settings.execution.language === "es" ? "es" : "en");
+    document.documentElement.dataset.motion = snap.settings.execution.reduceMotion ? "reduce" : "full";
+    tracker = statusFromSnapshot(snap);
+  } catch { /* an unavailable startup snapshot must not disable live controls */ }
+  for (const ev of startup) tracker = reduceStatusEvent(tracker, ev);
+  startup = null;
+  stopBtn.title = t("stop");
+  stopBtn.setAttribute("aria-label", t("stop"));
+  reviewBtn.textContent = t("reviewRequest");
   render();
 }
 
