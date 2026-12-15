@@ -16,7 +16,7 @@ pub mod policy;
 pub mod redact;
 
 pub use digest::action_digest;
-pub use emergency::{match_emergency, EmergencyMatcher, EmergencyStop, DEFAULT_EMERGENCY_PHRASES};
-pub use injection::{scan_untrusted, UntrustedContent, UntrustedSource};
+pub use emergency::{match_emergency, normalize_utterance, EmergencyMatcher, EmergencyStop, DEFAULT_EMERGENCY_PHRASES};
+pub use injection::{has_high_severity, scan_untrusted, FindingSeverity, UntrustedContent, UntrustedSource};
 pub use policy::{AuthContext, ConfirmationOutcome, PermissionEngine, PolicyConfig, SecurityError};
 pub use redact::redact_secrets;

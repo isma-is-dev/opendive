@@ -184,13 +184,24 @@ impl IntentRouter {
                 return Some(DirectIntent::OpenKnownFolder { folder });
             }
         }
+        if let Some(caps) = re_open_folder_en().captures(&clean) {
+            let rest = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            if let Some(folder) = KnownFolder::from_alias(rest) {
+                return Some(DirectIntent::OpenKnownFolder { folder });
+            }
+        }
 
         // --- Open application -------------------------------------------
         if let Some(caps) = re_open_app().captures(&clean) {
             let target = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
             let target = strip_politeness(target);
             if !target.is_empty() && !target.contains(" y ") && !target.contains(" and ") {
-                return Some(DirectIntent::OpenApplication { name: canonical_app_name(target) });
+                if let Some(alias) = known_app_alias(target) {
+                    return Some(DirectIntent::OpenApplication { name: alias.into() });
+                }
+                if looks_like_simple_app_name(target) {
+                    return Some(DirectIntent::OpenApplication { name: target.to_string() });
+                }
             }
         }
 
@@ -266,19 +277,35 @@ fn mentions_web(text: &str) -> bool {
         .any(|w| folded.contains(w))
 }
 
-fn canonical_app_name(target: &str) -> String {
+fn known_app_alias(target: &str) -> Option<&'static str> {
     let folded = normalize_utterance(target);
     match folded.as_str() {
-        "bloc de notas" | "notepad" | "notas" => "notepad".into(),
-        "calculadora" | "calculator" | "calc" => "calc".into(),
-        "explorador de archivos" | "explorador" | "archivos" | "file explorer" | "files" | "explorer" | "carpeta de archivos" => "explorer".into(),
-        "configuracion" | "ajustes" | "settings" | "preferencias" | "configuracion del sistema" => "settings".into(),
-        "navegador" | "navegador web" | "browser" | "web browser" => "browser".into(),
-        "terminal" | "simbolo del sistema" | "consola" | "cmd" | "command prompt" => "cmd".into(),
-        "paint" => "paint".into(),
-        "correo" | "mail" => "mail".into(),
-        _ => target.trim().to_string(),
+        "bloc de notas" | "notepad" | "notas" => Some("notepad"),
+        "calculadora" | "calculator" | "calc" => Some("calc"),
+        "explorador de archivos" | "explorador" | "archivos" | "file explorer" | "files" | "explorer" | "carpeta de archivos" => Some("explorer"),
+        "configuracion" | "ajustes" | "settings" | "preferencias" | "configuracion del sistema" => Some("settings"),
+        "navegador" | "navegador web" | "browser" | "web browser" => Some("browser"),
+        "terminal" | "simbolo del sistema" | "consola" | "cmd" | "command prompt" => Some("cmd"),
+        "paint" => Some("paint"),
+        "correo" | "mail" => Some("mail"),
+        _ => None,
     }
+}
+
+/// Reject multi-step sentences ("abre el último documento que estaba
+/// editando") from being mistaken for application launches.
+fn looks_like_simple_app_name(target: &str) -> bool {
+    let folded = normalize_utterance(target);
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    if words.is_empty() || words.len() > 4 {
+        return false;
+    }
+    const REJECT_WORDS: &[&str] = &[
+        "que", "estaba", "editando", "ultimo", "ultima", "last", "documento", "documentos",
+        "archivo", "carpeta", "carpetas", "proyecto", "proyectos", "informacion", "file",
+        "folder", "document", "project", "information", "busca", "buscar", "search", "hazme",
+    ];
+    !words.iter().any(|w| REJECT_WORDS.contains(w))
 }
 
 fn parse_resize(clean: &str) -> Option<DirectIntent> {
@@ -321,6 +348,11 @@ fn query_starts_informational(query: &str) -> bool {
 fn re_open_folder() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^(?:abre|abrir|open)\s+(?:la\s+|the\s+)?carpeta\s+(?:de\s+|del\s+|of\s+)?(.+)$").expect("valid regex"))
+}
+
+fn re_open_folder_en() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^open\s+(?:the\s+|my\s+)?(.+?)\s+folder$").expect("valid regex"))
 }
 
 fn re_open_app() -> &'static Regex {
@@ -373,7 +405,7 @@ mod tests {
 
     #[test]
     fn opens_apps_in_spanish_and_english() {
-        assert_eq!(IntentRouter::parse("Abre Firefox"), Some(DirectIntent::OpenApplication { name: "Firefox".into() }));
+        assert_eq!(IntentRouter::parse("Abre Firefox"), Some(DirectIntent::OpenApplication { name: "firefox".into() }));
         assert_eq!(IntentRouter::parse("abre el bloc de notas por favor"), Some(DirectIntent::OpenApplication { name: "notepad".into() }));
         assert_eq!(IntentRouter::parse("¡Abre la calculadora!"), Some(DirectIntent::OpenApplication { name: "calc".into() }));
         assert_eq!(IntentRouter::parse("open notepad"), Some(DirectIntent::OpenApplication { name: "notepad".into() }));

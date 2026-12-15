@@ -419,7 +419,7 @@ impl AgentPlanner {
                                     "{} — {}{}",
                                     outcome.status.label(),
                                     outcome.message,
-                                    if outcome.status == ExecutionStatus::Completed { "" } else { " (not completed)" }
+                                    if matches!(outcome.status, ExecutionStatus::Completed) { "" } else { " (not completed)" }
                                 );
                                 let content = tool_result_content(
                                     &call.name,
@@ -436,15 +436,13 @@ impl AgentPlanner {
                                 if let Err(err) = progress.record_action(&fingerprint, progressed) {
                                     return self.fail_task(&task, &task_id, err.to_string(), steps, actions_executed, actions_failed).await;
                                 }
-                                if outcome.status == ExecutionStatus::Cancelled {
-                                    break;
-                                }
-                                if outcome.status == ExecutionStatus::StaleGeneration {
+                                if matches!(outcome.status, ExecutionStatus::Cancelled { .. } | ExecutionStatus::StaleGeneration { .. }) {
                                     break;
                                 }
                             }
                             ActionAttempt::Rejected { content, fingerprint } => {
                                 last_attempt_ok = Some(false);
+                                actions_failed += 1;
                                 turns.push(ChatTurn::Tool {
                                     tool_call_id: call.id.clone(),
                                     name: call.name.clone(),
@@ -530,7 +528,7 @@ impl AgentPlanner {
                     "null",
                     self.config.max_tool_result_chars,
                 );
-                ActionAttempt::Rejected { content, fingerprint: action_fingerprint(bundle, action) }
+                return ActionAttempt::Rejected { content, fingerprint: action_fingerprint(bundle, action) };
             }
             Authorization::Confirm { reason } => {
                 let _ = task.transition(TaskTransition::RequestPermission).await;
@@ -558,7 +556,7 @@ impl AgentPlanner {
                 };
                 match decision {
                     Ok(ConfirmationDecision::Approved { scope }) => {
-                        match self.permissions.resolve_confirmation(&request.id, true, Some(scope), None) {
+                        match self.permissions.resolve_confirmation(&request.id, true, Some(scope.clone()), None) {
                             Ok(_) => {
                                 let _ = task.transition(TaskTransition::PermissionGranted).await;
                                 if let Some(bus) = &self.events {
