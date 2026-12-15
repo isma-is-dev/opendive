@@ -31,6 +31,41 @@ function h(tag: string, attrs: Record<string, unknown> = {}, ...children: Child[
 }
 const $ = <E extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as E | null;
 
+// Minimal line icons (16px, 1.75 stroke) used across the interface.
+const ICONS: Record<string, string> = {
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  live: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/>',
+  guide: '<path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="5"/>',
+  code: '<path d="m8 6-6 6 6 6M16 6l6 6-6 6"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.14.6.66 1.02 1.27 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/>',
+  attach: '<path d="M21.4 11.05 12.25 20.2a5 5 0 0 1-7.07-7.07l9.2-9.2a3.5 3.5 0 0 1 4.95 4.95l-9.2 9.2a2 2 0 0 1-2.83-2.83l8.5-8.5"/>',
+  send: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
+  pin: '<path d="M12 17v5M9 10.8V4h6v6.8l2 2.2H7z"/>',
+  expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>',
+  close: '<path d="M18 6 6 18M6 6l12 12"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  window: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/>',
+};
+function icon(name: string, cls = "icon"): HTMLElement {
+  const span = document.createElement("span");
+  span.style.display = "inline-flex";
+  span.innerHTML = `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] ?? ""}</svg>`;
+  return span;
+}
+function brandMarkSvg(cls = "brand-mark"): HTMLElement {
+  const span = document.createElement("span");
+  span.className = cls;
+  span.innerHTML = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" aria-hidden="true"><rect x="2.6" y="2.6" width="18.8" height="18.8" rx="5.2" stroke="currentColor" stroke-width="1.5"/><path d="M7.4 10.4c2.3 2.9 4.1 4.8 4.6 5.7.5-.9 2.3-2.8 4.6-5.7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><circle cx="17.1" cy="7.6" r="1.25" fill="currentColor"/></svg>`;
+  return span;
+}
+
 function iconButton(label: string, glyph: string, onClick: () => void, extra: Record<string, unknown> = {}): HTMLButtonElement {
   return h("button", { class: "btn btn-ghost btn-icon", title: label, "aria-label": label, onclick: onClick, ...extra }, glyph) as HTMLButtonElement;
 }
@@ -50,10 +85,14 @@ const GUIDE_MONITOR = {
   height: Number(params.get("mh") ?? "1080"),
   scale: Number(params.get("scale") ?? "1"),
 };
+// Live HUD windows: whether this overlay covers the primary monitor.
+const HUD_PRIMARY = params.get("primary") === "1";
 
 interface StreamDeltaState { messageId: string; sessionId: string; text: string; }
 interface LiveLogEntry { id: string; kind: "state" | "proposed" | "result" | "info"; text: string; ok?: boolean; risk?: string; time: number; }
 interface CodeEntry { id: string; role: string; text: string; }
+interface DictationState { active: boolean; baseText: string; partial: string; busy: boolean; phase: "idle" | "starting" | "listening" | "stopping"; }
+interface ComposerCtl { get: () => string; set: (v: string) => void; focus: () => void; update: () => void; }
 
 const state = {
   snapshot: null as T.AppSnapshot | null,
@@ -65,6 +104,8 @@ const state = {
   confirmation: null as T.ConfirmationRequest | null,
   streaming: null as StreamDeltaState | null,
   pendingAttachments: [] as T.Attachment[],
+  dictation: { active: false, baseText: "", partial: "", busy: false, phase: "idle" } as DictationState,
+  composerCtl: null as ComposerCtl | null,
   tasks: {} as Record<string, T.TaskInfo>,
   liveLog: [] as LiveLogEntry[],
   liveSessionId: null as string | null,
@@ -180,6 +221,7 @@ async function bootstrap(): Promise<void> {
   }
   if (WINDOW_VIEW === "overlay") { await initOverlay(); return; }
   if (WINDOW_VIEW === "guide") { await initGuideOverlay(); return; }
+  if (WINDOW_VIEW === "livehud") { await initLiveHud(); return; }
   try {
     const snapshot = await snapshotWithRetry();
     state.snapshot = snapshot;
@@ -198,6 +240,15 @@ async function bootstrap(): Promise<void> {
     // Populate liveLog with any already-active task.
     const pending = snapshot.pendingConfirmations ?? [];
     if (pending.length) openConfirmation(pending[0]);
+    // Discover models from configured providers in the background (OpenCode
+    // free models, Ollama, etc.) without blocking the first paint.
+    void api.listModels(true).then((models) => {
+      state.models = models;
+      const sel = document.querySelector(".composer-model") as HTMLSelectElement | null;
+      if (sel) modelOptions(sel, sel.value || state.snapshot?.settings.execution.defaultModel || preferredModelRef());
+      const label = document.querySelector(".sidebar-foot .status-line .label");
+      if (label) label.textContent = modelLabelForFooter();
+    }).catch(() => {});
   } catch (err) {
     const root = $("#app")!;
     root.replaceChildren(h("div", { class: "center-note" }, h("h2", {}, t("appName")), h("p", {}, errorMessage(err))));
@@ -292,6 +343,88 @@ async function refreshSessions(): Promise<void> {
   } catch { /* ignore */ }
 }
 
+function resetDictation(): void {
+  state.dictation = { active: false, baseText: "", partial: "", busy: false, phase: "idle" };
+}
+function currentComposerText(): string {
+  return state.composerCtl?.get() ?? "";
+}
+function applyFinalDictation(finalText: string): void {
+  const d = state.dictation;
+  const base = d.baseText || currentComposerText();
+  const sep = base && finalText && !/\s$/.test(base) ? " " : "";
+  resetDictation();
+  state.composerCtl?.set(base + sep + finalText);
+  state.composerCtl?.update();
+}
+function handleDictationEvent(ev: any): void {
+  if (!ev) return;
+  const d = state.dictation;
+  if (ev.active) {
+    if (!d.active) {
+      d.active = true;
+      d.baseText = currentComposerText();
+      d.phase = "listening";
+    }
+    if (d.phase === "stopping") return; // keep the last stable text until finish resolves
+    d.partial = ev.partial ?? "";
+    const sep = d.baseText && d.partial && !/\s$/.test(d.baseText) ? " " : "";
+    state.composerCtl?.set(d.baseText + sep + d.partial);
+    state.composerCtl?.update();
+    return;
+  }
+  if (ev.finalText) {
+    // If our own stop request is in flight, apply the transcript here once;
+    // toggleHexDictation sees the reset state and skips a second insertion.
+    if (d.active) applyFinalDictation(String(ev.finalText));
+    else state.composerCtl?.update();
+    return;
+  }
+  if (ev.error) {
+    toast(String(ev.error), "error");
+    const base = d.baseText;
+    resetDictation();
+    if (base !== currentComposerText()) state.composerCtl?.set(base);
+  }
+  resetDictation();
+  state.composerCtl?.update();
+}
+async function toggleHexDictation(): Promise<void> {
+  if (state.dictation.busy) return;
+  const ctl = state.composerCtl;
+  const d = state.dictation;
+  if (d.active) {
+    d.phase = "stopping";
+    d.busy = true;
+    ctl?.update();
+    try {
+      const finalText = await api.dictationStop();
+      if (state.dictation.active) applyFinalDictation(finalText);
+    } catch (err) {
+      toast(errorMessage(err), "error");
+      const base = state.dictation.baseText;
+      resetDictation();
+      if (base !== currentComposerText()) ctl?.set(base);
+    }
+    resetDictation();
+    ctl?.update();
+    ctl?.focus();
+  } else {
+    state.dictation = { active: true, baseText: currentComposerText(), partial: "", busy: true, phase: "starting" };
+    ctl?.update();
+    try {
+      await api.dictationStart();
+      if (state.dictation.phase === "starting") state.dictation.phase = "listening";
+      api.hexStatus().then((h) => { if (state.snapshot) state.snapshot.hex = h; }).catch(() => {});
+    } catch (err) {
+      resetDictation();
+      toast(errorMessage(err), "error");
+    }
+    ctl?.update();
+    ctl?.focus();
+  }
+}
+
 async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
   const ev = envelope.event as any;
   switch (ev.type) {
@@ -314,6 +447,7 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
           state.snapshot.session.messages.push(msg);
         }
         state.streaming = { messageId: ev.messageId, sessionId: ev.sessionId, text: "" };
+        state.composerCtl?.update();
         renderMessages();
       }
       break;
@@ -335,6 +469,7 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
         const msg = state.snapshot.session.messages.find((m) => m.id === ev.messageId);
         if (msg) msg.content = ev.content;
         state.streaming = null;
+        state.composerCtl?.update();
         renderMessages();
       }
       await refreshSessions();
@@ -345,6 +480,7 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
         const msg = state.snapshot.session.messages.find((m) => m.id === ev.messageId);
         if (msg) { msg.content = msg.content || `⚠︎ ${ev.error}`; msg.error = ev.error; }
         state.streaming = null;
+        state.composerCtl?.update();
         renderMessages();
       }
       toast(ev.error, "error");
@@ -353,6 +489,7 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
     case "generation_cancelled": {
       if (state.streaming && state.streaming.sessionId === ev.sessionId) {
         state.streaming = null;
+        state.composerCtl?.update();
         renderMessages();
       }
       break;
@@ -407,6 +544,8 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
       break;
     }
     case "voice": await handleVoiceEvent(ev.event as any); break;
+    case "dictation": if (!ev.scope || ev.scope === "composer") handleDictationEvent(ev); break;
+    case "agent_cursor": break; // rendered by the Live HUD overlay windows
     case "guide_updated": {
       state.guide = ev.guide as T.GuideSession;
       if (state.view === "guide") renderView();
@@ -506,29 +645,28 @@ async function renderSidebar(): Promise<void> {
       void refreshSessions();
     },
   });
-  const navBtn = (view: ViewName, glyph: string, label: string) =>
-    h("button", { class: `nav-btn${state.view === view ? " active" : ""}`, "aria-current": state.view === view ? "page" : undefined, onclick: () => switchView(view) },
-      h("span", { class: "nav-glyph", "aria-hidden": "true" }, glyph), h("span", { class: "nav-label" }, label));
+  const navBtn = (view: ViewName, iconName: string, label: string) =>
+    h("button", { class: `nav-btn${state.view === view ? " active" : ""}`, "aria-current": state.view === view ? "page" : undefined, title: label, onclick: () => switchView(view) },
+      icon(iconName, "icon icon-sm"), h("span", { class: "nav-label" }, label));
   const providerModel = modelLabelForFooter();
   container.replaceChildren(
     h("div", { class: "sidebar-top" },
-      h("div", { class: "brand" }, h("span", { class: "brand-mark" }, "OD"), h("span", { class: "brand-name" }, "OpenDive")),
-      h("div", { class: "brand-tag" }, "Any model. Any desktop. Your voice. Your rules."),
-      h("button", { class: "btn btn-primary", onclick: () => newChat() }, "+ ", t("newChat")),
-      h("div", { class: "sidebar-search" }, searchInput),
+      h("div", { class: "brand" }, brandMarkSvg(), h("span", { class: "brand-name" }, "OpenDive")),
+      h("button", { class: "btn new-chat-btn", onclick: () => newChat() }, icon("plus"), h("span", {}, t("newChat"))),
+      h("div", { class: "sidebar-search" }, icon("search", "icon icon-sm"), searchInput),
     ),
     h("nav", { class: "nav", "aria-label": "Main" },
-      navBtn("chat", "◧", t("chat")),
-      navBtn("live", "◎", t("live")),
-      navBtn("guide", "◇", t("guide")),
-      navBtn("code", "⌘", t("code")),
+      navBtn("chat", "chat", t("chat")),
+      navBtn("live", "live", t("live")),
+      navBtn("guide", "guide", t("guide")),
+      navBtn("code", "code", t("code")),
     ),
     h("div", { class: "sessions", "aria-label": t("sessions") || "Sessions" }),
     h("div", { class: "sidebar-foot" },
       profileSelect,
       h("div", { class: "status-line" }, h("span", { class: "dot " + statusDot() }), h("span", { class: "label truncate", title: providerModel }, providerModel)),
       h("div", { class: "status-line" },
-        h("button", { class: "btn btn-ghost btn-sm", style: "padding:1px 4px", onclick: () => switchView("settings") }, "⚙ " + t("settings")),
+        h("button", { class: "btn btn-ghost btn-sm", title: t("settings"), onclick: () => switchView("settings") }, icon("settings", "icon icon-sm"), h("span", {}, t("settings"))),
         h("span", { class: "spacer" }),
         h("span", { class: "mono faint" }, "v" + snap.version),
       ),
@@ -541,12 +679,21 @@ function profileLabel(p: string): string {
   return p === "offline" ? t("profileOffline") : p === "free" ? t("profileFree") : p === "private_cloud" ? t("profilePrivate") : t("profileHybrid");
 }
 
+function preferredModelRef(): string {
+  // With no explicit default, suggest a free OpenCode model first (works out
+  // of the box when the local OpenCode service is running), then any free
+  // remote model, then a local one.
+  const preferred = state.models.find((m) => m.free === true && m.reference.provider === "opencode")
+    ?? state.models.find((m) => m.free === true && !m.local)
+    ?? state.models.find((m) => m.local);
+  return preferred ? shortModel(preferred.reference) : "";
+}
 function modelLabelForFooter(): string {
   const exec = state.snapshot?.settings.execution;
   const def = exec?.defaultModel || "";
   if (def) return def;
-  const local = state.models.find((m) => m.local);
-  return local ? shortModel(local.reference) + " (auto)" : t("noModel");
+  const preferred = preferredModelRef();
+  return preferred ? preferred + " (auto)" : t("noModel");
 }
 
 function statusDot(): string {
@@ -575,7 +722,7 @@ function renderSessionList(): void {
       h("div", { class: "row" },
         s.pinned ? h("span", { class: "faint", title: "Pinned" }, "★") : null,
         h("span", { class: "title" }, s.title || t("newChat")),
-        h("button", { class: "session-del", title: t("deleteAll") ? "Delete" : "Delete", "aria-label": "Delete chat", onclick: (ev: Event) => { ev.stopPropagation(); void deleteSession(s.id); } }, "✕"),
+        h("button", { class: "session-del", title: t("deleteAll"), "aria-label": t("deleteAll"), onclick: (ev: Event) => { ev.stopPropagation(); void deleteSession(s.id); } }, icon("close", "icon icon-sm")),
       ),
       h("div", { class: "meta" },
         s.ephemeral ? h("span", { class: "badge badge-accent" }, t("ephemeral")) : null,
@@ -598,12 +745,12 @@ function renderTopbar(): void {
     h("span", { class: "spacer" }),
     h("span", { class: "badge" + (snap?.settings.execution.profile === "offline" ? " badge-ok" : " badge-accent") }, profileLabel(snap?.settings.execution.profile ?? "free")),
     h("button", {
-      class: "btn btn-sm", title: t("overlayHint"), onclick: async () => { try { await api.toggleOverlay(); } catch (err) { toast(errorMessage(err), "error"); } },
-    }, "▣ " + t("overlayHint").split(" ")[0]),
+      class: "btn btn-sm", title: t("overlayHint"), "aria-label": t("overlayHint"), onclick: async () => { try { await api.toggleOverlay(); } catch (err) { toast(errorMessage(err), "error"); } },
+    }, icon("window", "icon icon-sm"), h("span", {}, "Overlay")),
     h("button", {
-      class: "btn btn-danger btn-sm", title: `Emergency stop (${t("emergency")})`,
+      class: "btn btn-danger btn-sm", title: t("emergency"),
       onclick: async () => { try { await api.emergencyStop(); } catch (err) { toast(errorMessage(err), "error"); } },
-    }, "■ " + t("emergency")),
+    }, icon("stop", "icon icon-sm"), h("span", {}, t("emergency"))),
   );
 }
 
@@ -613,7 +760,7 @@ function renderBanner(): void {
   root.replaceChildren();
   if (state.snapshot.emergencyActive) {
     root.append(h("div", { class: "emergency-banner", role: "alert" },
-      h("strong", {}, "■ " + t("emergencyActive")),
+      h("strong", {}, "● " + t("emergencyActive")),
       h("span", { class: "spacer" }),
       h("button", { class: "btn btn-sm", onclick: async () => { try { await api.clearEmergency(); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("resume")),
     ));
@@ -655,7 +802,9 @@ async function loadSession(id: string, switchToChat: boolean): Promise<void> {
   try {
     const detail = await api.getSession(id);
     state.snapshot!.session = detail;
-    state.streaming = null;
+    // Keep the live streaming cursor when (re)loading the session that is
+    // currently generating; only clear it when switching to a quiet session.
+    if (state.streaming?.sessionId !== id) state.streaming = null;
     if (switchToChat) state.view = "chat";
     renderSidebar();
     renderTopbar();
@@ -693,7 +842,9 @@ function updateVoiceStrip(): void {
   const strip = $("#voice-strip");
   if (!strip || !state.snapshot) return;
   const v = state.snapshot.voice;
-  strip.className = "voice-strip" + (v.listening ? " listening" : "");
+  const show = v.listening || Boolean(v.partial);
+  strip.classList.toggle("hidden", !show);
+  strip.className = "voice-strip" + (v.listening ? " listening" : "") + (show ? "" : " hidden");
   strip.replaceChildren(
     h("span", { class: "voice-indicator" },
       h("span", { class: "voice-bars", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i")),
@@ -710,6 +861,7 @@ function updateVoiceStrip(): void {
 function renderView(): void {
   const root = $("#view-root");
   if (!root) return;
+  state.composerCtl = null;
   switch (state.view) {
     case "chat": root.replaceChildren(renderChatView()); break;
     case "live": root.replaceChildren(renderLiveView()); break;
@@ -728,56 +880,94 @@ function renderChatView(): HTMLElement {
   const messages = h("div", { class: "messages", role: "log", "aria-live": "polite", tabindex: "0" }, h("div", { class: "messages-inner", id: "messages-inner" }));
   view.append(messages);
 
-  const strip = h("div", { class: "voice-strip", id: "voice-strip" });
+  const strip = h("div", { class: "voice-strip hidden", id: "voice-strip" });
   const composerWrap = h("div", { class: "composer-wrap" });
-  const textarea = h("textarea", {
-    class: "textarea", rows: "2", placeholder: t("composerPlaceholder"), "aria-label": t("composerPlaceholder"),
+  let sending = false;
+  let dictationEl: HTMLElement;
+  let micBtn: HTMLButtonElement;
+  let sendBtn: HTMLButtonElement;
+  let textarea: HTMLTextAreaElement;
+
+  function streamingHere(): boolean {
+    return Boolean(state.streaming && snap.session?.id && state.streaming.sessionId === snap.session.id);
+  }
+  function updateChrome(): void {
+    if (!micBtn || !sendBtn) return;
+    const d = state.dictation;
+    micBtn.classList.toggle("active", d.active);
+    micBtn.setAttribute("aria-pressed", String(d.active));
+    const micLabel = d.active ? t("dictationStopTitle") : t("dictationTitle");
+    micBtn.title = micLabel;
+    micBtn.setAttribute("aria-label", micLabel);
+    micBtn.disabled = d.phase === "starting";
+    if (d.phase === "starting") {
+      dictationEl.className = "dictation-status";
+      dictationEl.replaceChildren(h("span", { class: "dot pulse" }), h("span", {}, t("dictationStarting")));
+    } else if (d.active) {
+      dictationEl.className = "dictation-status";
+      dictationEl.replaceChildren(h("span", { class: "dot" }), h("span", {}, t("dictationListening")));
+    } else {
+      dictationEl.className = "dictation-status hidden";
+      dictationEl.replaceChildren();
+    }
+    const streaming = streamingHere();
+    sendBtn.classList.toggle("stop", streaming);
+    sendBtn.replaceChildren(icon(streaming ? "stop" : "send"));
+    const sendLabel = streaming ? t("stopTitle") : t("send");
+    sendBtn.title = sendLabel;
+    sendBtn.setAttribute("aria-label", sendLabel);
+    sendBtn.disabled = sending ? true : streaming ? false : (!textarea.value.trim() && getPendingAttachments().length === 0);
+  }
+
+  textarea = h("textarea", {
+    class: "textarea", rows: "1", placeholder: t("composerPlaceholder"), "aria-label": t("composerPlaceholder"),
     onkeydown: (ev: KeyboardEvent) => {
-      if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
         ev.preventDefault();
+        if (streamingHere()) return;
         void submit();
       }
-      if (ev.key === "ArrowUp" && (ev.target as HTMLTextAreaElement).value === "") {
-        // focus last user message for editing reference
-      }
     },
-    oninput: () => autoGrow(textarea),
+    oninput: () => { autoGrow(textarea); updateChrome(); },
   }) as HTMLTextAreaElement;
   const modelSel = h("select", { class: "select composer-model", "aria-label": t("model") }) as HTMLSelectElement;
-  modelOptions(modelSel, snap.session?.model ? shortModel(snap.session.model) : (snap.settings.execution.defaultModel ?? ""));
+  modelOptions(modelSel, snap.session?.model ? shortModel(snap.session.model) : (snap.settings.execution.defaultModel || preferredModelRef()));
   modelSel.onchange = async () => {
     const value = modelSel.value;
     try { await api.updateSettings({ execution: { defaultModel: value || "" } }); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); }
   };
   const fileInput = h("input", { type: "file", multiple: true, class: "hidden", onchange: (ev: Event) => void addFiles((ev.target as HTMLInputElement).files) }) as HTMLInputElement;
   const attachmentsBox = h("div", { class: "composer-attachments" });
-  const attachBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("attach"), "aria-label": t("attach"), onclick: () => fileInput.click() }, "＋") as HTMLButtonElement;
-  const micBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("pushToTalk"), "aria-label": t("pushToTalk") }, "◉") as HTMLButtonElement;
-  const sendBtn = h("button", { class: "btn btn-primary", title: t("send") }, t("send")) as HTMLButtonElement;
-  const ephemeralLabel = h("label", { class: "row", style: "gap:4px; font-size:0.86em; color:var(--text-muted)" },
-    h("input", { type: "checkbox", checked: snap.settings.execution.ephemeralByDefault, onchange: async (e: Event) => {
-      try { await api.updateSettings({ execution: { ephemeralByDefault: (e.target as HTMLInputElement).checked } }); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); }
-    } }),
-    t("ephemeral"),
-  );
+  const attachBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("attach"), "aria-label": t("attach"), onclick: () => fileInput.click() }, icon("attach")) as HTMLButtonElement;
+  micBtn = h("button", { class: "btn btn-ghost btn-icon", type: "button", title: t("dictationTitle"), "aria-label": t("dictationTitle"), onclick: () => void toggleHexDictation() }, icon("mic")) as HTMLButtonElement;
+  dictationEl = h("span", { class: "dictation-status hidden", "aria-live": "polite" });
+  sendBtn = h("button", { class: "send-btn", type: "button", title: t("send"), "aria-label": t("send"), onclick: () => void onSendClick() }, icon("send")) as HTMLButtonElement;
   const composer = h("div", { class: "composer" },
     attachmentsBox,
     textarea,
     h("div", { class: "composer-bar" },
-      attachBtn, micBtn, modelSel, ephemeralLabel,
+      attachBtn, micBtn, modelSel, dictationEl,
       h("span", { class: "spacer" }),
       sendBtn,
     ),
     fileInput,
   );
   composerWrap.append(composer, h("div", { class: "composer-foot" },
-    h("span", {}, "Ctrl+Enter · Alt+Space overlay"),
+    h("span", {}, t("enterHint")),
     h("span", { id: "composer-status" }, snap.session?.ephemeral ? t("ephemeralHint") : ""),
   ));
   view.append(strip, composerWrap);
   updateVoiceStrip();
+
+  state.composerCtl = {
+    get: () => textarea.value,
+    set: (v: string) => { textarea.value = v; autoGrow(textarea); },
+    focus: () => textarea.focus(),
+    update: updateChrome,
+  };
+
   // Defer until the view is attached to the document (renderMessages queries it by id).
-  setTimeout(() => void renderMessages(), 0);
+  setTimeout(() => { autoGrow(textarea); updateChrome(); void renderMessages(); }, 0);
 
   async function addFiles(files: FileList | null): Promise<void> {
     if (!files) return;
@@ -792,18 +982,31 @@ function renderChatView(): HTMLElement {
     }
     state.pendingAttachments = pending;
     renderAttachmentChips();
+    updateChrome();
   }
   function renderAttachmentChips(): void {
     const pending = getPendingAttachments();
     attachmentsBox.replaceChildren(...pending.map((a) =>
-      h("span", { class: "composer-attachment" }, a.name, h("button", { "aria-label": "Remove " + a.name, onclick: () => { state.pendingAttachments = state.pendingAttachments.filter((x) => x.id !== a.id); renderAttachmentChips(); } }, "✕")),
+      h("span", { class: "composer-attachment" }, a.name, h("button", { "aria-label": "Remove " + a.name, onclick: () => { state.pendingAttachments = state.pendingAttachments.filter((x) => x.id !== a.id); renderAttachmentChips(); updateChrome(); } }, icon("close", "icon icon-sm"))),
     ));
   }
+  async function onSendClick(): Promise<void> {
+    if (streamingHere()) {
+      const sid = snap.session?.id;
+      if (sid) {
+        try { await api.cancelGeneration(sid); } catch (err) { toast(errorMessage(err), "error"); }
+      }
+      return;
+    }
+    await submit();
+  }
   async function submit(): Promise<void> {
+    if (sending) return;
     const text = textarea.value.trim();
     const attachments = getPendingAttachments();
     if (!text && attachments.length === 0) return;
-    sendBtn.disabled = true;
+    sending = true;
+    updateChrome();
     try {
       const response = await api.sendChat({
         sessionId: snap.session?.id ?? null,
@@ -812,6 +1015,7 @@ function renderChatView(): HTMLElement {
         ephemeral: snap.settings.execution.ephemeralByDefault,
         attachments: attachments.map((a) => ({ name: a.name, path: a.path ?? null, mime: a.mime, sizeBytes: a.sizeBytes, dataBase64: a.dataBase64 ?? null })),
       });
+      if (state.dictation.active) { void api.dictationCancel().catch(() => {}); resetDictation(); }
       textarea.value = "";
       autoGrow(textarea);
       state.pendingAttachments = [];
@@ -823,24 +1027,11 @@ function renderChatView(): HTMLElement {
     } catch (err) {
       toast(errorMessage(err), "error");
     } finally {
-      sendBtn.disabled = false;
+      sending = false;
+      updateChrome();
       textarea.focus();
     }
   }
-  sendBtn.onclick = () => void submit();
-  // microphone push-to-talk
-  const startPtt = async () => {
-    if (!state.snapshot?.voice.listening) {
-      try { await api.voiceStart({ mode: "push_to_talk", language: snap.settings.voice.language }); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); return; }
-    }
-    try { await api.voicePush(true); } catch (err) { toast(errorMessage(err), "error"); }
-  };
-  const endPtt = async () => { try { await api.voicePush(false); } catch { /* ignore */ } };
-  micBtn.addEventListener("mousedown", () => void startPtt());
-  micBtn.addEventListener("mouseup", () => void endPtt());
-  micBtn.addEventListener("mouseleave", () => void endPtt());
-  micBtn.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); void startPtt(); } });
-  micBtn.addEventListener("keyup", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); void endPtt(); } });
   setTimeout(() => textarea.focus(), 30);
   return view;
 }
@@ -869,16 +1060,17 @@ async function renderMessages(): Promise<void> {
   const session = snap.session;
   inner.replaceChildren();
   if (!session || session.messages.length === 0) {
-    const hints = [
-      ["Abre Firefox", t("chat")],
-      ["Busca mi currículum en Descargas", t("chat")],
-      ["¿Qué ventanas tengo abiertas?", t("live")],
-      ["Enséñame cómo guardar este archivo", t("guide")],
-    ];
+    const hints: [string, string][] = getLang() === "es"
+      ? [["folder", "Busca mi currículum en Descargas"], ["window", "¿Qué ventanas tengo abiertas?"], ["live", "Abre Firefox y busca una receta de tortilla"], ["book", "Enséñame cómo guardar este archivo"]]
+      : [["folder", "Find my CV in Downloads"], ["window", "What windows do I have open?"], ["live", "Open Firefox and search for a tortilla recipe"], ["book", "Show me how to save this file"]];
     inner.append(h("div", { class: "welcome" },
+      brandMarkSvg("welcome-mark"),
       h("h1", {}, t("emptyChatTitle")),
       h("p", {}, t("emptyChatBody")),
-      h("div", { class: "hints" }, ...hints.map(([code]) => h("div", { class: "hint-card" }, h("code", {}, code)))),
+      h("div", { class: "hints" }, ...hints.map(([iconName, text]) => h("button", {
+        class: "hint-card", type: "button",
+        onclick: () => { state.composerCtl?.set(text); state.composerCtl?.focus(); state.composerCtl?.update(); },
+      }, icon(iconName), h("span", {}, text)))),
     ));
     return;
   }
@@ -947,6 +1139,9 @@ function renderLiveView(): HTMLElement {
       h("button", { class: "btn btn-danger", onclick: async () => { try { await api.cancelLive(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("stop")),
       h("button", { class: "btn", onclick: async () => { try { state.livePreview = await api.preview(); await renderLiveState(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("preview")),
     ),
+    h("div", { class: "hint muted" }, getLang() === "es"
+      ? "Mientras Live Mode se ejecuta verás un cursor visible y un rótulo con cada acción dibujados sobre el escritorio; los clics y arrastres dejan un rastro."
+      : "While Live Mode runs, a visible agent cursor and an action caption are drawn over your desktop; clicks and drags leave a trail."),
   );
   const statePanel = h("div", { class: "panel", id: "live-state-panel" });
   const logPanel = h("div", { class: "panel", id: "live-log-panel" });
@@ -1196,9 +1391,9 @@ function handleOpenCodeEvent(payload: unknown): void {
 // Settings view
 // ---------------------------------------------------------------------------
 const KIND_OPTIONS: [string, string][] = [
-  ["ollama", "Ollama"], ["llama_cpp", "llama.cpp"], ["lm_studio", "LM Studio"], ["vllm", "vLLM"],
-  ["openai_compatible", "OpenAI-compatible"], ["openai", "OpenAI"], ["anthropic", "Anthropic"],
-  ["google", "Google Gemini"], ["openrouter", "OpenRouter"], ["deepseek", "DeepSeek"], ["opencode_zen", "OpenCode Zen"],
+  ["open_code", "OpenCode (local service)"], ["ollama", "Ollama"], ["llama_cpp", "llama.cpp"], ["lm_studio", "LM Studio"], ["vllm", "vLLM"],
+  ["open_ai_compatible", "OpenAI-compatible"], ["open_ai", "OpenAI"], ["anthropic", "Anthropic"],
+  ["google", "Google Gemini"], ["open_router", "OpenRouter"], ["deep_seek", "DeepSeek"], ["open_code_zen", "OpenCode Zen"],
 ];
 
 function renderSettingsView(): HTMLElement {
@@ -1318,6 +1513,17 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
   ];
 }
 
+async function reloadAfterProviderChange(): Promise<void> {
+  try {
+    state.snapshot = await api.snapshot();
+    state.models = state.snapshot.models;
+    state.sessions = state.snapshot.sessions;
+    renderSidebar();
+    renderTopbar();
+    if (state.view === "settings") renderView();
+  } catch (err) { toast(errorMessage(err), "error"); }
+}
+
 function settingsModels(): HTMLElement[] {
   const snap = state.snapshot!;
   const out: HTMLElement[] = [];
@@ -1325,11 +1531,11 @@ function settingsModels(): HTMLElement[] {
   modelOptions(saveDefault, snap.settings.execution.defaultModel ?? "");
   saveDefault.onchange = () => void saveExecution({ defaultModel: saveDefault.value || "" });
   out.push(h("div", { class: "panel" },
-    h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("providers")), h("span", { class: "spacer" }), h("button", { class: "btn btn-sm", onclick: async () => { try { await api.testProvider(""); } catch { /* ignore */ } } , style: "display:none" }, "x")),
-    h("div", { class: "form-grid" },
-      field(t("defaultModel"), saveDefault),
-    ),
-    h("div", { class: "hint muted" }, "API keys are read from environment variables; they are never stored in logs."),
+    h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("providers")), h("span", { class: "spacer" }), h("button", { class: "btn btn-sm", onclick: () => void refreshModelsUI() }, icon("refresh", "icon icon-sm"), h("span", {}, t("discover")))),
+    h("div", { class: "form-grid" }, field(t("defaultModel"), saveDefault)),
+    h("div", { class: "hint muted" }, getLang() === "es"
+      ? "Las claves API se guardan solo en tu configuración local (o se leen de variables de entorno) y nunca se escriben en los registros."
+      : "API keys are stored only in your local config (or read from environment variables) and are never written to logs."),
   ));
   for (const p of snap.providers) {
     out.push(renderProviderCard(p, snap));
@@ -1337,62 +1543,80 @@ function settingsModels(): HTMLElement[] {
   out.push(renderProviderCard(null, snap, true));
   const modelsPanel = h("div", { class: "panel" },
     h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("providerModels")), h("span", { class: "spacer" }), h("button", { class: "btn btn-sm", onclick: () => void refreshModelsUI() }, t("discover"))),
-    h("div", { class: "col", style: "gap:2px; max-height:300px; overflow:auto" }, ...state.models.map((m) =>
-      h("div", { class: "row", style: "gap:8px; padding:3px 0; border-bottom:1px solid var(--border)" },
-        h("span", { class: "mono", style: "min-width:240px; user-select:text" }, shortModel(m.reference)),
-        h("span", { class: "muted truncate", style: "flex:1" }, m.name),
-        m.local ? h("span", { class: "badge" }, t("localTag")) : null,
-        m.free ? h("span", { class: "badge badge-ok" }, t("freeTag")) : null,
-        h("span", { class: "mono faint" }, Object.entries(m.capabilities).filter(([, v]) => v).map(([k]) => k).join(",")),
-      ),
-    )),
+    state.models.length === 0
+      ? h("div", { class: "empty-line" }, getLang() === "es" ? "Aún no hay modelos descubiertos." : "No models discovered yet.")
+      : h("div", { class: "col", style: "gap:2px; max-height:300px; overflow:auto" }, ...state.models.map((m) =>
+        h("div", { class: "row", style: "gap:8px; padding:3px 0; border-bottom:1px solid var(--border-subtle)" },
+          h("span", { class: "mono", style: "min-width:240px; user-select:text" }, shortModel(m.reference)),
+          h("span", { class: "muted truncate", style: "flex:1" }, m.name),
+          m.local ? h("span", { class: "badge" }, t("localTag")) : null,
+          m.free ? h("span", { class: "badge badge-ok" }, t("freeTag")) : null,
+          h("span", { class: "mono faint" }, Object.entries(m.capabilities).filter(([, v]) => v).map(([k]) => k).join(",")),
+        ),
+      )),
   );
   out.push(modelsPanel);
-  const list = state.models.map((m) => field(t("defaultModel") + " — " + shortModel(m.reference), h("span", { class: "model-option-meta" }, m.capabilities.vision ? "vision " : "", m.capabilities.tool_calling ? "tools " : "", m.local ? "local" : "remote"), m.notes ?? undefined));
-  void list;
   return out;
 }
 
 function renderProviderCard(p: T.ProviderStatus | null, snap: T.AppSnapshot, isNew = false): HTMLElement {
   const isAdd = p === null;
-  const idInput = h("input", { class: "input", value: p?.id ?? "", disabled: isAdd ? false : true, placeholder: "my-provider" }) as HTMLInputElement;
+  const kindVal = p?.kind ?? "open_code";
+  const idInput = h("input", { class: "input", value: p?.id ?? "", disabled: !isAdd, placeholder: "my-provider" }) as HTMLInputElement;
   const nameInput = h("input", { class: "input", value: p?.name ?? "", placeholder: "My Provider" }) as HTMLInputElement;
   const kindSel = h("select", { class: "select" }) as HTMLSelectElement;
-  const kindVal = p?.kind ?? "openai_compatible";
   for (const [value, label] of KIND_OPTIONS) kindSel.append(h("option", { value, selected: value === kindVal }, label));
-  const urlInput = h("input", { class: "input", value: "", placeholder: "http://127.0.0.1:11434/v1" }) as HTMLInputElement;
-  const keyEnvInput = h("input", { class: "input", value: "", placeholder: "OPENAI_API_KEY" }) as HTMLInputElement;
-  const localChk = h("input", { type: "checkbox", checked: p ? p.local : true }) as HTMLInputElement;
+  const urlPlaceholder = kindVal === "open_code" ? "auto (service discovery)" : "http://127.0.0.1:11434/v1";
+  const urlInput = h("input", { class: "input", value: p?.baseUrl ?? "", placeholder: urlPlaceholder }) as HTMLInputElement;
+  const keyEnvInput = h("input", { class: "input", value: p?.apiKeyEnv ?? "", placeholder: "OPENAI_API_KEY" }) as HTMLInputElement;
+  const keyInput = h("input", { class: "input", type: "password", value: "", placeholder: p?.hasApiKey ? "••••••••" : "optional", autocomplete: "off" }) as HTMLInputElement;
+  const defaultModelInput = h("input", { class: "input", value: p?.defaultModel ?? "", placeholder: "provider/model-id" }) as HTMLInputElement;
   const enabledChk = h("input", { type: "checkbox", checked: p ? p.enabled : true }) as HTMLInputElement;
-  const remoteChk = h("input", { type: "checkbox", checked: false }) as HTMLInputElement;
-  // Best-effort prefill by matching config isn't available via snapshot; keep fields blank and only send non-empty overrides after fetch.
+  const remoteChk = h("input", { type: "checkbox", checked: p?.remoteAuthorized === true }) as HTMLInputElement;
+  const buildConfig = (): T.ProviderConfig => ({
+    id: isAdd ? idInput.value.trim() : p!.id,
+    kind: kindSel.value,
+    name: nameInput.value.trim() || (isAdd ? idInput.value.trim() : p!.name),
+    baseUrl: urlInput.value.trim() || null,
+    apiKeyEnv: keyEnvInput.value.trim() || null,
+    apiKey: keyInput.value.trim() || null,
+    enabled: enabledChk.checked,
+    defaultModels: p?.defaultModels ?? [],
+    local: null,
+    defaultModel: defaultModelInput.value.trim() || null,
+    headers: {},
+    remoteAuthorized: remoteChk.checked,
+  });
   const saveBtn = h("button", { class: "btn btn-primary btn-sm", onclick: async () => {
-    if (isAdd) {
-      const cfg: T.ProviderConfig = { id: idInput.value.trim(), kind: kindSel.value, name: nameInput.value.trim() || idInput.value.trim(), baseUrl: urlInput.value.trim() || null, apiKeyEnv: keyEnvInput.value.trim() || null, apiKey: null, enabled: enabledChk.checked, defaultModels: [], local: localChk.checked ? true : null, defaultModel: null, headers: {}, remoteAuthorized: remoteChk.checked ? true : null };
-      try { await api.saveProvider(cfg); toast(t("saved"), "ok"); await refreshModelsUI(); } catch (err) { toast(errorMessage(err), "error"); }
-    } else {
-      // Partial update: fetch current config through update? The runtime requires full ProviderConfig; rebuild from existing status + fields.
-      // Simpler: the backend merge is not available; only send fields that changed by using existing snapshot fields? We expose an edit command via save_provider later if needed.
-      try {
-        const cfg: T.ProviderConfig = { id: p!.id, kind: kindSel.value, name: nameInput.value.trim() || p!.name, baseUrl: urlInput.value.trim() || (p!.kind === kindVal ? null : null), apiKeyEnv: keyEnvInput.value.trim() || null, apiKey: null, enabled: enabledChk.checked, defaultModels: [], local: localChk.checked ? true : null, defaultModel: null, headers: {}, remoteAuthorized: remoteChk.checked ? true : null };
-        await api.saveProvider(cfg);
-        toast(t("saved"), "ok");
-        await refreshModelsUI();
-      } catch (err) { toast(errorMessage(err), "error"); }
-    }
+    const cfg = buildConfig();
+    if (!cfg.id) { toast(t("providerId"), "error"); return; }
+    saveBtn.disabled = true;
+    try {
+      await api.saveProvider(cfg);
+      toast(t("saved"), "ok");
+      await reloadAfterProviderChange();
+    } catch (err) { toast(errorMessage(err), "error"); saveBtn.disabled = false; }
   } }, t("save"));
   const testBtn = h("button", { class: "btn btn-sm", disabled: isAdd, onclick: async () => {
-    try { const st = await api.testProvider(p!.id); toast(`${st.id}: ${st.reachable ? "reachable" : "unreachable"} (${st.modelsCount} models)${st.error ? " — " + st.error : ""}`, st.reachable ? "ok" : "error"); state.snapshot = await api.snapshot(); state.models = state.snapshot.models; renderView(); } catch (err) { toast(errorMessage(err), "error"); }
+    testBtn.disabled = true;
+    try {
+      const st = await api.testProvider(p!.id);
+      const verdict = st.reachable === true ? t("providerReachable") : st.reachable === false ? t("providerUnreachable") : t("providerUnknown");
+      toast(`${st.name || st.id}: ${verdict} · ${st.modelsCount} models${st.error ? " — " + st.error : ""}`, st.reachable ? "ok" : "error");
+      await reloadAfterProviderChange();
+    } catch (err) { toast(errorMessage(err), "error"); }
+    finally { testBtn.disabled = false; }
   } }, t("providerTest"));
   const removeBtn = h("button", { class: "btn btn-sm btn-danger", disabled: isAdd, onclick: async () => {
-    try { await api.removeProvider(p!.id); await refreshModelsUI(); } catch (err) { toast(errorMessage(err), "error"); }
+    try { await api.removeProvider(p!.id); toast(t("saved"), "ok"); await reloadAfterProviderChange(); } catch (err) { toast(errorMessage(err), "error"); }
   } }, t("providerRemove"));
+  const reachLabel = p?.reachable === true ? t("providerReachable") : p?.reachable === false ? t("providerUnreachable") : t("providerUnknown");
   return h("div", { class: `provider-item${p && !p.enabled ? " disabled" : ""}` },
     h("div", { class: "provider-title" },
       h("strong", {}, isAdd ? t("addProvider") : p!.name),
       !isAdd ? h("span", { class: "mono faint" }, p!.id) : null,
-      !isAdd ? h("span", { class: `badge${p!.reachable === true ? " badge-ok" : p!.reachable === false ? " badge-danger" : ""}` }, p!.reachable === true ? "reachable" : p!.reachable === false ? "unreachable" : "unknown") : null,
-      h("span", { class: "badge" }, `${p?.modelsCount ?? 0} models`),
+      !isAdd ? h("span", { class: `badge${p!.reachable === true ? " badge-ok" : p!.reachable === false ? " badge-danger" : ""}` }, reachLabel) : null,
+      !isAdd ? h("span", { class: "badge" }, `${p!.modelsCount} models`) : null,
       h("span", { class: "spacer" }),
       testBtn, removeBtn, saveBtn,
     ),
@@ -1401,13 +1625,14 @@ function renderProviderCard(p: T.ProviderStatus | null, snap: T.AppSnapshot, isN
       field(t("providerId"), idInput),
       field(t("providerName"), nameInput),
       field(t("providerKind"), kindSel),
-      field(t("providerBaseUrl"), urlInput, isAdd ? "Required for custom endpoints; presets keep their default URL when empty." : "Leave blank to keep existing default URL."),
+      field(t("providerBaseUrl"), urlInput),
       field(t("providerKeyEnv"), keyEnvInput),
+      field(t("providerKey"), keyInput, p?.hasApiKey ? t("keepKeyHint") : undefined),
+      field(t("defaultModel"), defaultModelInput),
     ),
     h("div", { class: "row", style: "flex-wrap:wrap; gap:14px" },
       h("label", { class: "checkbox-row" }, enabledChk, t("providerEnabled")),
-      h("label", { class: "checkbox-row" }, localChk, t("providerLocal")),
-      h("label", { class: "checkbox-row" }, remoteChk, "Authorize remote data sharing"),
+      h("label", { class: "checkbox-row" }, remoteChk, t("authorizeRemote")),
     ),
   );
 }
@@ -1439,7 +1664,27 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
     });
     if (ok) renderView();
   } }, t("save"));
+  const hex = state.snapshot!.hex;
+  const hexCard = h("div", { class: "panel" },
+    h("div", { class: "panel-head" },
+      h("span", { class: "eyebrow" }, t("hexTitle")),
+      h("span", { class: "badge" + (hex?.running ? " badge-ok" : "") }, hex?.running ? "Hex" : hex?.installed ? t("hexNotRunning") : t("hexNotInstalled")),
+      h("span", { class: "spacer" }),
+      h("button", { class: "btn btn-sm", onclick: async () => {
+        try { if (state.snapshot) state.snapshot.hex = await api.hexStatus(); renderView(); } catch (err) { toast(errorMessage(err), "error"); }
+      } }, icon("refresh", "icon icon-sm"), h("span", {}, t("refresh"))),
+    ),
+    h("div", { class: "hex-card" },
+      h("span", { class: "dot " + (hex?.running ? "ok" : "off") }),
+      h("div", { class: "col", style: "gap:1px; min-width:0; flex:1" },
+        h("strong", {}, hex?.running ? (hex.version ? `Hex ${hex.version}` : "Hex") : hex?.installed ? t("hexNotRunning") : t("hexNotInstalled")),
+        h("span", { class: "hint muted" }, hex?.detail ?? ""),
+      ),
+    ),
+    h("div", { class: "hint muted" }, t("hexNote")),
+  );
   return [
+    hexCard,
     h("div", { class: "panel" },
       h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("voiceSettings"))),
       h("div", { class: "form-grid" },
@@ -1609,19 +1854,20 @@ async function initOverlay(): Promise<void> {
   state.models = snap.models;
   applyAppearance();
   const messages = h("div", { class: "overlay-messages", id: "overlay-messages" });
-  const textarea = h("textarea", { class: "textarea", rows: "2", placeholder: t("composerPlaceholder"), "aria-label": t("composerPlaceholder") }) as HTMLTextAreaElement;
-  const modelSel = h("select", { class: "select", style: "max-width:190px; min-height:24px; font-size:0.85em" }) as HTMLSelectElement;
-  modelOptions(modelSel, snap.settings.execution.defaultModel ?? "");
-  const sendBtn = h("button", { class: "btn btn-primary btn-sm", onclick: () => void submit() }, t("send"));
-  const newBtn = h("button", { class: "btn btn-ghost btn-sm", title: t("newChat"), onclick: () => { state.overlay.sessionId = null; state.overlay.messages = []; state.overlay.streaming = null; renderOverlayMessages(); textarea.focus(); } }, "＋");
-  const pinBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("pin"), "aria-label": t("pin"), onclick: async () => { try { const mode = await api.setOverlayPinned(!state.overlay.pinned); state.overlay.pinned = mode.pinned; pinBtn.setAttribute("aria-pressed", String(mode.pinned)); } catch (err) { toast(errorMessage(err), "error"); } } }, "⇧") as HTMLButtonElement;
-  const expandBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("expand"), "aria-label": t("expand"), onclick: () => void api.expandOverlay() }, "⤢");
-  const closeBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("close"), "aria-label": t("close"), onclick: () => void api.hideOverlay() }, "✕");
-  const micBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("pushToTalk"), "aria-label": t("pushToTalk") }, "◉");
-  const strip = h("div", { class: "voice-strip", id: "voice-strip", style: "margin:6px 8px 0" });
+  const textarea = h("textarea", { class: "textarea", rows: "1", placeholder: t("composerPlaceholder"), "aria-label": t("composerPlaceholder") }) as HTMLTextAreaElement;
+  const modelSel = h("select", { class: "select composer-model", "aria-label": t("model") }) as HTMLSelectElement;
+  modelOptions(modelSel, snap.settings.execution.defaultModel || preferredModelRef());
+  const sendBtn = h("button", { class: "send-btn", type: "button", title: t("send"), "aria-label": t("send") }) as HTMLButtonElement;
+  const newBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("newChat"), "aria-label": t("newChat"), onclick: () => { state.overlay.sessionId = null; state.overlay.messages = []; state.overlay.streaming = null; renderOverlayMessages(); updateOverlayChrome(); textarea.focus(); } }, icon("plus")) as HTMLButtonElement;
+  const pinBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("pin"), "aria-label": t("pin"), onclick: async () => { try { const mode = await api.setOverlayPinned(!state.overlay.pinned); state.overlay.pinned = mode.pinned; pinBtn.setAttribute("aria-pressed", String(mode.pinned)); } catch (err) { toast(errorMessage(err), "error"); } } }, icon("pin")) as HTMLButtonElement;
+  const expandBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("expand"), "aria-label": t("expand"), onclick: () => void api.expandOverlay() }, icon("expand"));
+  const closeBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("close"), "aria-label": t("close"), onclick: () => void api.hideOverlay() }, icon("close"));
+  const micBtn = h("button", { class: "btn btn-ghost btn-icon", type: "button", title: t("dictationTitle"), "aria-label": t("dictationTitle"), onclick: () => void toggleHexDictation() }, icon("mic")) as HTMLButtonElement;
+  const dictationEl = h("span", { class: "dictation-status hidden", "aria-live": "polite" });
+  const strip = h("div", { class: "voice-strip hidden", id: "voice-strip", style: "margin:6px 8px 0" });
   const shell = h("div", { class: "overlay-shell" },
     h("div", { class: "overlay-bar", "data-tauri-drag-region": "" },
-      h("span", { class: "brand-mark mono", style: "color:var(--accent); font-weight:700" }, "OD"),
+      brandMarkSvg(),
       h("span", { class: "overlay-title" }, "OpenDive"),
       h("span", { class: "spacer" }),
       newBtn, pinBtn, expandBtn, closeBtn,
@@ -1630,18 +1876,58 @@ async function initOverlay(): Promise<void> {
     messages,
     h("div", { class: "overlay-composer" },
       textarea,
-      h("div", { class: "row" }, micBtn, modelSel, h("span", { class: "spacer" }), sendBtn),
-      h("div", { class: "overlay-hint" }, h("span", {}, "Alt+Space · Esc"), h("span", {}, snap.settings.execution.profile)),
+      h("div", { class: "row" },
+        micBtn, modelSel, dictationEl,
+        h("span", { class: "spacer" }),
+        sendBtn),
+      h("div", { class: "overlay-hint" }, h("span", {}, t("enterHint")), h("span", {}, snap.settings.execution.profile)),
     ),
   );
   $("#app")!.replaceChildren(shell);
   updateVoiceStrip();
   renderOverlayMessages();
-  const startPtt = async () => { if (!state.snapshot?.voice.listening) { try { await api.voiceStart({ mode: "push_to_talk", language: snap.settings.voice.language }); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); return; } } try { await api.voicePush(true); } catch (err) { toast(errorMessage(err), "error"); } };
-  const endPtt = async () => { try { await api.voicePush(false); } catch { /* ignore */ } };
-  micBtn.addEventListener("mousedown", () => void startPtt());
-  micBtn.addEventListener("mouseup", () => void endPtt());
-  micBtn.addEventListener("mouseleave", () => void endPtt());
+
+  function updateOverlayChrome(): void {
+    const d = state.dictation;
+    micBtn.classList.toggle("active", d.active);
+    micBtn.setAttribute("aria-pressed", String(d.active));
+    const micLabel = d.active ? t("dictationStopTitle") : t("dictationTitle");
+    micBtn.title = micLabel;
+    micBtn.setAttribute("aria-label", micLabel);
+    micBtn.disabled = d.phase === "starting";
+    if (d.phase === "starting") {
+      dictationEl.className = "dictation-status";
+      dictationEl.replaceChildren(h("span", { class: "dot pulse" }), h("span", {}, t("dictationStarting")));
+    } else if (d.active) {
+      dictationEl.className = "dictation-status";
+      dictationEl.replaceChildren(h("span", { class: "dot" }), h("span", {}, t("dictationListening")));
+    } else {
+      dictationEl.className = "dictation-status hidden";
+      dictationEl.replaceChildren();
+    }
+    const streaming = Boolean(state.overlay.streaming);
+    sendBtn.classList.toggle("stop", streaming);
+    sendBtn.replaceChildren(icon(streaming ? "stop" : "send"));
+    const label = streaming ? t("stopTitle") : t("send");
+    sendBtn.title = label;
+    sendBtn.setAttribute("aria-label", label);
+    sendBtn.disabled = !streaming && !textarea.value.trim();
+    autoGrow(textarea);
+  }
+  state.composerCtl = {
+    get: () => textarea.value,
+    set: (v: string) => { textarea.value = v; autoGrow(textarea); },
+    focus: () => textarea.focus(),
+    update: updateOverlayChrome,
+  };
+  sendBtn.onclick = () => {
+    if (state.overlay.streaming && state.overlay.sessionId) {
+      void api.cancelGeneration(state.overlay.sessionId).catch((err) => toast(errorMessage(err), "error"));
+    } else {
+      void submit();
+    }
+  };
+  textarea.addEventListener("input", () => updateOverlayChrome());
   async function submit(): Promise<void> {
     const text = textarea.value.trim();
     if (!text) return;
@@ -1653,18 +1939,23 @@ async function initOverlay(): Promise<void> {
       textarea.value = "";
       renderOverlayMessages();
     } catch (err) { toast(errorMessage(err), "error"); }
-    finally { sendBtn.disabled = false; textarea.focus(); }
+    finally { updateOverlayChrome(); textarea.focus(); }
   }
   textarea.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); void submit(); }
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      if (!state.overlay.streaming) void submit();
+    }
     if (ev.key === "Escape") { void api.hideOverlay(); }
   });
+  updateOverlayChrome();
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !state.confirmation) void api.hideOverlay(); });
   await onEvent((envelope) => {
     const ev = envelope.event as any;
     if (ev.type === "message_started" && ev.sessionId === state.overlay.sessionId) {
       state.overlay.messages.push({ id: ev.messageId, role: "assistant", content: "", attachments: [], toolCalls: [], createdAtUnixMs: Date.now(), model: ev.model ?? null });
       state.overlay.streaming = { messageId: ev.messageId, sessionId: ev.sessionId, text: "" };
+      updateOverlayChrome();
       renderOverlayMessages();
     } else if (ev.type === "message_delta" && state.overlay.streaming?.messageId === ev.messageId) {
       const streaming = state.overlay.streaming;
@@ -1679,12 +1970,22 @@ async function initOverlay(): Promise<void> {
       const m = state.overlay.messages.find((x) => x.id === ev.messageId);
       if (m) m.content = ev.content;
       state.overlay.streaming = null;
+      updateOverlayChrome();
       renderOverlayMessages();
     } else if (ev.type === "message_failed" && ev.sessionId === state.overlay.sessionId) {
       state.overlay.streaming = null;
       const m = state.overlay.messages.find((x) => x.id === ev.messageId);
       if (m) m.content = m.content || `⚠︎ ${ev.error}`;
+      updateOverlayChrome();
       renderOverlayMessages();
+    } else if (ev.type === "generation_cancelled" && ev.sessionId === state.overlay.sessionId) {
+      state.overlay.streaming = null;
+      updateOverlayChrome();
+      renderOverlayMessages();
+    } else if (ev.type === "dictation") {
+      if (!ev.scope || ev.scope === "composer") handleDictationEvent(ev);
+    } else if (ev.type === "agent_question" || ev.type === "agent_cursor") {
+      // rendered by the Live HUD overlay windows
     } else if (ev.type === "confirmation_requested") {
       openConfirmation(ev.request as T.ConfirmationRequest);
     } else if (ev.type === "confirmation_resolved") {
@@ -1714,7 +2015,304 @@ async function initOverlay(): Promise<void> {
     }
     messages.scrollTop = messages.scrollHeight;
   }
-  setTimeout(() => textarea.focus(), 60);
+  setTimeout(() => { textarea.focus(); updateOverlayChrome(); }, 60);
+}
+
+// ---------------------------------------------------------------------------
+// Live HUD overlay: transparent, click-through, per monitor. Draws a visible
+// agent cursor that glides to each action with a ripple, drag trail and an
+// action caption with the outcome, like a live operator pointer.
+// ---------------------------------------------------------------------------
+async function initLiveHud(): Promise<void> {
+  document.body.classList.add("hud-body");
+  document.documentElement.dataset.theme = "dark";
+  document.documentElement.dataset.motion = "full";
+  const m = GUIDE_MONITOR;
+  const scale = m.scale || 1;
+  const W = m.width / scale;
+  const H = m.height / scale;
+  const canvas = h("div", { class: "hud-canvas" });
+  const svgNS = "http://www.w3.org/2000/svg";
+  const trailSvg = document.createElementNS(svgNS, "svg");
+  trailSvg.setAttribute("class", "hud-trail");
+  trailSvg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const trailLine = document.createElementNS(svgNS, "line");
+  trailLine.setAttribute("x1", "0"); trailLine.setAttribute("y1", "0");
+  trailLine.setAttribute("x2", "0"); trailLine.setAttribute("y2", "0");
+  trailLine.setAttribute("opacity", "0");
+  trailSvg.append(trailLine);
+  const halo = h("div", { class: "hud-halo" });
+  const cursor = h("div", { class: "hud-cursor" });
+  cursor.innerHTML = `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M4 2.5 19.5 11l-6.6 1.6L10.4 19z" fill="#9dbefe" stroke="#0b0b0b" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
+  const caption = h("div", { class: "hud-caption", role: "status", "aria-live": "polite" });
+  const questionEl = h("div", { class: "hud-question", role: "alertdialog", "aria-live": "assertive" });
+  canvas.append(trailSvg, halo, cursor, caption, questionEl);
+  $("#app")!.replaceChildren(canvas);
+  // HUD labels follow the app language when available.
+  try {
+    const snap = await snapshotWithRetry();
+    setLang(snap.settings.execution.language === "es" ? "es" : "en");
+  } catch { /* keep default */ }
+
+  const toLocal = (x: number, y: number) => ({ x: (x - m.x) / scale, y: (y - m.y) / scale });
+  const onMonitor = (p: { x: number; y: number }) => p.x >= -40 && p.y >= -40 && p.x <= W + 40 && p.y <= H + 40;
+  let pos: { x: number; y: number } | null = null;
+  let currentActionId: string | null = null;
+  let activeQuestionId: string | null = null;
+  let activeQuestionText = "";
+  let questionPos: { x: number; y: number } | null = null;
+  let questionHideTimer: number | null = null;
+  let showTimer: number | null = null;
+  let trailTimer: number | null = null;
+
+  function place(p: { x: number; y: number }): void {
+    pos = p;
+    cursor.style.transform = `translate3d(${p.x - 4.3}px, ${p.y - 2.7}px, 0)`;
+    halo.style.transform = `translate3d(${p.x - 15}px, ${p.y - 15}px, 0)`;
+  }
+  function showCursor(visible: boolean): void {
+    cursor.classList.toggle("visible", visible);
+    halo.classList.toggle("visible", visible);
+  }
+  function ripple(p: { x: number; y: number }, kind: "action" | "ok" | "fail" = "action"): void {
+    const el = h("div", { class: `hud-ripple ${kind}` });
+    el.style.left = `${p.x}px`;
+    el.style.top = `${p.y}px`;
+    canvas.append(el);
+    window.setTimeout(() => el.remove(), 750);
+  }
+  function clearTrail(): void {
+    if (trailTimer !== null) { window.clearTimeout(trailTimer); trailTimer = null; }
+    trailLine.setAttribute("opacity", "0");
+  }
+  function drawTrail(a: { x: number; y: number }, b: { x: number; y: number }): void {
+    trailLine.setAttribute("x1", String(a.x)); trailLine.setAttribute("y1", String(a.y));
+    trailLine.setAttribute("x2", String(a.x)); trailLine.setAttribute("y2", String(a.y));
+    trailLine.setAttribute("opacity", "0.8");
+    // Animate the line extending towards the drop point.
+    const started = performance.now();
+    const step = () => {
+      const p = Math.min(1, (performance.now() - started) / 420);
+      trailLine.setAttribute("x2", String(a.x + (b.x - a.x) * p));
+      trailLine.setAttribute("y2", String(a.y + (b.y - a.y) * p));
+      if (p < 1 && trailTimer !== null) window.requestAnimationFrame(step);
+    };
+    window.requestAnimationFrame(step);
+    trailTimer = window.setTimeout(() => { trailLine.setAttribute("opacity", "0"); trailTimer = null; }, 1400);
+  }
+  function clearTimers(): void {
+    if (showTimer !== null) { window.clearTimeout(showTimer); showTimer = null; }
+    clearTrail();
+  }
+  function hideQuestion(): void {
+    if (questionHideTimer !== null) { window.clearTimeout(questionHideTimer); questionHideTimer = null; }
+    questionEl.className = "hud-question";
+    activeQuestionId = null;
+    activeQuestionText = "";
+    questionPos = null;
+  }
+  function positionQuestion(): void {
+    const p = questionPos;
+    if (!p) return;
+    const w = questionEl.offsetWidth || 320;
+    const hgt = questionEl.offsetHeight || 130;
+    questionEl.style.left = Math.min(Math.max(12, p.x + 22), Math.max(12, W - w - 12)) + "px";
+    questionEl.style.top = Math.min(Math.max(12, p.y + 20), Math.max(12, H - hgt - 12)) + "px";
+  }
+  function renderQuestion(questionText: string, status: string, statusKind: string): void {
+    questionEl.replaceChildren(
+      h("div", { class: "hud-q-head" },
+        h("span", { class: "hud-q-kind" }, t("questionHeading")),
+        h("span", { class: "hud-q-voice" }, icon("mic", "icon icon-sm")),
+      ),
+      h("div", { class: "hud-q-text" }, questionText),
+      h("div", { class: "hud-q-status " + statusKind }, status),
+      h("div", { class: "hud-q-hint" }, t("questionHint")),
+    );
+    questionEl.className = "hud-question visible";
+    requestAnimationFrame(() => positionQuestion());
+  }
+  function updateQuestionStatus(status: string, statusKind: string): void {
+    const el = questionEl.querySelector(".hud-q-status");
+    if (el) {
+      el.className = "hud-q-status " + statusKind;
+      el.textContent = status;
+    }
+  }
+  function applyQuestion(ev: any): void {
+    if (!ev) return;
+    if (ev.active) {
+      const hasCoords = typeof ev.x === "number" && typeof ev.y === "number";
+      let anchor: { x: number; y: number } | null = null;
+      if (hasCoords) {
+        const local = toLocal(ev.x, ev.y);
+        if (!onMonitor(local)) {
+          // The question belongs to another monitor's HUD window.
+          if (activeQuestionId === ev.questionId) hideQuestion();
+          return;
+        }
+        // Prefer where the agent cursor already is on this monitor; if the
+        // cursor has not appeared here yet, move it to the anchor point.
+        if (pos && onMonitor(pos)) {
+          anchor = pos;
+        } else {
+          anchor = local;
+          place(local);
+          showCursor(true);
+        }
+      } else if (pos && onMonitor(pos)) {
+        anchor = pos;
+      } else if (HUD_PRIMARY) {
+        anchor = { x: W / 2, y: H / 2 };
+        place(anchor);
+        showCursor(true);
+      } else {
+        return;
+      }
+      clearTimers();
+      if (questionHideTimer !== null) { window.clearTimeout(questionHideTimer); questionHideTimer = null; }
+      activeQuestionId = ev.questionId;
+      activeQuestionText = String(ev.question ?? "");
+      questionPos = anchor;
+      caption.className = "hud-caption";
+      showCursor(true);
+      renderQuestion(activeQuestionText, t("questionListening"), "listening");
+    } else if (ev.questionId === activeQuestionId) {
+      if (ev.answer) {
+        updateQuestionStatus(t("questionYou") + ": " + ev.answer, "answer");
+      } else if (ev.error) {
+        updateQuestionStatus(String(ev.error), "error");
+      }
+      const id = activeQuestionId;
+      if (questionHideTimer !== null) window.clearTimeout(questionHideTimer);
+      questionHideTimer = window.setTimeout(() => {
+        questionHideTimer = null;
+        if (activeQuestionId === id) hideQuestion();
+      }, 1800);
+    }
+  }
+  function applyQuestionDictation(ev: any): void {
+    if (!activeQuestionId) return;
+    if (ev.active) {
+      const partial = String(ev.partial ?? "");
+      updateQuestionStatus(partial || t("questionListening"), "listening");
+    } else if (ev.finalText) {
+      updateQuestionStatus(t("questionYou") + ": " + ev.finalText, "answer");
+    } else if (ev.error) {
+      updateQuestionStatus(String(ev.error), "error");
+    }
+  }
+  function hideAll(): void {
+    clearTimers();
+    caption.className = "hud-caption";
+    hideQuestion();
+    showCursor(false);
+    currentActionId = null;
+  }
+  function renderCaption(kind: string, label: string, result?: { ok: boolean }): void {
+    const kindText = (kind || "action").replace(/_/g, " ");
+    const resultEl = h("span", { class: `hud-result${result ? (result.ok ? " ok" : " fail") : ""}` }, result ? (result.ok ? "✓" : "✗") : "");
+    caption.replaceChildren(
+      h("span", { class: "hud-live-dot" }),
+      h("span", { class: "hud-brand" }, "OpenDive"),
+      h("span", { class: "hud-kind" }, kindText),
+      h("span", { class: "hud-label" }, label || ""),
+      resultEl,
+      h("span", { class: "hud-hint" }, "Live"),
+    );
+    caption.className = "hud-caption visible";
+  }
+  let lastKind = "action";
+  let lastLabel = "";
+
+  function applyCursor(ev: any): void {
+    if (!ev || !ev.active) { hideAll(); return; }
+    const hasPoint = typeof ev.x === "number" && typeof ev.y === "number";
+    const hasTarget = typeof ev.toX === "number" && typeof ev.toY === "number";
+    const from = hasPoint ? toLocal(ev.x, ev.y) : pos;
+    // Only the HUD on the monitor that owns the action shows the cursor and
+    // caption; actions without coordinates show on the monitor with the
+    // cursor or on the primary monitor.
+    if (from && !onMonitor(from)) {
+      if (activeQuestionId && !questionHideTimer) hideQuestion();
+      clearTimers();
+      caption.className = "hud-caption";
+      showCursor(false);
+      currentActionId = null;
+      return;
+    }
+    if (!from && !HUD_PRIMARY) {
+      clearTimers();
+      caption.className = "hud-caption";
+      showCursor(false);
+      currentActionId = null;
+      return;
+    }
+    if (questionHideTimer === null) hideQuestion();
+    clearTimers();
+    lastKind = String(ev.kind ?? "action");
+    lastLabel = String(ev.label ?? "");
+    currentActionId = ev.actionId ?? null;
+    renderCaption(lastKind, lastLabel);
+    const to = hasTarget ? toLocal(ev.toX, ev.toY) : null;
+    if (from && onMonitor(from)) {
+      place(from);
+      showCursor(true);
+    } else if (!pos) {
+      // Action without coordinates (typing, opening an app…): pin the cursor
+      // at the monitor centre so the caption still has a visible anchor.
+      place({ x: W / 2, y: H / 2 });
+      showCursor(true);
+    } else {
+      showCursor(true);
+    }
+    if (lastKind === "drag" && from && to && onMonitor(to)) {
+      ripple(from, "action");
+      showTimer = window.setTimeout(() => {
+        place(to);
+        drawTrail(from, to);
+        window.setTimeout(() => ripple(to, "action"), 360);
+        showTimer = null;
+      }, 300);
+    } else if (from && (lastKind === "click" || lastKind === "scroll" || lastKind === "move")) {
+      if (lastKind !== "move") {
+        showTimer = window.setTimeout(() => { ripple(from, "action"); showTimer = null; }, 320);
+      }
+    }
+  }
+  function applyResult(ev: any): void {
+    if (!ev || !currentActionId || ev.actionId !== currentActionId) return;
+    const ok = Boolean(ev.ok);
+    renderCaption(lastKind, lastLabel, { ok });
+    if (pos) ripple(pos, ok ? "ok" : "fail");
+  }
+
+  await onEvent((envelope) => {
+    const ev = envelope.event as any;
+    if (!ev) return;
+    if (ev.type === "agent_cursor") {
+      applyCursor(ev);
+    } else if (ev.type === "agent_question") {
+      applyQuestion(ev);
+    } else if (ev.type === "dictation" && ev.scope === "question") {
+      applyQuestionDictation(ev);
+    } else if (ev.type === "task_action_result") {
+      applyResult(ev);
+    } else if (ev.type === "task_finished" || ev.type === "emergency_stop") {
+      hideAll();
+    } else if (ev.type === "task_state_changed" && ["completed", "failed", "cancelled"].includes(ev.state)) {
+      hideAll();
+    }
+  });
+  // Pick up an action that started before this HUD window finished loading.
+  try {
+    const last = await api.getLastAgentCursor();
+    if (last && (last as any).active) applyCursor(last);
+  } catch { /* ignore */ }
+  try {
+    const lastQ = await api.getLastAgentQuestion();
+    if (lastQ && (lastQ as any).active) applyQuestion(lastQ);
+  } catch { /* ignore */ }
 }
 
 // ---------------------------------------------------------------------------
@@ -1763,7 +2361,7 @@ async function initGuideOverlay(): Promise<void> {
     for (const step of visible) {
       const r = toLocal(step.rect);
       const isCurrent = step.index === guide.currentStep;
-      const stroke = isCurrent ? "#e2b04a" : "rgba(226,176,74,0.5)";
+      const stroke = isCurrent ? "#9dbefe" : "rgba(157,190,254,0.55)";
       if (step.shape === "circle") {
         const c = document.createElementNS(svgNS, "ellipse");
         c.setAttribute("cx", String(r.x + r.width / 2));
@@ -1782,7 +2380,7 @@ async function initGuideOverlay(): Promise<void> {
         rect.setAttribute("width", String(r.width + pad * 2));
         rect.setAttribute("height", String(r.height + pad * 2));
         rect.setAttribute("rx", "4");
-        rect.setAttribute("fill", isCurrent ? "rgba(226,176,74,0.10)" : "none");
+        rect.setAttribute("fill", isCurrent ? "rgba(157,190,254,0.12)" : "none");
         rect.setAttribute("stroke", stroke);
         rect.setAttribute("stroke-width", isCurrent ? "3" : "2");
         svg.append(rect);

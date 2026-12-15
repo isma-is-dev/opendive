@@ -1,0 +1,169 @@
+# OpenDive usage summary / Resumen de uso
+
+This page explains how to use the features added in the OpenDive 0.1.0 milestone
+and what was actually verified on Windows 11. Public docs are in English; a
+Spanish summary follows at the end.
+
+## 1. Chat and Enter to send
+
+- Open **Chat**, type a message and press **Enter** to send. **Shift+Enter**
+  inserts a new line. The composer button becomes a **Stop** button while a
+  reply streams and cancels the generation when clicked.
+- Pick the model in the composer or in Settings -> Models. When no default is
+  set, OpenDive preselects the first free `opencode/*` model it knows.
+- The interface uses a quiet neutral dark theme (light, dark, high-contrast
+  and reduced-motion options are in Settings -> Accessibility), with file,
+  microphone, model and send/stop controls in a single composer bar.
+
+## 2. Providers: OpenCode local service
+
+- The **OpenCode** provider is enabled out of the box. Click **Test** in
+  Settings -> Models to discover the local OpenCode V2 service
+  (`service.json` in your OpenCode state folder, `OPENCODE_SERVER_URL`, or
+  `http://127.0.0.1:4096`). It lists live models and free variants.
+- Provider cards now show and edit the real configuration (base URL, API key
+  environment variable, optional inline key, default model, enabled and remote
+  authorization). Leaving the API key field blank keeps the stored key.
+- Every OpenDive request through OpenCode creates a **temporary session bound
+  to the chosen model and with all OpenCode-native tools denied**
+  (`permissions: deny * *`), forwards text deltas, bridges OpenDive's own Live
+  planner tools through a strict JSON protocol, and deletes the session when
+  finished. In the Offline profile models marked remote are refused.
+- Free-tier quota belongs to OpenCode. If you see "Free usage limit reached",
+  switch to another model/provider or wait for the quota to reset.
+
+## 3. Live Mode: floating cursor, screen analysis and spoken questions
+
+Start a task in **Live**. Example short objectives:
+
+- `lee lo que aparece en pantalla` (deterministic, no model required)
+- `mueve el ratón a 780,420` / `move the pointer to 780,420` (deterministic)
+- `Hazme una pregunta corta para saber mi color favorito y dime qué respondí`
+  (planner + `ask_user` + voice answer)
+
+What you should see:
+
+- **Floating agent cursor (HUD):** transparent, click-through overlay windows
+  are kept loaded per monitor. Before each action the executor publishes the
+  action kind, caption, coordinates and target. The HUD glides the cursor to
+  the action, shows a ripple on clicks/arrivals, draws a dashed trail for drags,
+  shows an action caption (`OpenDive  move  Move pointer to (780,420)  Live`)
+  and appends ✓/✗ when the action result arrives. Actions without coordinates
+  (typing, observing, opening apps) keep the cursor on the last active monitor
+  or the primary monitor.
+- **Screen analysis:** the planner always receives active window metadata, the
+  UI Automation tree summary and the open-window list. `ocr_screen` uses
+  Tesseract if installed, otherwise the built-in Windows OCR
+  (`Windows.Media.Ocr`). Verified on this machine: "lee lo que aparece en
+  pantalla" extracted >1000 characters in ~110 ms; a planner run read the
+  Notepad text `MANZANA 42` correctly.
+- **Floating question + spoken answer:** when the planner calls `ask_user`, a
+  question bubble appears next to the cursor with the microphone icon, a short
+  question, a status line and the hint *"Answer out loud — listening for 6 s
+  (short phrase)"*. Hex opens a local dictation capture; partials update the
+  bubble when Hex streams them; after 6 seconds (or sooner when partials go
+  quiet) the capture finishes, the bubble shows `You: <transcript>` for a
+  moment and the transcript is sent back to the same task so the model can
+  continue. A typed answer is also accepted through the
+  `answer_live_question` command (useful without a microphone or for
+  accessibility/testing).
+- **Honesty on stale observations:** before a modifying action the planner
+  re-observes. If the active window / accessibility text / window list is
+  semantically unchanged (only a caret, cursor or clock animation moved), it
+  binds the action to the fresh observation and retries once on a pixel-only
+  mismatch; if the semantic state changed, the action is rejected as stale and
+  the model has to re-plan.
+
+## 4. Composer microphone with Hex
+
+Click the microphone button in the chat composer or the overlay. If Hex is
+installed and closed, OpenDive starts it and waits for its local API; partial
+text updates the composer as you speak and the final transcript is inserted
+when you click the microphone again. Pressing Enter while dictating cancels the
+capture after sending. The microphone is also shown in Settings -> Voice with
+its live status (running/installed/version).
+
+## 5. Keyboard shortcuts
+
+- `Enter` send message (composer and overlay), `Shift+Enter` new line.
+- `Alt+Space` toggle overlay.
+- `Ctrl+K` search chats, `Ctrl+N` new chat.
+- `Ctrl+Shift+E` emergency stop, `Ctrl+Shift+L` Live view.
+
+## 6. Verified in this milestone (Windows 11)
+
+- Full Rust workspace tests pass (`cargo test --workspace`), including new
+  tests for OpenCode V2 model binding + denied tools, JSON tool bridging,
+  Hex dictation over a mock local API, save-provider merge, AgentCursor events,
+  ask_user spoken-answer continuation, camelCase event JSON, Windows OCR blank
+  frame handling and deterministic move-pointer parsing.
+- Release NSIS installer built and launched; frontend `tsc` + Vite build
+  clean.
+- Real desktop checks: deterministic `mueve el ratón a 780,420` moved the real
+  cursor from 518,362 to 780,420 in 167 ms while the HUD showed the cursor at
+  the target with the move caption, ripple and ✓; `lee lo que aparece en
+  pantalla` ran Windows OCR on the real screen; the HUD question bubble was
+  shown by the real planner flow; the real Hex spoken-answer window (6.4 s)
+  returned a transcript in a manual ignored test
+  (`cargo test -p companion-runtime --test real_voice -- --ignored --nocapture`).
+- Visual HUD states (click ripple, drag trail, caption, question, listening
+  partial, answered state) were also captured with screenshots using the same
+  event protocol.
+
+### Known limits observed during testing
+
+- OpenCode's free tier returned "Free usage limit reached" after extended
+  model-driven testing; further model multi-step runs pause until the quota
+  resets or another provider is configured.
+- Hex's capture API has no end-of-turn detector; spoken questions use a fixed
+  short 6 s listening window. In the test environment the microphone picked up
+  ambient speech, so transcripts depended on what was audible; Hex partials
+  were not always emitted (they depend on GPU streaming), and the final
+  transcript comes from `finish`.
+- Multi-monitor behaviour is implemented per monitor but was only exercised
+  on a single 1920x1080 display here.
+
+---
+
+## Resumen de uso (Español)
+
+- **Chat:** escribe y pulsa **Intro** para enviar (Mayús+Intro para nueva
+  línea). Durante la respuesta el botón de enviar se convierte en **Stop**.
+  Los modelos gratuitos de OpenCode se descubren solos y se preseleccionan si
+  no hay modelo por defecto.
+- **Proveedor OpenCode:** en Ajustes -> Modelos pulsa **Test** en OpenCode para
+  ver los modelos disponibles (47 en la prueba local). Cada petición crea una
+  sesión temporal con el modelo elegido y **todos los tools nativos de OpenCode
+  denegados** (no puede ejecutar shell/archivos por detrás de OpenDive), puentea
+  las herramientas del planificador mediante JSON y borra la sesión al acabar.
+  Si aparece «Free usage limit reached», cambia de modelo/proveedor o espera al
+  reinicio de la cuota gratuita.
+- **Live Mode:** pulsa Live y escribe un objetivo corto. El **cursor flotante**
+  aparece sobre el escritorio (ventanas transparentes click-through por
+  monitor), se desliza hasta cada acción, deja un pulso en clics, un rastro
+  discontinuo en arrastres y un rótulo con el resultado ✓/✗.
+- **Análisis de pantalla:** el planificador recibe ventana activa, árbol de
+  accesibilidad y lista de ventanas; `ocr_screen` usa Tesseract o el OCR
+  integrado de Windows. Probado en real: «lee lo que aparece en pantalla»
+  extrajo más de 1000 caracteres en ~110 ms y un plan leyo «MANZANA 42» de
+  Notepad.
+- **Pregunta flotante + respuesta por voz:** cuando el planificador llama a
+  `ask_user` aparece una burbuja junto al cursor con la pregunta corta, el
+  icono de micrófono y el aviso «Answer out loud — listening for 6 s (short
+  phrase)». OpenDive abre una captura local de Hex, muestra parciales si Hex
+  los envía, termina a los 6 segundos (o antes si hay silencio tras parciales)
+  y muestra «You: <texto>»; la respuesta vuelve a la misma tarea para que el
+  modelo continúe. También se puede responder escribiendo mediante
+  `answer_live_question`.
+- **Micrófono del compositor con Hex:** pulsa el micrófono en el chat o en el
+  overlay; si Hex está instalado pero cerrado, OpenDive lo arranca, escribe
+  parciales en el compositor e inserta la transcripción final al volver a
+  pulsar el micrófono. En Ajustes -> Voz se ve el estado de Hex.
+- **Comandos deterministas nuevos:** «mueve el ratón a 780,420» movió el cursor
+  real de 518,362 a 780,420 en 167 ms con cursor flotante, rótulo, pulso y ✓;
+  «lee lo que aparece en pantalla» ejecutó OCR real.
+- **Límites honestos:** la cuota gratuita de OpenCode se agotó durante las
+  pruebas largas con modelo; el micrófono del entorno captó voz de fondo en las
+  pruebas; Hex no emite parciales siempre y no tiene detección de fin de turno
+  (por eso la ventana fija de 6 s); el multimonitor está implementado pero solo
+  se probó con una pantalla de 1920x1080.

@@ -16,7 +16,11 @@ pub struct EventEnvelope {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum CompanionEvent {
     // Chat / sessions
     SessionCreated {
@@ -109,6 +113,55 @@ pub enum CompanionEvent {
     Voice {
         event: VoiceEvent,
     },
+    /// Live composer dictation through the local Hex service.
+    Dictation {
+        active: bool,
+        #[serde(default)]
+        partial: String,
+        #[serde(default)]
+        final_text: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+        /// Who owns this dictation session: `composer` (mic button) or
+        /// `question` (a spoken answer to the Live planner's question).
+        #[serde(default)]
+        scope: Option<String>,
+    },
+    /// Visible agent cursor / action caption for Live Mode (Skydive-style HUD).
+    AgentCursor {
+        active: bool,
+        #[serde(default)]
+        kind: String,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        to_x: Option<i32>,
+        #[serde(default)]
+        to_y: Option<i32>,
+        #[serde(default)]
+        action_id: Option<String>,
+    },
+
+    /// Spoken clarification from the Live planner: rendered as a floating
+    /// question next to the agent cursor while OpenDive waits for a short
+    /// voice (or typed) answer.
+    AgentQuestion {
+        active: bool,
+        question_id: String,
+        question: String,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        answer: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
 
     // Perception / guidance
     ScreenChanged {
@@ -144,4 +197,25 @@ pub enum CompanionEvent {
         scope: String,
         message: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_json_uses_camel_case_fields() {
+        let e = CompanionEvent::Dictation {
+            active: true,
+            partial: "hola".into(),
+            final_text: Some("hola".into()),
+            error: None,
+            scope: Some("composer".into()),
+        };
+        let v = serde_json::to_value(&e).unwrap();
+        println!("json={}", v);
+        assert_eq!(v["type"], "dictation");
+        assert_eq!(v["finalText"], "hola");
+        assert!(v.get("final_text").is_none());
+    }
 }

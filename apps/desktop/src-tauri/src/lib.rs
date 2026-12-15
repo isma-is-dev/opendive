@@ -13,7 +13,7 @@ use companion_protocol::{
     SessionSummary, TaskInfo, TaskState, VoiceMode,
 };
 use companion_runtime::{
-    ActionLogEntry, ChatSendRequest, Companion, DoctorReport, LiveStartInfo,
+    ActionLogEntry, ChatSendRequest, Companion, DoctorReport, HexStatus, LiveStartInfo,
     OpenCodeConnectRequest, OpenCodePromptInput, OpenCodeStatus, PreviewResult, SettingsPatch,
     SettingsSnapshot,
 };
@@ -38,6 +38,9 @@ struct AppState {
     hotkey: Mutex<HotkeyState>,
     overlay_pinned: AtomicBool,
     guide_windows: Mutex<Vec<String>>,
+    hud_windows: Mutex<Vec<String>>,
+    last_cursor: Mutex<Option<serde_json::Value>>,
+    last_question: Mutex<Option<serde_json::Value>>,
     shutting_down: AtomicBool,
 }
 
@@ -65,6 +68,7 @@ struct AppSnapshot {
     active_task: Option<TaskInfo>,
     guide: Option<GuideSession>,
     opencode: OpenCodeStatus,
+    hex: HexStatus,
     emergency_active: bool,
     voice: VoiceSnapshot,
     version: String,
@@ -378,6 +382,7 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         last_transcript,
         speaking,
     };
+    let hex = companion.hex_status().await;
     let (hotkey_registered, hotkey_error) = {
         let state = app.state::<AppState>();
         let hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
@@ -395,6 +400,7 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         active_task,
         guide,
         opencode,
+        hex,
         emergency_active: companion.emergency().is_triggered(),
         voice,
         version: companion_runtime::VERSION.to_string(),
@@ -919,6 +925,122 @@ async fn open_config_path(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Create/show or hide the transparent click-through Live HUD overlays (one
+/// per monitor). The HUD renders the visible agent cursor and action caption
+/// like a live operator pointer (Skydive-style feedback).
+async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
+    let state = app.state::<AppState>();
+    let companion = state.companion.clone();
+    let monitors = companion.backend().monitors().await.unwrap_or_default();
+    let mut labels = state.hud_windows.lock().unwrap_or_else(|e| e.into_inner());
+    for monitor in &monitors {
+        let label = format!("live-{}", monitor.id);
+        if !labels.contains(&label) {
+            let url = format!(
+                "index.html?view=livehud&monitor={}&mx={}&my={}&mw={}&mh={}&scale={}&primary={}",
+                monitor.id,
+                monitor.bounds.x,
+                monitor.bounds.y,
+                monitor.bounds.width,
+                monitor.bounds.height,
+                monitor.scale_factor,
+                if monitor.is_primary { 1 } else { 0 }
+            );
+            let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+                .title("OpenDive Live")
+                .decorations(false)
+                .transparent(true)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .shadow(false)
+                .resizable(false)
+                .focused(false)
+                .visible(false);
+            match builder.build() {
+                Ok(w) => {
+                    let _ = w.set_position(PhysicalPosition::new(monitor.bounds.x, monitor.bounds.y));
+                    let _ = w.set_size(PhysicalSize::new(
+                        monitor.bounds.width.max(1) as u32,
+                        monitor.bounds.height.max(1) as u32,
+                    ));
+                    let _ = w.set_ignore_cursor_events(true);
+                    // Keep the transparent, click-through HUD loaded for the
+                    // lifetime of the app so the agent cursor appears at once
+                    // on the first action; its content is hidden by empty DOM.
+                    let _ = w.show();
+                    labels.push(label);
+                }
+                Err(err) => tracing::warn!(error = %err, "could not create Live HUD window"),
+            }
+        } else if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.set_position(PhysicalPosition::new(monitor.bounds.x, monitor.bounds.y));
+        }
+    }
+    let stale: Vec<String> = labels
+        .iter()
+        .filter(|l| !monitors.iter().any(|m| format!("live-{}", m.id) == **l))
+        .cloned()
+        .collect();
+    labels.retain(|l| !stale.contains(l));
+    for label in &stale {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.hide();
+        }
+    }
+    labels.clone()
+}
+
+async fn sync_hud_windows(app: &AppHandle, _show: bool) {
+    // The HUD windows stay alive (transparent and click-through) once created;
+    // the webview hides its cursor, caption and question when tasks end.
+    let _ = ensure_hud_windows(app).await;
+}
+
+#[tauri::command]
+async fn hex_status(state: State<'_, AppState>) -> Result<HexStatus, String> {
+    Ok(state.companion.hex_status().await)
+}
+
+#[tauri::command]
+async fn dictation_start(state: State<'_, AppState>) -> Result<(), String> {
+    state.companion.dictation_start().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn dictation_stop(state: State<'_, AppState>) -> Result<String, String> {
+    state.companion.dictation_stop().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn dictation_cancel(state: State<'_, AppState>) -> Result<(), String> {
+    state.companion.dictation_cancel().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn get_last_agent_cursor(state: State<'_, AppState>) -> Result<Option<serde_json::Value>, String> {
+    Ok(state.last_cursor.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+#[tauri::command]
+async fn get_last_agent_question(
+    state: State<'_, AppState>,
+) -> Result<Option<serde_json::Value>, String> {
+    Ok(state
+        .last_question
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone())
+}
+
+#[tauri::command]
+async fn answer_live_question(state: State<'_, AppState>, text: String) -> Result<(), String> {
+    state
+        .companion
+        .answer_live_question(text)
+        .await
+        .map_err(err_str)
+}
+
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
@@ -959,6 +1081,9 @@ pub fn run() {
                 }),
                 overlay_pinned: AtomicBool::new(false),
                 guide_windows: Mutex::new(Vec::new()),
+                hud_windows: Mutex::new(Vec::new()),
+                last_cursor: Mutex::new(None),
+                last_question: Mutex::new(None),
                 shutting_down: AtomicBool::new(false),
             };
             app.manage(state);
@@ -1043,6 +1168,15 @@ pub fn run() {
             }
             tray_builder.build(app)?;
 
+            // Pre-create the hidden Live HUD overlays so the visible agent
+            // cursor appears instantly on the first action of a task.
+            {
+                let preload_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    ensure_hud_windows(&preload_handle).await;
+                });
+            }
+
             // Forward runtime events to all webviews.
             let bus = companion.events().clone();
             let mut rx = bus.subscribe();
@@ -1066,6 +1200,51 @@ pub fn run() {
                                     .title("OpenDive — Emergency stop")
                                     .body(reason.clone())
                                     .show();
+                            }
+                            let cursor_event = matches!(
+                                &envelope.event,
+                                CompanionEvent::AgentCursor { active: true, .. }
+                            );
+                            let question_event = matches!(
+                                &envelope.event,
+                                CompanionEvent::AgentQuestion { active: true, .. }
+                            );
+                            let question_resolved = matches!(
+                                &envelope.event,
+                                CompanionEvent::AgentQuestion { active: false, .. }
+                            );
+                            let hide_cursor = matches!(
+                                &envelope.event,
+                                CompanionEvent::AgentCursor { active: false, .. }
+                                    | CompanionEvent::TaskFinished { .. }
+                                    | CompanionEvent::EmergencyStop { active: true, .. }
+                            ) || matches!(
+                                &envelope.event,
+                                CompanionEvent::TaskStateChanged { state, .. }
+                                    if matches!(
+                                        state,
+                                        TaskState::Completed | TaskState::Failed | TaskState::Cancelled
+                                    )
+                            );
+                            {
+                                let st = forward_handle.state::<AppState>();
+                                let mut last = st.last_cursor.lock().unwrap_or_else(|e| e.into_inner());
+                                if cursor_event {
+                                    *last = serde_json::to_value(&envelope.event).ok();
+                                } else if hide_cursor {
+                                    *last = None;
+                                }
+                                let mut last_q = st.last_question.lock().unwrap_or_else(|e| e.into_inner());
+                                if question_event {
+                                    *last_q = serde_json::to_value(&envelope.event).ok();
+                                } else if question_resolved || hide_cursor {
+                                    *last_q = None;
+                                }
+                            }
+                            if cursor_event || question_event {
+                                sync_hud_windows(&forward_handle, true).await;
+                            } else if hide_cursor {
+                                sync_hud_windows(&forward_handle, false).await;
                             }
                             let _ = forward_handle.emit("opendive://event", &envelope);
                             if let Some(guide) = guide {
@@ -1118,6 +1297,13 @@ pub fn run() {
             start_guide,
             stop_guide,
             advance_guide,
+            hex_status,
+            dictation_start,
+            dictation_stop,
+            dictation_cancel,
+            get_last_agent_cursor,
+            get_last_agent_question,
+            answer_live_question,
             voice_start,
             voice_stop,
             voice_push,

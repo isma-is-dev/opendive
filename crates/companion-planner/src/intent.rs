@@ -84,6 +84,11 @@ pub enum DirectIntent {
     FocusWindow {
         title_query: String,
     },
+    /// Move the visible mouse pointer to physical screen coordinates.
+    MovePointer {
+        x: i32,
+        y: i32,
+    },
 }
 
 impl DirectIntent {
@@ -101,6 +106,7 @@ impl DirectIntent {
             Self::MinimizeActiveWindow => "minimize_active_window",
             Self::MoveActiveWindow { .. } => "move_active_window",
             Self::FocusWindow { .. } => "focus_window",
+            Self::MovePointer { .. } => "move_pointer",
         }
     }
 }
@@ -178,6 +184,9 @@ impl IntentRouter {
                 | "whats in my clipboard"
         ) {
             return Some(DirectIntent::ReadClipboard);
+        }
+        if let Some(intent) = parse_move_pointer(&clean) {
+            return Some(intent);
         }
         if matches!(
             folded.as_str(),
@@ -412,6 +421,23 @@ fn looks_like_simple_app_name(target: &str) -> bool {
         "hazme",
     ];
     !words.iter().any(|w| REJECT_WORDS.contains(w))
+}
+
+fn re_move_pointer() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^(?:(?:mueve|mover|muevelo|desplaza|pon|coloca)\s+(?:el\s+)?(?:rat[oó]n|cursor|puntero)(?:\s+del\s+rat[oó]n)?\s+(?:a|hacia|hasta|en)\s+|(?:move|put)\s+(?:the\s+)?(?:mouse|pointer|cursor)\s+(?:to|at)\s+)(-?\d{1,5})\s*[,; ]\s*(-?\d{1,5})$").expect("valid move_pointer regex")
+    })
+}
+
+fn parse_move_pointer(clean: &str) -> Option<DirectIntent> {
+    let caps = re_move_pointer().captures(clean)?;
+    let x: i32 = caps.get(1)?.as_str().parse().ok()?;
+    let y: i32 = caps.get(2)?.as_str().parse().ok()?;
+    if !(-20_000..=20_000).contains(&x) || !(-20_000..=20_000).contains(&y) {
+        return None;
+    }
+    Some(DirectIntent::MovePointer { x, y })
 }
 
 fn parse_resize(clean: &str) -> Option<DirectIntent> {
@@ -739,5 +765,22 @@ mod tests {
             IntentRouter::parse("hazme un resumen de este documento"),
             None
         );
+    }
+
+    #[test]
+    fn move_pointer_intent_accepts_short_es_en_phrases() {
+        assert_eq!(
+            IntentRouter::parse("mueve el ratón a 780,420"),
+            Some(DirectIntent::MovePointer { x: 780, y: 420 })
+        );
+        assert_eq!(
+            IntentRouter::parse("Move the pointer to 600 400"),
+            Some(DirectIntent::MovePointer { x: 600, y: 400 })
+        );
+        assert_eq!(
+            IntentRouter::parse("mueve el ratón a -100, 50"),
+            Some(DirectIntent::MovePointer { x: -100, y: 50 })
+        );
+        assert_eq!(IntentRouter::parse("mueve el ratón"), None);
     }
 }

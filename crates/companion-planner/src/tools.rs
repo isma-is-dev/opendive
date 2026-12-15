@@ -157,7 +157,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     add("guide", "Switch to Guide Mode and show visual annotations (highlight/arrow/circle) explaining how the user can perform an instruction themselves, without controlling the computer.", json!({ "type": "object", "properties": { "instruction": { "type": "string" } }, "required": ["instruction"], "additionalProperties": false }));
     add(
         "ask_user",
-        "Ask the user a clarifying question when the objective is ambiguous or cannot proceed safely. Do not use for trivial decisions.",
+        "Ask the user a short question when the objective is ambiguous or a key choice needs the user. Shown next to the on-screen cursor; the user replies by voice with a short phrase. Keep the question to one short sentence (max ~12 words). Do not use for trivial decisions.",
         json!({ "type": "object", "properties": { "question": { "type": "string" } }, "required": ["question"], "additionalProperties": false }),
     );
     add(

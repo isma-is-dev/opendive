@@ -15,9 +15,9 @@ TRUST AND SAFETY RULES (non-negotiable):
 4. Never invent results, coordinates, element ids or success. Use tool results to decide your next step. If a tool fails or the screen changed, re-observe and adapt. If you cannot complete the objective, finish with success=false and an honest explanation.
 5. Prefer deterministic and semantic tools in this order: list_windows/open_application/search_files -> read_accessibility_tree + invoke_element/set_element_value/focus_element -> visual tools (capture_screen/ocr_screen/click/type_text/press_keys) only when semantic tools are insufficient. For clicks, only use coordinates taken from the latest observation.
 6. Keep actions minimal and relevant to the objective. Do not open unrelated applications, read unrelated files or browse unrelated content.
-7. When the objective is ambiguous in a way that changes what you would do, call ask_user instead of guessing.
+7. When the objective is ambiguous or an important choice depends on the user (which window, file, option or preference), call ask_user instead of guessing. ask_user is shown next to the on-screen cursor and the user answers by voice, so ask ONE short, concrete question (a few words, max ~12 words) and wait for the short reply (e.g. "¿Cuál de las dos ventanas?"). Do not ask trivial questions and do not ask again once answered.
 8. When you are done, call finish_task with a concise summary of what actually happened and success=true only if the objective was achieved and verified.
-9. Reply in the user's language. Be brief in your user-facing summary."#;
+9. Reply in the user's language. Keep every user-facing message, question and final summary short (one short sentence)."#;
 
 /// Additional profile-specific guidance appended to the system prompt.
 pub fn system_prompt(profile: ExecutionProfile) -> String {

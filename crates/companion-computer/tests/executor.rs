@@ -556,6 +556,7 @@ async fn cancelled_token_prevents_execution() {
             ExecuteOptions {
                 timeout_ms: 5_000,
                 cancel: Some(token),
+                pacing_ms: 0,
             },
         )
         .await;
@@ -596,4 +597,80 @@ async fn opening_a_new_mock_window_can_be_focused() {
         )
         .await;
     assert!(outcome.ok, "status: {:?}", outcome.status);
+}
+
+#[tokio::test]
+async fn agent_cursor_event_precedes_click_with_coordinates() {
+    let h = harness();
+    let frame = h
+        .backend
+        .capture_screen(&CaptureRequest::default())
+        .await
+        .unwrap();
+    let bus = EventBus::new(64);
+    let mut rx = bus.subscribe();
+    let executor = Executor::new(
+        h.backend.clone(),
+        h.permissions.clone(),
+        h.emergency.clone(),
+    )
+    .with_events(bus);
+    let env = ActionEnvelope {
+        action_id: new_id("act"),
+        task_id: new_id("task"),
+        generation: 0,
+        issued_at_unix_ms: 0,
+        action: Action::Click {
+            x: 42,
+            y: 24,
+            button: companion_protocol::MouseButton::Left,
+            count: 1,
+        },
+        observation: Some(ObservationToken {
+            frame_hash: frame.content_hash.clone(),
+            active_window_id: Some(100),
+            captured_at_unix_ms: frame.captured_at_unix_ms,
+        }),
+        expected_window_id: Some(100),
+    };
+    let outcome = executor
+        .execute(
+            &ctx(),
+            &env,
+            ExecuteOptions {
+                pacing_ms: 0,
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(outcome.ok, "status: {:?}", outcome.status);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut found = false;
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await {
+            Ok(Ok(ev)) => {
+                if let CompanionEvent::AgentCursor {
+                    active: true,
+                    kind,
+                    x,
+                    y,
+                    action_id,
+                    ..
+                } = ev.event
+                {
+                    assert_eq!(kind, "click");
+                    assert_eq!(x, Some(42));
+                    assert_eq!(y, Some(24));
+                    assert_eq!(action_id.as_deref(), Some(env.action_id.as_str()));
+                    found = true;
+                    break;
+                }
+            }
+            _ => continue,
+        }
+    }
+    assert!(
+        found,
+        "executor must publish an AgentCursor event for the click"
+    );
 }

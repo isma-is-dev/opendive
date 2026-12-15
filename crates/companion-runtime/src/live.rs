@@ -151,7 +151,7 @@ impl Companion {
         }
     }
 
-    fn resolve_live_model(&self) -> RuntimeResult<(ModelRef, Arc<dyn ModelProvider>)> {
+    async fn resolve_live_model(&self) -> RuntimeResult<(ModelRef, Arc<dyn ModelProvider>)> {
         let config = self.config();
         let mut tried = Vec::new();
         if let Some(default) = &config.execution.default_model {
@@ -168,8 +168,7 @@ impl Companion {
                                 return Ok((model, provider));
                             }
                             tried.push(format!(
-                                "default model {} does not support tool calling",
-                                model
+                                "default model {model} does not support tool calling"
                             ));
                         }
                         Err(err) => tried.push(err.to_string()),
@@ -182,18 +181,65 @@ impl Companion {
             needs_tools: true,
             ..Default::default()
         };
-        match self.route_model(&requirements) {
-            Ok(model) => match self.get_provider(&model.reference.provider) {
-                Ok((cfg, provider)) => {
-                    self.check_remote_allowed(&cfg, &model.reference)?;
-                    return Ok((model.reference, provider));
+        let candidates = self.route_model_candidates(&requirements);
+        let mut probes: std::collections::HashMap<
+            String,
+            Option<Vec<companion_protocol::ModelInfo>>,
+        > = std::collections::HashMap::new();
+        for candidate in candidates {
+            let provider_id = candidate.reference.provider.clone();
+            let Ok((cfg, provider)) = self.get_provider(&provider_id) else {
+                continue;
+            };
+            if let Err(err) = self.check_remote_allowed(&cfg, &candidate.reference) {
+                if !tried.iter().any(|t: &String| t == &err.to_string()) {
+                    tried.push(err.to_string());
                 }
-                Err(err) => tried.push(err.to_string()),
-            },
-            Err(err) => tried.push(err.to_string()),
+                continue;
+            }
+            if !probes.contains_key(&provider_id) {
+                let listed = match tokio::time::timeout(
+                    Duration::from_secs(3),
+                    provider.list_models(),
+                )
+                .await
+                {
+                    Ok(Ok(models)) => Some(models),
+                    Ok(Err(err)) => {
+                        tried.push(format!("provider '{provider_id}' is unreachable: {err}"));
+                        None
+                    }
+                    Err(_) => {
+                        tried.push(format!(
+                            "provider '{provider_id}' timed out while listing models"
+                        ));
+                        None
+                    }
+                };
+                probes.insert(provider_id.clone(), listed);
+            }
+            let Some(Some(listed)) = probes.get(&provider_id) else {
+                continue;
+            };
+            if let Some(found) = listed.iter().find(|m| {
+                m.reference.provider == provider_id
+                    && m.reference.model == candidate.reference.model
+                    && m.capabilities.tool_calling
+            }) {
+                // Make sure the registry knows the discovered capabilities.
+                self.registry
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .merge_discovered(&provider_id, listed.clone());
+                return Ok((found.reference.clone(), provider));
+            }
+            tried.push(format!(
+                "provider '{provider_id}' does not offer tool-capable model '{}'",
+                candidate.reference.model
+            ));
         }
         Err(format!(
-            "No tool-capable model is available for Live Mode. Configure a local model (e.g. Ollama) or authorize a remote provider. Details: {}",
+            "No reachable tool-capable model is available for Live Mode. Start a local model provider or authorize a remote provider. Details: {}",
             tried.join("; ")
         )
         .into())
@@ -260,7 +306,7 @@ impl Companion {
             });
         }
 
-        let (model_ref, provider) = self.resolve_live_model()?;
+        let (model_ref, provider) = self.resolve_live_model().await?;
         let planner = AgentPlanner::new(
             provider,
             model_ref.model.clone(),
@@ -471,6 +517,11 @@ impl Companion {
                     ),
                 ))
             }
+            DirectIntent::MovePointer { x, y } => Ok((
+                Action::MovePointer { x: *x, y: *y },
+                None,
+                format!("Moved pointer to ({x},{y})."),
+            )),
             DirectIntent::FocusWindow { title_query } => {
                 let windows = self.backend.windows().await.map_err(|e| e.to_string())?;
                 let q = title_query.to_lowercase();
@@ -674,6 +725,7 @@ impl Companion {
                 ExecuteOptions {
                     timeout_ms: 15_000,
                     cancel: Some(task.cancellation()),
+                    pacing_ms: 120,
                 },
             )
             .await;
@@ -756,8 +808,10 @@ impl Companion {
     // ------------------------------------------------------------------
 
     async fn guide_model(&self) -> RuntimeResult<(ModelRef, Arc<dyn ModelProvider>)> {
-        self.resolve_live_model()
-            .or_else(|_| self.resolve_chat_model(None, None))
+        match self.resolve_live_model().await {
+            Ok(found) => Ok(found),
+            Err(_) => self.resolve_chat_model(None, None),
+        }
     }
 
     pub async fn start_guide(self: &Arc<Self>, instruction: String) -> RuntimeResult<GuideSession> {
@@ -1221,8 +1275,10 @@ impl Companion {
 
         let ocr_detail = if companion_perception::TesseractCliOcr::detect().is_some() {
             "Tesseract CLI detected".to_string()
+        } else if cfg!(target_os = "windows") {
+            "Windows built-in OCR (Windows.Media.Ocr) available".to_string()
         } else {
-            "Tesseract not found; Windows OCR adapter is experimental/unavailable. Install Tesseract for OCR.".to_string()
+            "Tesseract not found; install Tesseract for OCR.".to_string()
         };
         checks.push(DoctorCheck {
             name: "ocr".into(),
@@ -1242,6 +1298,13 @@ impl Companion {
             } else {
                 format!("not connected: {}", opencode.detail)
             },
+        });
+
+        let hex = self.hex_status().await;
+        checks.push(DoctorCheck {
+            name: "hex".into(),
+            ok: true,
+            detail: hex.detail.clone(),
         });
 
         let plugin_count = self.plugins().len();

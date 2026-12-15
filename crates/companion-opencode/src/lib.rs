@@ -20,6 +20,9 @@
 //! The client also includes helpers to discover a running local service and a
 //! one-shot `opencode run` CLI fallback.
 
+pub mod provider;
+pub use provider::OpenCodeProvider;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -565,6 +568,46 @@ impl OpenCodeClient {
         if let Some(dir) = &self.directory {
             body.insert("location".into(), json!({ "directory": dir }));
         }
+        self.post_session(body).await
+    }
+
+    /// Create a temporary session for plain model inference through OpenCode:
+    /// the requested model is bound at session creation (V2 ignores per-prompt
+    /// model overrides) and every OpenCode tool is denied so the remote model
+    /// can never run shell/file/browser tools outside OpenDive's permission
+    /// engine. The session's own system prompt and tool list are therefore
+    /// inert; only text generation happens.
+    pub async fn create_prompt_session(
+        &self,
+        title: Option<&str>,
+        model: &OpenCodeModelRef,
+    ) -> Result<OpenCodeSession, OpenCodeError> {
+        let mut body = serde_json::Map::new();
+        if let Some(title) = title {
+            body.insert("title".into(), json!(title));
+        }
+        if let Some(dir) = &self.directory {
+            body.insert("location".into(), json!({ "directory": dir }));
+        }
+        let mut model_ref = json!({
+            "id": model.model_id,
+            "providerID": model.provider_id,
+        });
+        if let Some(variant) = &model.variant {
+            model_ref["variant"] = json!(variant);
+        }
+        body.insert("model".into(), model_ref);
+        body.insert(
+            "permissions".into(),
+            json!([{ "action": "*", "resource": "*", "effect": "deny" }]),
+        );
+        self.post_session(body).await
+    }
+
+    async fn post_session(
+        &self,
+        body: serde_json::Map<String, Value>,
+    ) -> Result<OpenCodeSession, OpenCodeError> {
         let value = self
             .send_json(
                 reqwest::Method::POST,

@@ -107,6 +107,8 @@ impl ObservationProvider for TestObservations {
 struct TestBroker {
     decisions: Mutex<VecDeque<ConfirmationDecision>>,
     requests: Mutex<Vec<ConfirmationRequest>>,
+    answers: Mutex<VecDeque<String>>,
+    questions: Mutex<Vec<String>>,
 }
 
 impl TestBroker {
@@ -114,6 +116,8 @@ impl TestBroker {
         Self {
             decisions: Mutex::new(decisions.into()),
             requests: Mutex::new(Vec::new()),
+            answers: Mutex::new(VecDeque::new()),
+            questions: Mutex::new(Vec::new()),
         }
     }
 }
@@ -131,6 +135,19 @@ impl ConfirmationBroker for TestBroker {
             .unwrap()
             .pop_front()
             .unwrap_or(ConfirmationDecision::Denied))
+    }
+
+    async fn ask_user(
+        &self,
+        question: String,
+        _cancel: CancellationToken,
+    ) -> Result<String, String> {
+        self.questions.lock().unwrap().push(question);
+        self.answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or_else(|| "no scripted answer".to_string())
     }
 }
 
@@ -577,22 +594,47 @@ async fn injection_in_observation_is_wrapped_and_flagged() {
 }
 
 #[tokio::test]
-async fn ask_user_pauses_task_and_returns_question() {
+async fn ask_user_waits_for_spoken_answer_and_continues_task() {
     let h = Harness::new(
-        vec![Ok(tool_script(vec![(
-            "ask_user",
-            json!({ "question": "Which folder should I use?" }),
-        )]))],
+        vec![
+            Ok(tool_script(vec![(
+                "ask_user",
+                json!({ "question": "¿Qué carpeta uso?" }),
+            )])),
+            Ok(finish_script("Hecho", true)),
+        ],
         vec![],
         |_| {},
     );
+    h.broker
+        .answers
+        .lock()
+        .unwrap()
+        .push_back("Documentos".into());
     let planner = h.planner(0);
     let (outcome, id) = h.run(&planner, "Organise my files").await;
-    assert_eq!(
+    assert!(matches!(
         outcome,
-        TaskRunOutcome::NeedsInput {
-            question: "Which folder should I use?".into()
-        }
+        TaskRunOutcome::Completed { success: true, .. }
+    ));
+    assert_eq!(
+        *h.broker.questions.lock().unwrap(),
+        vec!["¿Qué carpeta uso?".to_string()]
     );
-    assert_eq!(h.tasks.get(&id).unwrap().state().await, TaskState::Paused);
+    let requests = h.provider.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    let answer_fed_back = requests[1].turns.iter().any(|turn| match turn {
+        companion_models::ChatTurn::Tool { name, content, .. } => {
+            name == "ask_user" && content.contains("Documentos")
+        }
+        _ => false,
+    });
+    assert!(
+        answer_fed_back,
+        "the user's answer must be sent back to the model"
+    );
+    assert_eq!(
+        h.tasks.get(&id).unwrap().state().await,
+        TaskState::Completed
+    );
 }

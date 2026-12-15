@@ -7,7 +7,7 @@ import type {
   OpenCodeSession, OpenCodeStatus, PermissionGrant, PlatformCapabilities, PreviewResult,
   ProviderConfig, ProviderStatus, SessionDetail, SessionSummary, SettingsPatch,
   SettingsSnapshot, SettingsUpdateResult, VoiceDevices, VoicePushRequest, VoiceStartRequest,
-  WindowMode, ConfirmationRequest, ModelRef, ChatMessage,
+  WindowMode, ConfirmationRequest, ModelRef, ChatMessage, HexStatus,
 } from "./types";
 
 export function isTauri(): boolean {
@@ -97,6 +97,14 @@ export const api = {
   voicePush: (pressed: boolean) => call<void>("voice_push", { pressed }),
   speak: (text: string) => call<void>("speak", { text }),
   voiceDevices: () => call<VoiceDevices>("voice_devices"),
+  // Hex dictation (local API)
+  hexStatus: () => call<HexStatus>("hex_status"),
+  dictationStart: () => call<void>("dictation_start"),
+  dictationStop: () => call<string>("dictation_stop"),
+  dictationCancel: () => call<void>("dictation_cancel"),
+  getLastAgentCursor: () => call<Record<string, unknown> | null>("get_last_agent_cursor"),
+  getLastAgentQuestion: () => call<Record<string, unknown> | null>("get_last_agent_question"),
+  answerLiveQuestion: (text: string) => call<void>("answer_live_question", { text }),
   // OpenCode
   opencodeStatus: () => call<OpenCodeStatus>("opencode_status"),
   opencodeConnect: (request: OpenCodeConnectRequest) => call<OpenCodeStatus>("opencode_connect", { request }),

@@ -322,7 +322,7 @@ async fn run(cli: &Cli) -> Result<(), String> {
             language,
         } => cmd_voice(cli, simulate.clone(), *devices, *mode, language.clone()).await,
         Command::Models { command } => cmd_models(cli, command).await,
-        Command::Providers { command } => cmd_providers(cli, command),
+        Command::Providers { command } => cmd_providers(cli, command).await,
         Command::Sessions { command } => cmd_sessions(cli, command),
         Command::Permissions { command } => cmd_permissions(cli, command),
         Command::Config { command } => cmd_config(cli, command),
@@ -824,7 +824,7 @@ async fn cmd_models(cli: &Cli, command: &ModelsCommand) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_providers(cli: &Cli, command: &ProvidersCommand) -> Result<(), String> {
+async fn cmd_providers(cli: &Cli, command: &ProvidersCommand) -> Result<(), String> {
     let companion = open(cli)?;
     match command {
         ProvidersCommand::List => {
@@ -894,9 +894,9 @@ fn cmd_providers(cli: &Cli, command: &ProvidersCommand) -> Result<(), String> {
             println!("removed provider '{id}'");
         }
         ProvidersCommand::Test { id } => {
-            let rt = tokio::runtime::Handle::current();
-            let status = rt
-                .block_on(companion.test_provider(id))
+            let status = companion
+                .test_provider(id)
+                .await
                 .map_err(|e| e.to_string())?;
             println!(
                 "{}: reachable={:?} models={} error={:?}",

@@ -199,7 +199,9 @@ pub fn default_providers() -> Vec<ProviderConfig> {
         for preset in registry.presets() {
             let mut cfg = preset.to_config();
             cfg.api_key_env = default_key_env(preset.kind).map(|s| s.to_string());
-            cfg.enabled = preset.id == "ollama";
+            // Ollama and the local OpenCode service are enabled out of the box
+            // (OpenCode is auto-discovered and can be tested immediately).
+            cfg.enabled = preset.id == "ollama" || preset.id == "opencode";
             cfg.remote_authorized = if preset.local { Some(true) } else { None };
             cfg.default_models = Vec::new();
             out.push(cfg);
@@ -406,8 +408,8 @@ mod tests {
         assert!(path.exists());
         assert_eq!(config.execution.profile, ExecutionProfile::Free);
         for p in &config.providers {
-            if p.id == "ollama" {
-                assert!(p.enabled);
+            if p.id == "ollama" || p.id == "opencode" {
+                assert!(p.enabled, "provider {} should be enabled by default", p.id);
             } else {
                 assert!(
                     !p.enabled,

@@ -20,16 +20,16 @@ Run `cargo test --workspace` to reproduce. Highlights:
 | Task state machine, generations, cancellation, loop/stall detection (`companion-task`) | Verified | 16 tests incl. stale-generation rejection |
 | SQLite storage, search, cascade, export/delete (`companion-storage`) | Verified | 22 integration/unit tests |
 | Providers OpenAI-compatible + Anthropic, SSE streaming, tool-call accumulation, cancellation, network policy, registry/router (`companion-models`) | Verified against local mock HTTP servers | Provider/router tests |
-| OpenCode **V2** client (`companion-opencode`) | Verified against a mock V2 server + local status probe | 11 tests; status against the locally installed OpenCode service works |
-| Action executor: policy, confirmation flow, stale generation/observation/window rejection, postcondition verification (`companion-computer`) | Verified with mock platform | 16 tests |
-| Planner: ES/EN deterministic intents, guide geometry, injection-safe prompt building, full agent loop (tool calls, confirmations, denial honesty, cancellation, loop detection, retries) | Verified | 19 unit + 12 agent-loop integration tests |
+| OpenCode **V2** client + chat/Live provider (`companion-opencode`) | Verified against mock V2 servers + local service | 9 unit + 6 integration + 3 runtime mock tests; real `providers test opencode` returned reachable with 47 models; real free-model chat reply "ok" through local service; sessions created with requested model bound and permissions deny-all (verified via live API probe and automated mock assertions); free-tier quota later returned "Free usage limit reached" during extended testing |
+| Action executor: policy, confirmation flow, stale generation/observation/window rejection, postcondition verification, AgentCursor events (`companion-computer`) | Verified with mock platform + real Windows actions via runtime | 17 tests incl. AgentCursor coordinates before click; real MovePointer run moved the cursor 518,362 -> 780,420 in 167 ms |
+| Planner: ES/EN deterministic intents (incl. move_pointer), guide geometry, injection-safe prompt building, full agent loop (tool calls, confirmations, denial honesty, cancellation, loop detection, retries, ask_user voice answer continuation, empty-response retry, semantic pre-execution re-observation) | Verified | 19 unit + 12 agent-loop integration tests; real planner run read screen text `MANZANA 42` via OCR and another asked a short question through the HUD |
 | Voice: PCM/VAD, OpenAI-compatible ASR/TTS HTTP mocks, SAPI adapter, wake word, emergency-first controller, barge-in, state machine (`companion-voice`) | Verified (unit, no hardware) | 77 tests; real microphone/speaker paths not exercised automatically |
-| Perception: frame diff/regions, observation store, OCR parsing, grounding mock, bounded engine (`companion-perception`) | Verified (unit, mock frame source) | 37 tests |
+| Perception: frame diff/regions, observation store, OCR parsing, grounding mock, bounded engine, built-in Windows OCR (`Windows.Media.Ocr` via WinRT) | Verified unit + live on this Windows 11 machine | 37 tests; real `ocr_screen` read 1045 characters in ~107 ms; Notepad text `MANZANA 42` read correctly by planner |
 | Plugins: manifest validation, registry, MCP stdio client with Node fixture (`companion-plugins`) | Verified | 33 tests (initialize/list/call/error/timeout/cancel/crash/shutdown) |
 | Windows 11 backend (`companion-windows`): UIA tree, window/process/clipboard/file ops, GDI capture, SendInput | Verified for safe live checks on this Windows 11 machine | 15 tests passed, 2 destructive/manual tests ignored (never run automatically) |
-| Runtime facade: chat streaming, ephemeral isolation, cancellation, deterministic Live intents, Live confirmation approve/deny, emergency stop, remote authorization, settings persistence, data deletion, action log, Guide Mode, voice emergency + chat, doctor, preview, OpenCode error handling | Verified | 16 integration tests with mock platform + mock LLM HTTP server (`companion-runtime/tests/runtime.rs`) |
+| Runtime facade: chat streaming, ephemeral isolation, cancellation, deterministic Live intents, Live confirmation approve/deny, emergency stop, remote authorization, settings persistence, save-provider preservation, data deletion, action log, Guide Mode, voice emergency + chat, doctor, preview, OpenCode error handling, OpenCode V2 provider, Hex dictation + spoken question window | Verified | 20 integration tests with mock platform + mock LLM/V2/Hex servers; manual ignored `real_voice` test against real Hex 3.8.1 returned a transcript after a 6.4 s capture |
 | CLI (`opendive`): doctor, chat/ask, live, voice simulate, models, providers, sessions, permissions, config, data, guide, bench latency, opencode | Verified manually with `--mock` and `--json`; bench runs | Commands tested in this milestone |
-| Desktop app (Tauri v2 + TypeScript): chat, overlay, live, guide, code, settings (models/voice/permissions/data/accessibility/doctor), tray, global hotkey, confirmations, i18n EN/ES, themes | Frontend builds clean (`tsc` + Vite, 312 kB JS / 26 kB CSS); Tauri crate compiles; **release build produced an NSIS installer** `OpenDive_0.1.0_x64-setup.exe` (5.45 MiB, unsigned); release binary launched and stayed running with main window "OpenDive" (working set ~33 MB idle, no models loaded), embedded UI rendered and visually reviewed (welcome screen, sidebar, profile badge, composer, model footer) | `npm run build`, `npm run tauri build`, smoke launch + screenshot; full interactive flows with a configured real model still pending manual validation |
+| Desktop app (Tauri v2 + TypeScript): OpenCode-style neutral UI (no yellow), chat/overlay/live/guide/code/settings, Enter sends / Shift+Enter newline, send-to-stop, Hex composer mic, Live HUD overlays (agent cursor, caption, ripples, drag trail, floating question next to cursor, voiced answer state), prefilled/testable provider cards, tray, hotkey, confirmations, i18n EN/ES, themes | Verified by build, automated CDP-driven desktop runs and screenshots on Windows 11 | `tsc` + Vite clean; NSIS installer `OpenDive_0.1.0_x64-setup.exe` (5.68 MiB, unsigned) built; UI launched; settings provider Test showed "OpenCode: Reachable · 47 models"; Enter sent a chat message (Shift+Enter did not) and streamed reply rendered; deterministic Live "lee lo que aparece en pantalla" ran Windows OCR (1045 chars) and showed HUD caption; deterministic "mueve el ratón a 780,420" moved the real cursor (518,362 -> 780,420) and HUD showed cursor at (775.7,417.3), caption, ripple and ✓; real planner ask_user showed the floating question bubble next to the cursor and the real Hex voice window produced a transcript displayed as "You: ..." in the HUD; drag trail / question / listening / answered HUD states also verified visually with screenshots via the event protocol |
 
 ## Experimental / verified only partially
 
@@ -41,13 +41,24 @@ Run `cargo test --workspace` to reproduce. Highlights:
   wmctrl/xdotool/ydotool/wtype/grim parsers and builders tested; **not executed
   on Linux hardware yet**. AT-SPI accessibility tree is **not implemented**
   (returns Unsupported) — visual tools are the fallback.
-- **Windows OCR**: returns `Unsupported` honestly; use Tesseract CLI (detected)
-  or a vision-capable model for grounding.
+- **Windows OCR**: built-in `Windows.Media.Ocr` adapter is implemented and ran
+  on this Windows 11 machine (Tesseract is still used first when installed).
+  Language coverage depends on installed OCR language packs, there is no
+  per-word confidence, and non-Windows targets still report `Unsupported`.
+  Very small frames may return empty text or a backend decoder error.
 - **Voice capture/playback hardware**: implemented with `cpal`/`rodio`/SAPI; not
   exercised by automated tests. Streaming ASR uses chunked re-transcription
   over HTTP/CLI engines, not a native streaming decoder.
-- **Hex integration**: adapter for Hex's documented local `/transcriptions`
-  service exists; end-to-end with a running Hex install not verified here.
+- **Hex integration**: composer dictation and Live `ask_user` spoken window
+  now use Hex's documented local capture API (`/capabilities`, `/dictations`,
+  `/partials`, heartbeat, `/finish`, `/cancel`) with automatic discovery and
+  optional auto-start. Verified against Hex 3.8.1 running on this machine: a
+  real 6 s capture finished with a transcript (manual ignored test) and the app
+  displayed the HUD listening/answer states. Hex partials are not always
+  emitted (GPU streaming dependent), Hex has no end-of-turn detector so spoken
+  questions use a fixed 6 s window, and ambient microphone audio in the test
+  environment produced variable transcripts; the Voice Mode ASR `hex` engine
+  setting remains separate/experimental.
 - **Visual grounding**: OpenAI-compatible vision grounding adapter + OCR
   short-circuit implemented and tested against mocks; real local VLM
   grounding quality/latency not benchmarked yet.
@@ -56,9 +67,11 @@ Run `cargo test --workspace` to reproduce. Highlights:
   (Action::CustomTool is policy-classified and requires confirmation).
 - **Autostart**: Windows registry Run entry written by the desktop app on
   setting change; not tested across reboot in this milestone.
-- **Guide overlay windows**: created per monitor, click-through, transparent;
-  frontend logic tested only via build/type-check; live multi-monitor DPI
-  behavior not manually verified here.
+- **Guide and Live HUD overlays**: created per monitor, click-through,
+  transparent, preloaded and always-on-top. Single-monitor (1920x1080) HUD
+  cursor/caption/ripple/trail/question states were verified visually; live
+  multi-monitor DPI behavior and hover across mixed-DPI monitors are not
+  manually verified here (only programmatic per-monitor coordinate handling).
 - **Notifications**: tray + emergency notification wired through
   `tauri-plugin-notification`; permissions prompts depend on OS settings.
 
@@ -66,6 +79,12 @@ Run `cargo test --workspace` to reproduce. Highlights:
 
 - End-to-end manual validation against real third-party apps, virtual machines,
   OSWorld / WindowsAgentArena; own daily-tasks benchmark execution.
+- Extended model-driven Live tasks were paused by OpenCode's free-tier quota
+  ("Free usage limit reached") during this testing session; multi-step LLM runs
+  (beyond the verified OCR, cursor move, modal approval and ask_user voice
+  continuation tests) still need a quota-reset/other-provider manual pass.
+- Real human speech through the microphone was not available in this
+  environment; Hex captured ambient audio in the manual voice test.
 - Full accessibility audit with NVDA/Narrator and automated axe/WCAG checks.
 - Code signing, notarisation, reproducible builds and signed auto-updates (no
   certificates exist here; builds are unsigned).
@@ -76,7 +95,9 @@ Run `cargo test --workspace` to reproduce. Highlights:
   acoustic wake-word model not integrated.
 - OpenCode Code Mode UI flows against a live server beyond status checks were
   not manually exercised in the app (client protocol verified with mocks and
-  local service status).
+  local service status). The new OpenCode chat/Live provider path WAS exercised
+  against the live local service (provider test, free-model chat reply, planner
+  OCR run, ask_user run) until free-tier quota ran out.
 
 ## Blocked
 

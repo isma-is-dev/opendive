@@ -29,11 +29,18 @@ maintainers.
   pickers, profiles (Offline / Free / Private cloud / Hybrid), and a model
   registry with capability-aware routing.
 - **Live Mode (computer use):** deterministic native actions first (open apps,
-  windows, file search, system info), then **semantic** accessibility-tree
-  actions (Windows UI Automation: invoke buttons, set fields), and only as a
-  last resort **visual** actions (screenshot, OCR, coordinate grounding).
+  windows, file search, system info, move the mouse pointer, read the screen),
+  then **semantic** accessibility-tree actions (Windows UI Automation: invoke
+  buttons, set fields), and only as a last resort **visual** actions
+  (screenshot, built-in Windows OCR, coordinate grounding). While a task runs,
+  a transparent click-through **HUD** draws a visible agent cursor, an action
+  caption with the outcome, click ripples and drag trails on the right monitor.
+  When the planner needs a clarification it shows a **floating question next
+  to the cursor** and waits for a short **spoken answer** through Hex (or a
+  typed answer via `answer_live_question`), then continues the same task.
   Every action goes through policy, specific confirmations and freshness
-  checks; stale clicks are rejected.
+  checks; stale clicks are rejected and semantically-unchanged screens are
+  re-observed right before execution so slow models still work.
 - **Voice Mode:** local voice activity detection, streaming partial
   transcripts, push-to-talk and hands-free modes, spoken responses with
   barge-in, and a **local emergency stop** ("para", "detente", "cancela",
@@ -93,8 +100,15 @@ The **Models** settings page lets you add provider instances. Out of the box:
   provider config, never logged.
 - **Free models in OpenCode** (`opencode/*-free`, e.g.
   `opencode/deepseek-v4.1-flash-free`, `opencode/muse-ember-1.1-free`) are
-  included in the built-in catalog when you connect an OpenCode provider —
-  their availability can change over time.
+  included in the built-in catalog and discovered live from the local OpenCode
+  V2 service. The **OpenCode** provider can power both chat and Live Mode's
+  planner: each request creates a temporary session bound to the selected
+  model with **all OpenCode-native tools denied** (shell/file/browser tools can
+  never run behind OpenDive's permission engine), bridges OpenDive's own
+  planner tools through a strict JSON protocol, streams text deltas and
+  deletes the session afterwards. Free-tier quota is controlled by OpenCode
+  and can be rate-limited ("Free usage limit reached"); availability and limits
+  can change without notice.
 
 Example fully-local setup:
 ```powershell
@@ -111,8 +125,14 @@ cargo run -p opendive-cli -- chat -m ollama/qwen2.5vl:7b "Hello, local world"
 - **Speech input:** point OpenDive at a local OpenAI-compatible
   `/v1/audio/transcriptions` endpoint (whisper.cpp server, faster-whisper
   server, speaches), or install `whisper-cli` from whisper.cpp together with a
-  GGML model. Hex (anomalyco/hex) can be used as a local speech service when
-  you configure its endpoint.
+  GGML model.
+- **Hex microphone (composer + Live questions):** if [Hex](https://anoma.ly/hex/)
+  is installed, OpenDive discovers its local API automatically
+  (`local-api.json`, no endpoint to configure) and starts Hex if it is closed.
+  The composer microphone runs a Hex dictation session with live partials;
+  Live Mode's `ask_user` tool shows the question next to the agent cursor,
+  listens for a short 6-second voice window, auto-finishes the Hex capture and
+  feeds the transcript back to the planner. No audio is stored.
 - Raw audio is never stored; emergency voice phrases cancel locally before any
   model is consulted.
 
@@ -161,12 +181,17 @@ See [SECURITY.md](SECURITY.md), [PRIVACY.md](PRIVACY.md) and
 - Full Live/Guide end-to-end validation against real third-party apps and
   virtual machines (OSWorld / WindowsAgentArena) is pending; the executor,
   planner, policy engine and Windows backend have automated tests.
-- Visual grounding/OCR require an external engine (Tesseract or a
-  vision-capable local model); the built-in Windows OCR adapter is
-  experimental.
-- Voice streaming uses chunked re-transcription over HTTP/CLI engines rather
-  than a native streaming ASR library; latency depends on the engine. Hex
-  integration is adapter-level and experimental.
+- OCR uses Tesseract when installed, otherwise the built-in Windows OCR
+  (`Windows.Media.Ocr`), verified on Windows 11; recognition quality depends on
+  the installed OCR language packs and no per-word confidence is reported.
+  Visual grounding for custom-drawn UIs still needs a vision-capable model.
+- Voice Mode streaming uses chunked re-transcription over HTTP/CLI engines
+  rather than a native streaming ASR library; latency depends on the engine.
+  Hex composer dictation and the Live `ask_user` spoken window were verified
+  against a local Hex 3.8.1 install; Hex's capture API has no end-of-turn
+  detection of its own, so spoken questions use a fixed short 6 s window
+  (partials can end it earlier) and Hex partials are optional depending on GPU
+  streaming.
 - Releases are currently **unsigned**; no auto-update is enabled. Do not
   assume notarisation or code-signing that has not been performed.
 - Benchmarks measure this app's own operations; they are not a claim of
@@ -183,6 +208,8 @@ docs/           Research, architecture/ADRs, security, user guide, accessibility
 tests/          Integration, security, regression and fixture tests
 benchmarks/     Reproducible latency/memory/task benchmarks
 ```
+
+Usage summary (chat, models, Live HUD, spoken questions, Hex): [docs/user-guide/USAGE_SUMMARY.md](docs/user-guide/USAGE_SUMMARY.md).
 
 Workflow and coding rules: [AGENTS.md](AGENTS.md) and
 [CONTRIBUTING.md](CONTRIBUTING.md). Research notes with sources and

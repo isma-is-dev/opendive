@@ -41,10 +41,9 @@
       "id": "opencode",
       "kind": "open_code",
       "name": "OpenCode",
-      "baseUrl": "http://127.0.0.1:4096/v1",
       "local": true,
       "requiresApiKey": false,
-      "notes": "Local OpenCode server endpoint. The free-tier models listed in this catalog are served through OpenCode and are marked local=false at the model level because inference may leave the machine."
+      "notes": "Local OpenCode V2 service (discovered from service.json or OPENCODE_SERVER_URL; fallback http://127.0.0.1:4096). OpenDive chats with OpenCode models through /api/session + /api/event. Free models are zero-input-cost opencode models; inference may leave the machine, so they are marked local=false."
     },
     {
       "id": "opencode_zen",
@@ -349,7 +348,7 @@
       "capabilities": {
         "text": true,
         "streaming": true,
-        "toolCalling": false,
+        "toolCalling": true,
         "vision": false,
         "audioInput": false,
         "audioOutput": false,
@@ -370,7 +369,7 @@
       "capabilities": {
         "text": true,
         "streaming": true,
-        "toolCalling": false,
+        "toolCalling": true,
         "vision": true,
         "audioInput": false,
         "audioOutput": false,
@@ -391,7 +390,7 @@
       "capabilities": {
         "text": true,
         "streaming": true,
-        "toolCalling": false,
+        "toolCalling": true,
         "vision": false,
         "audioInput": false,
         "audioOutput": false,
@@ -412,7 +411,7 @@
       "capabilities": {
         "text": true,
         "streaming": true,
-        "toolCalling": false,
+        "toolCalling": true,
         "vision": false,
         "audioInput": false,
         "audioOutput": false,
@@ -433,7 +432,7 @@
       "capabilities": {
         "text": true,
         "streaming": true,
-        "toolCalling": false,
+        "toolCalling": true,
         "vision": false,
         "audioInput": false,
         "audioOutput": false,

@@ -285,7 +285,9 @@ impl ProviderConfig {
             ProviderKind::OpenRouter => Some("https://openrouter.ai/api/v1".into()),
             ProviderKind::DeepSeek => Some("https://api.deepseek.com/v1".into()),
             ProviderKind::OpenCodeZen => Some("https://opencode.ai/zen/v1".into()),
-            ProviderKind::OpenCode => Some("http://127.0.0.1:4096/v1".into()),
+            // OpenCode V2 is discovered from its service registration or the
+            // OPENCODE_SERVER_URL environment variable, not a fixed /v1 URL.
+            ProviderKind::OpenCode => None,
             ProviderKind::OpenAiCompatible | ProviderKind::Custom => None,
         }
     }
@@ -302,4 +304,19 @@ pub struct ProviderStatus {
     pub reachable: Option<bool>,
     pub models_count: usize,
     pub error: Option<String>,
+    /// Editable provider configuration (non-secret fields) so the UI can
+    /// display and update a provider without wiping its endpoint or key env.
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    pub remote_authorized: Option<bool>,
+    #[serde(default)]
+    pub default_models: Vec<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// True when an API key is stored inline or the named env var is set.
+    #[serde(default)]
+    pub has_api_key: bool,
 }

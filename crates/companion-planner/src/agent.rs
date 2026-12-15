@@ -44,6 +44,19 @@ impl ObservationBundle {
         hex::encode(hasher.finalize())[..16].to_string()
     }
 
+    /// Fingerprint of what the model actually reasons about (active window id
+    /// and observed text/AX/windows), ignoring pixel-level changes such as a
+    /// blinking caret, cursor or clock animation.
+    pub fn semantic_fingerprint(&self) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(self.active_window_id.unwrap_or(0).to_le_bytes());
+        hasher.update(self.active_window_title.as_deref().unwrap_or("").as_bytes());
+        for item in &self.items {
+            hasher.update(item.text.as_bytes());
+        }
+        hex::encode(hasher.finalize())[..16].to_string()
+    }
+
     pub fn to_observations(&self) -> Vec<UntrustedContent> {
         let mut out = Vec::new();
         if let Some(window) = &self.active_window_title {
@@ -92,6 +105,19 @@ pub trait ConfirmationBroker: Send + Sync {
         &self,
         request: ConfirmationRequest,
     ) -> Result<ConfirmationDecision, String>;
+
+    /// Ask the user a short question and wait for their answer (usually a
+    /// short spoken reply captured by the HUD). Frontends that cannot ask
+    /// interactively return an error; the planner reports that to the model
+    /// as a tool error so it can carry on safely.
+    async fn ask_user(
+        &self,
+        question: String,
+        cancel: CancellationToken,
+    ) -> Result<String, String> {
+        let _ = (question, cancel);
+        Err("this frontend does not support interactive questions".into())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -248,6 +274,7 @@ impl AgentPlanner {
         let mut actions_failed: u32 = 0;
         let mut last_attempt_ok: Option<bool> = None;
         let mut steps: u32 = 0;
+        let mut empty_responses: u32 = 0;
 
         loop {
             // ---- Cancellation / emergency check ---------------------------
@@ -351,6 +378,7 @@ impl AgentPlanner {
             };
 
             if !model_turn.text.trim().is_empty() || !model_turn.tool_calls.is_empty() {
+                empty_responses = 0;
                 turns.push(ChatTurn::Assistant {
                     content: model_turn.text.clone(),
                     tool_calls: model_turn.tool_calls.clone(),
@@ -361,6 +389,16 @@ impl AgentPlanner {
             if model_turn.tool_calls.is_empty() {
                 let summary = model_turn.text.trim().to_string();
                 if summary.is_empty() {
+                    // Free/flaky models occasionally return an empty turn.
+                    // Nudge them once or twice before giving up.
+                    if empty_responses < 2 {
+                        empty_responses += 1;
+                        turns.push(ChatTurn::User {
+                            content: "Your previous reply was empty. Reply now with exactly one tool call JSON object ({\"tool\":\"...\",\"arguments\":{...}}) or a short final answer to the user's objective.".into(),
+                            images: Vec::new(),
+                        });
+                        continue;
+                    }
                     return self
                         .fail_task(
                             &task,
@@ -397,7 +435,6 @@ impl AgentPlanner {
 
             // ---- Process tool calls ---------------------------------------
             let mut finished: Option<TaskRunOutcome> = None;
-            let mut asked_user: Option<String> = None;
             let calls = model_turn.tool_calls.clone();
             for (call_index, call) in calls.iter().enumerate() {
                 if call_index >= self.config.max_tool_calls_per_step {
@@ -420,8 +457,29 @@ impl AgentPlanner {
                         });
                     }
                     ToolCallOutcome::AskUser { question } => {
-                        asked_user = Some(question);
-                        break;
+                        // Ask a short spoken question through the HUD and wait
+                        // for the user's reply, then keep the same task going.
+                        let content = match self
+                            .confirmations
+                            .ask_user(question.clone(), cancel.clone())
+                            .await
+                        {
+                            Ok(answer) => format!(
+                                "The user answered (trusted, short reply): {}",
+                                answer.trim()
+                            ),
+                            Err(err) => {
+                                if cancel.is_cancelled() || self.emergency.is_triggered() {
+                                    break;
+                                }
+                                format!("ERROR: could not get an answer from the user: {err}")
+                            }
+                        };
+                        turns.push(ChatTurn::Tool {
+                            tool_call_id: call.id.clone(),
+                            name: "ask_user".into(),
+                            content,
+                        });
                     }
                     ToolCallOutcome::Finish { summary, success } => {
                         let last_failed = last_attempt_ok == Some(false);
@@ -539,16 +597,6 @@ impl AgentPlanner {
             }
 
             if let Some(outcome) = finished {
-                self.finish_events(&task_id, &outcome);
-                return outcome;
-            }
-            if let Some(question) = asked_user {
-                // Pause the task until the user answers; the runtime decides
-                // whether to resume the same task or start a new one.
-                if task.state().await == TaskState::Planning {
-                    let _ = task.transition(TaskTransition::Pause).await;
-                }
-                let outcome = TaskRunOutcome::NeedsInput { question };
                 self.finish_events(&task_id, &outcome);
                 return outcome;
             }
@@ -720,50 +768,83 @@ impl AgentPlanner {
             }
         }
 
-        // Build the envelope bound to the current task generation.
-        let generation = task.generation().await;
+        // Build the envelope bound to the current task generation. The model
+        // may take many seconds to answer, during which pixel-only changes
+        // (caret, cursor, animations) happen all the time. For actions that
+        // need a fresh context, re-observe right before executing: when the
+        // semantic observation (window + AX text + window list) is unchanged,
+        // bind the action to the fresh token; when it changed, keep the old
+        // token so the executor rejects the stale action.
         let fresh = requires_fresh_context(action);
-        let target_window = match action {
-            Action::Click { .. }
-            | Action::TypeText { .. }
-            | Action::PressKeys { .. }
-            | Action::Scroll { .. }
-            | Action::Drag { .. } => bundle.active_window_id,
-            Action::InvokeElement { window_id, .. }
-            | Action::SetElementValue { window_id, .. }
-            | Action::FocusElement { window_id, .. }
-            | Action::MoveWindow { window_id, .. }
-            | Action::MinimizeWindow { window_id }
-            | Action::MaximizeWindow { window_id }
-            | Action::CloseWindow { window_id }
-            | Action::FocusWindow { window_id } => Some(*window_id),
-            _ => None,
-        };
-        let envelope = ActionEnvelope {
-            action_id: companion_protocol::new_id("act"),
-            task_id: task_id.to_string(),
-            generation,
-            issued_at_unix_ms: now_unix_ms(),
-            action: action.clone(),
-            observation: if fresh { bundle.token.clone() } else { None },
-            expected_window_id: if fresh {
-                target_window.or(bundle.active_window_id)
-            } else {
-                None
-            },
-        };
-
-        let outcome = self
-            .executor
-            .execute(
-                ctx,
-                &envelope,
-                ExecuteOptions {
-                    timeout_ms: 15_000,
-                    cancel: Some(cancel.child_token()),
+        let old_semantic = bundle.semantic_fingerprint();
+        let mut outcome = None;
+        for attempt in 0..3 {
+            let generation = task.generation().await;
+            let mut bound = bundle.clone();
+            let mut refreshed = false;
+            if fresh {
+                if let Ok(re_observed) = self.observations.observe(task_id, generation, true).await
+                {
+                    if re_observed.semantic_fingerprint() == old_semantic {
+                        bound = re_observed;
+                        refreshed = true;
+                    }
+                }
+            }
+            let target_window = match action {
+                Action::Click { .. }
+                | Action::TypeText { .. }
+                | Action::PressKeys { .. }
+                | Action::Scroll { .. }
+                | Action::Drag { .. } => bound.active_window_id,
+                Action::InvokeElement { window_id, .. }
+                | Action::SetElementValue { window_id, .. }
+                | Action::FocusElement { window_id, .. }
+                | Action::MoveWindow { window_id, .. }
+                | Action::MinimizeWindow { window_id }
+                | Action::MaximizeWindow { window_id }
+                | Action::CloseWindow { window_id }
+                | Action::FocusWindow { window_id } => Some(*window_id),
+                _ => None,
+            };
+            let envelope = ActionEnvelope {
+                action_id: companion_protocol::new_id("act"),
+                task_id: task_id.to_string(),
+                generation,
+                issued_at_unix_ms: now_unix_ms(),
+                action: action.clone(),
+                observation: if fresh { bound.token.clone() } else { None },
+                expected_window_id: if fresh {
+                    target_window.or(bound.active_window_id)
+                } else {
+                    None
                 },
-            )
-            .await;
+            };
+            let result = self
+                .executor
+                .execute(
+                    ctx,
+                    &envelope,
+                    ExecuteOptions {
+                        timeout_ms: 15_000,
+                        cancel: Some(cancel.child_token()),
+                        pacing_ms: 160,
+                    },
+                )
+                .await;
+            let stale = matches!(
+                result.status,
+                companion_computer::ExecutionStatus::StaleObservation { .. }
+            );
+            let retry = stale && fresh && refreshed && attempt < 2;
+            outcome = Some(result);
+            if retry {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                continue;
+            }
+            break;
+        }
+        let outcome = outcome.expect("execution loop runs at least once");
 
         // Transition Executing -> Verifying -> Observing/Planning.
         if task.state().await == TaskState::Executing {

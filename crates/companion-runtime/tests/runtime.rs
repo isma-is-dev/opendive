@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use companion_computer::testing::MockPlatform;
+use companion_models::ModelProvider;
 use companion_platform::PlatformBackend;
 use companion_protocol::EventEnvelope;
 use companion_protocol::{
@@ -18,6 +20,7 @@ use companion_runtime::{
     ChatSendRequest, Companion, CompanionConfig, ExecutionSettingsPatch, OpenCodeConnectRequest,
     SettingsPatch, VoiceTurnResult,
 };
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 #[derive(Clone)]
@@ -1013,4 +1016,421 @@ async fn default_config_catalog_is_offline_safe() {
         error: None,
     };
     let _: Option<ConfirmationRequest> = None;
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode V2 provider and Hex dictation (mock local services)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct MockV2 {
+    prompts: Arc<Mutex<Vec<Value>>>,
+    creates: Arc<Mutex<Vec<Value>>>,
+    deletes: Arc<AtomicUsize>,
+    notify: Arc<tokio::sync::broadcast::Sender<()>>,
+    reply: String,
+}
+
+impl MockV2 {
+    async fn start() -> (Self, String) {
+        Self::start_with("Hello").await
+    }
+
+    async fn start_with(reply: &str) -> (Self, String) {
+        let (notify, _) = tokio::sync::broadcast::channel(16);
+        let state = Self {
+            prompts: Arc::new(Mutex::new(Vec::new())),
+            creates: Arc::new(Mutex::new(Vec::new())),
+            deletes: Arc::new(AtomicUsize::new(0)),
+            notify: Arc::new(notify),
+            reply: reply.to_string(),
+        };
+        let app = Router::new()
+            .route("/api/info", get(mock_v2_info))
+            .route("/api/model", get(mock_v2_models))
+            .route("/api/session", post(mock_v2_create))
+            .route(
+                "/api/session/ses_mock",
+                axum::routing::delete(mock_v2_delete),
+            )
+            .route("/api/session/ses_mock/prompt", post(mock_v2_prompt))
+            .route("/api/event", get(mock_v2_events))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (state, format!("http://{addr}"))
+    }
+}
+
+async fn mock_v2_info() -> Json<Value> {
+    Json(json!({ "healthy": true, "version": "2.4.1-mock" }))
+}
+
+async fn mock_v2_models() -> Json<Value> {
+    Json(json!({
+        "models": [{
+            "providerID": "opencode",
+            "modelID": "mock-free",
+            "name": "Mock Free",
+            "variants": ["max"],
+            "capabilities": { "tools": true },
+            "limit": { "context": 8192 }
+        }]
+    }))
+}
+
+async fn mock_v2_create(State(st): State<MockV2>, Json(body): Json<Value>) -> Json<Value> {
+    st.creates.lock().unwrap().push(body);
+    Json(json!({ "id": "ses_mock" }))
+}
+
+async fn mock_v2_delete(State(st): State<MockV2>) -> Json<Value> {
+    st.deletes.fetch_add(1, Ordering::SeqCst);
+    Json(json!({}))
+}
+
+async fn mock_v2_prompt(State(st): State<MockV2>, Json(body): Json<Value>) -> Json<Value> {
+    st.prompts.lock().unwrap().push(body);
+    let _ = st.notify.send(());
+    Json(json!({ "queued": true }))
+}
+
+async fn mock_v2_events(State(st): State<MockV2>) -> Response {
+    let mut rx = st.notify.subscribe();
+    let reply = st.reply.clone();
+    let stream = futures_util::stream::once(async move {
+        let _ = rx.recv().await;
+        let events = [
+            json!({"type": "session.text.delta", "data": {"sessionID": "ses_mock", "delta": reply}}),
+            json!({"type": "session.execution.succeeded", "data": {"sessionID": "ses_mock"}}),
+        ];
+        let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+        Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(body))
+    });
+    Response::builder()
+        .status(200)
+        .header("content-type", "text/event-stream")
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn opencode_provider_discovers_free_models_streams_chat_and_respects_offline() {
+    let (v2, base_url) = MockV2::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let companion = Companion::open_with_backend(
+        Some(dir.path().to_path_buf()),
+        Some(Arc::new(MockPlatform::new())),
+    )
+    .unwrap();
+    companion
+        .save_provider(ProviderConfig {
+            id: "opencode".into(),
+            kind: ProviderKind::OpenCode,
+            name: "OpenCode mock".into(),
+            base_url: Some(base_url.clone()),
+            api_key_env: None,
+            api_key: None,
+            enabled: true,
+            default_models: vec![],
+            local: None,
+            default_model: None,
+            headers: Default::default(),
+            remote_authorized: Some(true),
+        })
+        .unwrap();
+    let status = companion.test_provider("opencode").await.unwrap();
+    assert_eq!(status.reachable, Some(true), "status: {status:?}");
+    assert!(
+        status.models_count >= 2,
+        "base model + #max variant: {status:?}"
+    );
+    assert_eq!(status.base_url.as_deref(), Some(base_url.as_str()));
+
+    let models = companion.list_models(true).await;
+    let base = models
+        .iter()
+        .find(|m| m.reference.provider == "opencode" && m.reference.model == "mock-free")
+        .expect("mock-free model should be discovered");
+    assert_eq!(base.free, Some(true));
+    assert!(
+        !base.local,
+        "cloud models fronted by the local OpenCode service must not be marked local"
+    );
+    assert!(
+        base.capabilities.tool_calling,
+        "OpenCode provider now bridges tools via JSON text"
+    );
+    assert!(models
+        .iter()
+        .any(|m| m.reference.provider == "opencode" && m.reference.model == "mock-free#max"));
+
+    companion
+        .update_settings(SettingsPatch {
+            execution: Some(ExecutionSettingsPatch {
+                profile: Some(ExecutionProfile::Free),
+                default_model: Some(Some("opencode/mock-free".into())),
+                ..Default::default()
+            }),
+            voice: None,
+        })
+        .unwrap();
+    let mut rx = companion.events().subscribe();
+    companion
+        .send_chat(ChatSendRequest {
+            session_id: None,
+            content: "Hi".into(),
+            attachments: vec![],
+            model: Some(companion_protocol::ModelRef::new("opencode", "mock-free")),
+            ephemeral: true,
+        })
+        .await
+        .unwrap();
+    let completed = wait_for(&mut rx, 5_000, |ev| {
+        matches!(ev, CompanionEvent::MessageCompleted { .. })
+    })
+    .await
+    .expect("message completed");
+    match completed {
+        CompanionEvent::MessageCompleted { content, .. } => assert_eq!(content, "Hello"),
+        other => panic!("unexpected event {other:?}"),
+    }
+    {
+        let prompts = v2.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        let prompt_text = prompts[0]["text"].as_str().unwrap_or("");
+        assert!(prompt_text.contains("User:\nHi"), "prompt: {prompt_text}");
+        assert_eq!(prompts[0]["model"]["providerID"], "opencode");
+        assert_eq!(prompts[0]["model"]["id"], "mock-free");
+    }
+    for _ in 0..30 {
+        if v2.deletes.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    {
+        let creates = v2.creates.lock().unwrap();
+        assert_eq!(creates.len(), 1);
+        assert_eq!(creates[0]["model"]["id"], "mock-free");
+        assert_eq!(creates[0]["model"]["providerID"], "opencode");
+        assert_eq!(creates[0]["permissions"][0]["action"], "*");
+        assert_eq!(creates[0]["permissions"][0]["resource"], "*");
+        assert_eq!(creates[0]["permissions"][0]["effect"], "deny");
+    }
+    assert!(
+        v2.deletes.load(Ordering::SeqCst) >= 1,
+        "the temporary OpenCode session must be deleted"
+    );
+
+    // Offline forbids remote inference even through the loopback OpenCode service.
+    companion
+        .update_settings(SettingsPatch {
+            execution: Some(ExecutionSettingsPatch {
+                profile: Some(ExecutionProfile::Offline),
+                ..Default::default()
+            }),
+            voice: None,
+        })
+        .unwrap();
+    let err = companion
+        .send_chat(ChatSendRequest {
+            session_id: None,
+            content: "blocked".into(),
+            attachments: vec![],
+            model: Some(companion_protocol::ModelRef::new("opencode", "mock-free")),
+            ephemeral: true,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().to_lowercase().contains("offline"),
+        "error: {err}"
+    );
+    assert_eq!(
+        v2.prompts.lock().unwrap().len(),
+        1,
+        "no prompt may reach OpenCode under the Offline profile"
+    );
+}
+
+#[tokio::test]
+async fn save_provider_preserves_inline_key_and_discovered_defaults() {
+    let h = harness(vec![]).await;
+    let mut first = mock_provider(&h.llm.base_url);
+    first.api_key = Some("sk-secret-test".into());
+    first.default_models = vec!["mock-local".into()];
+    first.headers.insert("x-custom".into(), "1".into());
+    let saved = h.companion.save_provider(first).unwrap();
+    assert!(saved.has_api_key);
+    assert_eq!(saved.default_models, vec!["mock-local".to_string()]);
+    assert_eq!(saved.base_url.as_deref(), Some(h.llm.base_url.as_str()));
+
+    // A later UI save with a blank key field and no default lists must not wipe them.
+    let mut second = mock_provider(&h.llm.base_url);
+    second.name = "Renamed".into();
+    second.api_key = None;
+    second.headers.clear();
+    second.default_models.clear();
+    let saved = h.companion.save_provider(second).unwrap();
+    assert_eq!(saved.name, "Renamed");
+    assert!(
+        saved.has_api_key,
+        "inline key must survive a partial UI save"
+    );
+    assert_eq!(saved.default_models, vec!["mock-local".to_string()]);
+    let tested = h.companion.test_provider("mockllm").await.unwrap();
+    assert_eq!(tested.reachable, Some(true));
+}
+
+async fn mock_hex_caps() -> Json<Value> {
+    Json(json!({ "serviceCapture": true, "dictationPartials": true }))
+}
+async fn mock_hex_start() -> Json<Value> {
+    Json(json!({ "id": 7, "ownerToken": "owner-token" }))
+}
+async fn mock_hex_partials() -> Response {
+    let body = "data: {\"stable\":\"hola\",\"tentative\":\" mundo\"}\n\n".to_string();
+    let stream = futures_util::stream::once(async move {
+        Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(body))
+    });
+    Response::builder()
+        .status(200)
+        .header("content-type", "text/event-stream")
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap()
+}
+async fn mock_hex_ok() -> Json<Value> {
+    Json(json!({}))
+}
+async fn mock_hex_finish() -> Json<Value> {
+    Json(json!({ "transcript": "hola mundo" }))
+}
+
+#[tokio::test]
+async fn hex_dictation_streams_partials_and_finishes_through_local_api() {
+    let app = Router::new()
+        .route("/capabilities", get(mock_hex_caps))
+        .route("/dictations", post(mock_hex_start))
+        .route("/dictations/7/partials", get(mock_hex_partials))
+        .route("/dictations/7/heartbeat", post(mock_hex_ok))
+        .route("/dictations/7/finish", post(mock_hex_finish))
+        .route("/dictations/7/cancel", post(mock_hex_ok));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let discovery_dir = tempfile::tempdir().unwrap();
+    let discovery = discovery_dir.path().join("local-api.json");
+    std::fs::write(
+        &discovery,
+        json!({ "port": addr.port(), "token": "hex-test-token" }).to_string(),
+    )
+    .unwrap();
+    std::env::set_var("SEER_HEX", &discovery);
+
+    let dir = tempfile::tempdir().unwrap();
+    let companion = Companion::open_with_backend(
+        Some(dir.path().to_path_buf()),
+        Some(Arc::new(MockPlatform::new())),
+    )
+    .unwrap();
+    let status = companion.hex_status().await;
+    assert!(
+        status.running && status.available && status.partials,
+        "status: {status:?}"
+    );
+
+    let mut rx = companion.events().subscribe();
+    companion.dictation_start().await.unwrap();
+    let partial = wait_for(&mut rx, 3_000, |ev| {
+        matches!(ev, CompanionEvent::Dictation { active: true, partial, .. } if partial == "hola mundo")
+    })
+    .await
+    .expect("partial dictation event");
+    assert!(matches!(partial, CompanionEvent::Dictation { .. }));
+    let transcript = companion.dictation_stop().await.unwrap();
+    assert_eq!(transcript, "hola mundo");
+    let final_ev = wait_for(&mut rx, 2_000, |ev| {
+        matches!(ev, CompanionEvent::Dictation { active: false, final_text: Some(text), .. } if text == "hola mundo")
+    })
+    .await;
+    assert!(final_ev.is_some(), "final dictation event expected");
+    companion.dictation_cancel().await.unwrap();
+    std::env::remove_var("SEER_HEX");
+}
+
+#[tokio::test]
+async fn opencode_provider_bridges_tool_calls_from_text_protocol() {
+    let (v2, base_url) = MockV2::start_with(
+        "\u{0060}\u{0060}\u{0060}json\n{\"tool\":\"ask_user\",\"arguments\":{\"question\":\"¿Cuál?\"}}\n\u{0060}\u{0060}\u{0060}",
+    )
+    .await;
+    let provider = companion_opencode::OpenCodeProvider::new(
+        "opencode",
+        companion_opencode::OpenCodeClient::new(base_url),
+        true,
+    );
+    let request = companion_models::ChatRequest {
+        model: "mock-free".into(),
+        turns: vec![
+            companion_models::ChatTurn::System {
+                content: "You are a planner.".into(),
+            },
+            companion_models::ChatTurn::User {
+                content: "Elige carpeta".into(),
+                images: vec![],
+            },
+        ],
+        tools: vec![companion_models::ToolSpec::new(
+            "ask_user",
+            "Ask a short question",
+            json!({"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}),
+        )],
+        temperature: None,
+        max_tokens: None,
+        stream: true,
+    };
+    let mut stream = provider
+        .chat_stream(request, tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap();
+    let mut text = String::new();
+    let mut calls = Vec::new();
+    let mut saw_done = false;
+    while let Some(item) = stream.next().await {
+        match item.unwrap() {
+            companion_models::StreamEvent::TextDelta(delta) => text.push_str(&delta),
+            companion_models::StreamEvent::ToolCallComplete(call) => calls.push(call),
+            companion_models::StreamEvent::Done { .. } => {
+                saw_done = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_done);
+    assert!(
+        text.trim().is_empty(),
+        "raw tool JSON must not leak as chat text: {text}"
+    );
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "ask_user");
+    assert_eq!(calls[0].arguments["question"], "¿Cuál?");
+    let prompts = v2.prompts.lock().unwrap().clone();
+    let prompt_text = prompts[0]["text"].as_str().unwrap_or("");
+    assert!(
+        prompt_text.contains("TOOL CALL PROTOCOL"),
+        "prompt: {prompt_text}"
+    );
+    assert!(prompt_text.contains("- ask_user: Ask a short question"));
+    {
+        let creates = v2.creates.lock().unwrap();
+        assert_eq!(creates[0]["permissions"][0]["effect"], "deny");
+        assert_eq!(creates[0]["model"]["id"], "mock-free");
+    }
 }

@@ -194,6 +194,9 @@ impl ExecuteOutcome {
 pub struct ExecuteOptions {
     pub timeout_ms: u64,
     pub cancel: Option<CancellationToken>,
+    /// Short deliberate pause before modifying actions so the Live Mode HUD
+    /// (agent cursor) is visible and followable. 0 disables pacing (tests).
+    pub pacing_ms: u64,
 }
 
 impl Default for ExecuteOptions {
@@ -201,7 +204,58 @@ impl Default for ExecuteOptions {
         Self {
             timeout_ms: 15_000,
             cancel: None,
+            pacing_ms: 0,
         }
+    }
+}
+
+/// Human-visible cursor metadata for an action: (kind, x, y, to_x, to_y).
+fn cursor_info(
+    action: &Action,
+) -> (
+    &'static str,
+    Option<i32>,
+    Option<i32>,
+    Option<i32>,
+    Option<i32>,
+) {
+    match action {
+        Action::Click { x, y, .. } => ("click", Some(*x), Some(*y), None, None),
+        Action::MovePointer { x, y } => ("move", Some(*x), Some(*y), None, None),
+        Action::Drag {
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+        } => (
+            "drag",
+            Some(*from_x),
+            Some(*from_y),
+            Some(*to_x),
+            Some(*to_y),
+        ),
+        Action::TypeText { .. } => ("type", None, None, None, None),
+        Action::PressKeys { .. } => ("keys", None, None, None, None),
+        Action::Scroll { x, y, .. } => ("scroll", *x, *y, None, None),
+        Action::InvokeElement { .. }
+        | Action::SetElementValue { .. }
+        | Action::FocusElement { .. } => ("element", None, None, None, None),
+        Action::OpenApplication { .. } => ("open_app", None, None, None, None),
+        Action::OpenPath { .. } => ("open_path", None, None, None, None),
+        Action::FocusWindow { .. } => ("focus_window", None, None, None, None),
+        Action::MoveWindow { .. } => ("move_window", None, None, None, None),
+        Action::MinimizeWindow { .. }
+        | Action::MaximizeWindow { .. }
+        | Action::CloseWindow { .. } => ("window", None, None, None, None),
+        Action::CaptureScreen { .. } | Action::OcrScreen { .. } => {
+            ("observe", None, None, None, None)
+        }
+        Action::ReadAccessibilityTree { .. } => ("read_ui", None, None, None, None),
+        Action::SearchFiles { .. } => ("search", None, None, None, None),
+        Action::WriteClipboard { .. } => ("clipboard", None, None, None, None),
+        Action::Speak { .. } => ("speak", None, None, None, None),
+        Action::Guide { .. } => ("guide", None, None, None, None),
+        _ => ("action", None, None, None, None),
     }
 }
 
@@ -544,6 +598,51 @@ impl Executor {
                 None,
                 None,
             );
+        }
+
+        // 6b. Publish the visible agent cursor / action caption and give the
+        // user a moment to follow modifying actions on the Live HUD.
+        let (kind, cx, cy, tx, ty) = cursor_info(action);
+        if let Some(bus) = &self.events {
+            bus.publish(CompanionEvent::AgentCursor {
+                active: true,
+                kind: kind.to_string(),
+                label: action.summary(),
+                x: cx,
+                y: cy,
+                to_x: tx,
+                to_y: ty,
+                action_id: Some(envelope.action_id.clone()),
+            });
+        }
+        if options.pacing_ms > 0 && action.risk() != RiskLevel::ReadOnly {
+            let delay = std::time::Duration::from_millis(options.pacing_ms.min(2_000));
+            match &options.cancel {
+                Some(cancel) => {
+                    let _ = tokio::time::timeout(delay, cancel.cancelled()).await;
+                }
+                None => tokio::time::sleep(delay).await,
+            }
+            if options
+                .cancel
+                .as_ref()
+                .map(|c| c.is_cancelled())
+                .unwrap_or(false)
+                || self.emergency.is_triggered()
+            {
+                let reason = "cancelled before execution".to_string();
+                return finish(
+                    ExecutionStatus::Cancelled {
+                        reason: reason.clone(),
+                    },
+                    false,
+                    reason,
+                    serde_json::Value::Null,
+                    false,
+                    None,
+                    None,
+                );
+            }
         }
 
         // 7. Execute with timeout, cancellation and emergency pre-emption.

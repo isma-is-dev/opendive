@@ -40,11 +40,15 @@ Open Settings → General → Execution profile (or edit the config file; run
 4. Click *Test* to discover installed models and pick one.
 
 **Free models via OpenCode provider:**
-- Add an OpenAI-compatible provider pointing at your configured endpoint (or
-  run `opencode serve` and enable the OpenCode provider). OpenDive's built-in
-  catalog lists free OpenCode models (`opencode/*-free`); availability can
-  change, and the router falls back to another configured model with a clear
-  message when one disappears.
+- The **OpenCode** provider is enabled by default and discovers the local
+  OpenCode V2 service automatically (`service.json`, `OPENCODE_SERVER_URL` or
+  `http://127.0.0.1:4096`). In Settings  Models click **Test** on OpenCode; it
+  lists the discovered free models (`opencode/*-free`) and selects one
+  automatically when no default model is set. OpenCode sessions created by
+  OpenDive bind the chosen model and deny all OpenCode-native tools, so the
+  model cannot run shell/file/browser tools outside OpenDive's permissions.
+  Free-tier quota is controlled by OpenCode and may return "Free usage limit
+  reached"; switch models or configure another provider in that case.
 
 **Remote provider:** add the provider (e.g. OpenRouter, DeepSeek, OpenAI,
 Anthropic), set its API key in the environment variable named in the config
@@ -64,7 +68,9 @@ These run locally in milliseconds:
 - "Abre Firefox" / "Open notepad"
 - "Busca mi currículum en Descargas" / "Find report.pdf in downloads"
 - "¿Qué ventanas tengo abiertas?" / "List open windows"
-- "Lee lo que aparece en pantalla" / "Read the screen" (requires OCR/accessibility)
+- "Lee lo que aparece en pantalla" / "Read the screen" (Tesseract or built-in Windows OCR)
+- "Mueve el ratón a 600,400" / "Move the pointer to 600,400" (moves the visible
+  pointer with the HUD cursor and ripple)
 - "Maximiza esta ventana" / "Cambia el tamaño de esta ventana a 800x600"
 - "Cuánta memoria tengo" / "Lee el portapapeles"
 
@@ -76,7 +82,19 @@ actions, then visual actions. If the screen or foreground window changes after
 planning, the action is rejected and re-observed instead of clicking blindly.
 Press **Esc / emergency shortcut** or say "para"/"stop" to stop immediately.
 
+While a task runs, a transparent HUD shows the agent cursor, an action caption
+with ✓/✗ and ripples/trails on the monitor where the action happens. If the
+planner calls `ask_user`, a floating question appears next to the cursor and
+OpenDive listens for a short spoken answer through Hex for up to 6 seconds,
+then continues the task with that answer.
+
 ## 7. Voice
+
+**Composer microphone (Hex):** click the mic button in the chat composer (or
+overlay). If Hex is installed, OpenDive starts it when needed, streams partial
+text into the composer and inserts the final transcript when you click the mic
+again. The same local Hex service captures short spoken answers to Live Mode
+questions.
 
 Open Voice, pick microphone/input language, push-to-talk or hands-free.
 Windows SAPI speaks out of the box. For local speech recognition configure an

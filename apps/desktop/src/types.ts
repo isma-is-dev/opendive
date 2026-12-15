@@ -21,6 +21,12 @@ export interface ProviderConfig {
 export interface ProviderStatus {
   id: string; kind: string; name: string; enabled: boolean; local: boolean;
   reachable?: boolean | null; modelsCount: number; error?: string | null;
+  baseUrl?: string | null; apiKeyEnv?: string | null; remoteAuthorized?: boolean | null;
+  defaultModels?: string[]; defaultModel?: string | null; hasApiKey?: boolean;
+}
+export interface HexStatus {
+  available: boolean; running: boolean; installed: boolean;
+  version?: string | null; model?: string | null; partials: boolean; capture: boolean; detail: string;
 }
 export interface ChatMessage {
   id: string; role: "system" | "user" | "assistant" | "tool"; content: string;
@@ -111,7 +117,7 @@ export interface AppSnapshot {
   settings: SettingsSnapshot; session?: SessionDetail | null; sessions: SessionSummary[];
   models: ModelInfo[]; providers: ProviderStatus[]; platform: PlatformCapabilities;
   permissions: PermissionGrant[]; pendingConfirmations: ConfirmationRequest[];
-  activeTask?: TaskInfo | null; guide?: GuideSession | null; opencode: OpenCodeStatus;
+  activeTask?: TaskInfo | null; guide?: GuideSession | null; opencode: OpenCodeStatus; hex: HexStatus;
   emergencyActive: boolean; voice: { state: string; listening: boolean; partial: string; lastTranscript: string };
   version: string; hotkeyRegistered: boolean; hotkeyError?: string | null;
 }

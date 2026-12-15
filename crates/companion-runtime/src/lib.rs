@@ -7,6 +7,8 @@
 //! this facade never calls the platform backend for mutable actions directly.
 
 pub mod config;
+mod dictation;
+mod hex;
 mod live;
 mod opencode_bridge;
 mod voice_bridge;
@@ -16,6 +18,7 @@ pub use config::{
     resolve_base_dir, CompanionConfig, ExecutionSettings, ExecutionSettingsPatch, SettingsPatch,
     VoiceSettings, VoiceSettingsPatch, DEFAULT_HOTKEY, VERSION,
 };
+pub use hex::HexStatus;
 pub use live::{DoctorCheck, DoctorReport, DoctorVoiceStatus, LiveStartInfo};
 pub use opencode_bridge::{OpenCodeConnectRequest, OpenCodePromptInput, OpenCodeStatus};
 pub use voice_bridge::{VoiceDevice, VoiceDevices, VoiceTurnResult};
@@ -161,6 +164,16 @@ pub(crate) struct PendingConfirmation {
 #[derive(Default)]
 pub(crate) struct RuntimeBroker {
     pub pending: Mutex<HashMap<ConfirmationId, PendingConfirmation>>,
+    /// Active Live ask_user question waiting for a typed answer.
+    pub question_answer: StdMutex<Option<(String, oneshot::Sender<String>)>>,
+    /// Weak handle to the owning runtime, used for voice questions.
+    pub owner: StdMutex<Weak<Companion>>,
+}
+
+impl RuntimeBroker {
+    pub(crate) fn set_owner(&self, owner: Weak<Companion>) {
+        *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = owner;
+    }
 }
 
 #[async_trait]
@@ -191,6 +204,25 @@ impl ConfirmationBroker for RuntimeBroker {
                 Err("confirmation was cancelled or timed out".into())
             }
         }
+    }
+
+    async fn ask_user(
+        &self,
+        question: String,
+        cancel: CancellationToken,
+    ) -> Result<String, String> {
+        let Some(companion) = self
+            .owner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+        else {
+            return Err("runtime is not available for interactive questions".into());
+        };
+        companion
+            .ask_user_voice(question, cancel)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -268,6 +300,7 @@ pub struct Companion {
     pub(crate) guide_engine_monitors: RwLock<Vec<companion_protocol::MonitorInfo>>,
     pub(crate) opencode: Mutex<OpenCodeState>,
     pub(crate) voice: Mutex<voice_bridge::VoiceRuntime>,
+    pub(crate) dictation: Mutex<dictation::DictationState>,
     pub(crate) plugins: RwLock<(
         PluginRegistry,
         Vec<(PathBuf, companion_plugins::PluginError)>,
@@ -304,6 +337,67 @@ fn default_backend() -> Arc<dyn PlatformBackend> {
     }
 }
 
+/// Build an OpenCode V2 client from a provider config. The base URL may be
+/// omitted (service discovery / OPENCODE_SERVER_URL / 127.0.0.1:4096); a
+/// trailing `/v1` from older configs is stripped because V2 lives at the root.
+fn build_opencode_client(cfg: &ProviderConfig, offline: bool) -> Result<OpenCodeClient, String> {
+    let discovered = OpenCodeClient::discover();
+    let env_url = std::env::var("OPENCODE_SERVER_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let configured = cfg
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let s = s.trim_end_matches('/');
+            s.strip_suffix("/v1").unwrap_or(s).to_string()
+        });
+    let url = match configured {
+        Some(url) => url,
+        None => match env_url {
+            Some(url) => url.trim_end_matches('/').to_string(),
+            None => discovered
+                .as_ref()
+                .map(|e| e.url.clone())
+                .unwrap_or_else(|| "http://127.0.0.1:4096".into()),
+        },
+    };
+    if offline && !companion_models::url_is_local(&url) {
+        return Err("the Offline profile only allows a local (loopback) OpenCode server".into());
+    }
+    let password = cfg
+        .api_key
+        .clone()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            cfg.api_key_env
+                .as_ref()
+                .and_then(|name| std::env::var(name).ok())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            std::env::var("OPENCODE_PASSWORD")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            discovered
+                .as_ref()
+                .filter(|e| e.url == url)
+                .and_then(|e| e.password.clone())
+        });
+    // If discovery points at a different URL but the configured URL came
+    // from OPENCODE_SERVER_URL, also try any discovered password as a fallback.
+    let password = password.or_else(|| discovered.as_ref().and_then(|e| e.password.clone()));
+    let mut client = OpenCodeClient::new(url);
+    if let Some(pw) = password {
+        client = client.with_password(pw);
+    }
+    Ok(client)
+}
+
 pub(crate) fn build_provider_runtime(config: &CompanionConfig) -> ProviderRuntime {
     let policy = if config.execution.profile.forbids_remote_inference() {
         NetworkPolicy::LocalOnly
@@ -326,6 +420,17 @@ pub(crate) fn build_provider_runtime(config: &CompanionConfig) -> ProviderRuntim
         let built: Result<Arc<dyn ModelProvider>, ProviderError> = match cfg.kind {
             ProviderKind::Anthropic => AnthropicProvider::new(cfg.clone(), policy)
                 .map(|p| Arc::new(p) as Arc<dyn ModelProvider>),
+            ProviderKind::OpenCode => {
+                build_opencode_client(cfg, config.execution.profile.forbids_remote_inference())
+                    .map(|client| {
+                        Arc::new(companion_opencode::OpenCodeProvider::new(
+                            cfg.id.clone(),
+                            client,
+                            true,
+                        )) as Arc<dyn ModelProvider>
+                    })
+                    .map_err(ProviderError::Config)
+            }
             _ => OpenAiCompatibleProvider::new(cfg.clone(), policy)
                 .map(|p| Arc::new(p) as Arc<dyn ModelProvider>),
         };
@@ -401,6 +506,7 @@ impl Companion {
             guide_engine_monitors: RwLock::new(monitors),
             opencode: Mutex::new(OpenCodeState::default()),
             voice: Mutex::new(voice_bridge::VoiceRuntime::default()),
+            dictation: Mutex::new(dictation::DictationState::default()),
             plugins: RwLock::new(plugins),
             ocr,
             live_runs: StdMutex::new(HashMap::new()),
@@ -410,6 +516,7 @@ impl Companion {
             .self_weak
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&companion);
+        companion.broker.set_owner(Arc::downgrade(&companion));
         // Spawn the watcher/logger on the caller's Tokio runtime, or on a
         // small process-wide fallback runtime when opened from a sync context
         // such as the Tauri setup hook on the main thread.
@@ -417,7 +524,8 @@ impl Companion {
             companion.spawn_emergency_watcher();
             companion.spawn_action_logger();
         } else {
-            static FALLBACK_RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+            static FALLBACK_RT: std::sync::OnceLock<tokio::runtime::Runtime> =
+                std::sync::OnceLock::new();
             let rt = FALLBACK_RT.get_or_init(|| {
                 tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
@@ -568,6 +676,18 @@ impl Companion {
                         .filter(|m| m.reference.provider == cfg.id)
                         .count(),
                     error,
+                    base_url: cfg.base_url.clone(),
+                    api_key_env: cfg.api_key_env.clone(),
+                    remote_authorized: cfg.remote_authorized,
+                    default_models: cfg.default_models.clone(),
+                    default_model: cfg.default_model.clone(),
+                    has_api_key: cfg.api_key.as_ref().map(|k| !k.is_empty()).unwrap_or(false)
+                        || cfg
+                            .api_key_env
+                            .as_ref()
+                            .and_then(|name| std::env::var(name).ok())
+                            .map(|v| !v.is_empty())
+                            .unwrap_or(false),
                 }
             })
             .collect()
@@ -671,7 +791,19 @@ impl Companion {
         {
             let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = cfg.providers.iter_mut().find(|p| p.id == config.id) {
-                *existing = config.clone();
+                let mut next = config.clone();
+                // Never wipe a stored inline key, custom headers or discovered
+                // default models when the UI saves other fields.
+                if next.api_key.is_none() {
+                    next.api_key = existing.api_key.clone();
+                }
+                if next.headers.is_empty() {
+                    next.headers = existing.headers.clone();
+                }
+                if next.default_models.is_empty() {
+                    next.default_models = existing.default_models.clone();
+                }
+                *existing = next;
             } else {
                 cfg.providers.push(config.clone());
             }
@@ -755,7 +887,10 @@ impl Companion {
         let mut enabled = std::collections::HashSet::new();
         let mut authorized = std::collections::HashSet::new();
         for p in &config.providers {
-            if p.is_local() {
+            // OpenCode is a local service that fronts remote models (free
+            // opencode/opencode-go inference): the model registry's own
+            // `local` flag decides, not the loopback endpoint.
+            if p.is_local() && p.kind != ProviderKind::OpenCode {
                 local.insert(p.id.clone());
             }
             if p.enabled {
@@ -783,6 +918,12 @@ impl Companion {
             .route(self.profile(), requirements)
             .map(|d| d.model)
             .map_err(|e| RuntimeError::Message(e.to_string()))
+    }
+
+    /// Ranked eligible models for the active profile (best first), used by
+    /// Live Mode to skip providers that are not actually reachable.
+    pub(crate) fn route_model_candidates(&self, requirements: &TaskRequirements) -> Vec<ModelInfo> {
+        self.router().candidates(self.profile(), requirements)
     }
 
     fn get_provider(
@@ -816,30 +957,36 @@ impl Companion {
     }
 
     fn check_remote_allowed(&self, cfg: &ProviderConfig, model: &ModelRef) -> RuntimeResult<()> {
-        if cfg.is_local() {
+        let profile = self.profile();
+        let (model_local, free) = {
+            let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
+            match registry.get(model) {
+                Some(info) => (info.local, info.free),
+                // OpenCode fronts remote models; until its catalog is
+                // discovered treat unknown models as remote for Offline.
+                None => (cfg.is_local() && cfg.kind != ProviderKind::OpenCode, None),
+            }
+        };
+        // A model is local only when its inference runs locally. OpenCode
+        // models fronted by the local service are usually remote inference
+        // and are marked local=false by the OpenCode provider.
+        if model_local {
             return Ok(());
         }
-        let profile = self.profile();
         if profile == ExecutionProfile::Offline {
             return Err(format!(
-                "the Offline profile forbids sending data to remote provider '{}'; switch profile or use a local model",
-                cfg.id
+                "the Offline profile forbids remote inference: model '{}' (provider '{}') is marked remote; switch profile or choose a local model",
+                model, cfg.id
             )
             .into());
         }
-        let free = self
-            .registry
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(model)
-            .and_then(|m| m.free);
         let explicitly_authorized = cfg.remote_authorized == Some(true);
         if explicitly_authorized || (profile == ExecutionProfile::Free && free == Some(true)) {
             Ok(())
         } else {
             Err(format!(
-                "provider '{}' is remote and not authorized for data sharing; enable 'remoteAuthorized' for it in Settings → Models",
-                cfg.id
+                "model '{}' runs remotely and provider '{}' is not authorized for data sharing; enable 'Authorize remote data sharing' for it in Settings → Models",
+                model, cfg.id
             )
             .into())
         }

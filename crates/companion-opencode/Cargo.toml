@@ -7,7 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 base64.workspace = true
+companion-models = { path = "../companion-models" }
 eventsource-stream.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true

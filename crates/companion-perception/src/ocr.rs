@@ -294,15 +294,14 @@ impl OcrEngine for TesseractCliOcr {
     }
 }
 
-/// Experimental Windows OCR adapter.
+/// Windows built-in OCR adapter (WinRT `Windows.Media.Ocr`).
 ///
-/// Windows exposes OCR through WinRT (`Windows.Media.Ocr`). Driving that from
-/// Rust without a WinRT dependency, or from PowerShell through a fragile stack
-/// of `AsTask` reflection helpers and a `BitmapDecoder` pipeline, has not been
-/// verified to be reliable. This adapter therefore reports
-/// [`PerceptionError::Unsupported`] honestly instead of pretending to work;
-/// use [`TesseractCliOcr`] on Windows. The type exists so capability probing is
-/// uniform across platforms.
+/// Uses the OCR language pack installed for the current user. The frame is
+/// encoded as a short-lived temporary PNG (deleted on drop), decoded with
+/// `BitmapDecoder` and recognized with `OcrEngine`; word rectangles are
+/// offset by the frame origin to screen coordinates. Runs on a blocking task
+/// because the WinRT async calls are awaited synchronously inside the worker.
+/// On non-Windows targets it reports [`PerceptionError::Unsupported`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WindowsOcr;
 
@@ -312,16 +311,111 @@ impl WindowsOcr {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn recognize_windows_frame(frame: &ScreenFrame) -> Result<(String, Vec<OcrBlock>), String> {
+    use windows::core::HSTRING;
+    use windows::Graphics::Imaging::BitmapDecoder;
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::{FileAccessMode, StorageFile};
+
+    let png = encode_png(frame).map_err(|e| e.to_string())?;
+    let temp = tempfile::Builder::new()
+        .prefix("companion-winocr-")
+        .suffix(".png")
+        .tempfile()
+        .map_err(|e| format!("could not create a temporary PNG: {e}"))?;
+    std::fs::write(temp.path(), &png)
+        .map_err(|e| format!("could not write the temporary PNG: {e}"))?;
+    let path_h = HSTRING::from(temp.path().to_string_lossy().as_ref());
+    let file = StorageFile::GetFileFromPathAsync(&path_h)
+        .map_err(|e| format!("Windows OCR could not open the frame: {e}"))?
+        .get()
+        .map_err(|e| format!("Windows OCR could not open the frame: {e}"))?;
+    let stream = file
+        .OpenAsync(FileAccessMode::Read)
+        .map_err(|e| format!("Windows OCR could not read the frame: {e}"))?
+        .get()
+        .map_err(|e| format!("Windows OCR could not read the frame: {e}"))?;
+    let decoder = BitmapDecoder::CreateAsync(&stream)
+        .map_err(|e| format!("Windows OCR could not decode the frame: {e}"))?
+        .get()
+        .map_err(|e| format!("Windows OCR could not decode the frame: {e}"))?;
+    let bitmap = decoder
+        .GetSoftwareBitmapAsync()
+        .map_err(|e| format!("Windows OCR could not prepare the bitmap: {e}"))?
+        .get()
+        .map_err(|e| format!("Windows OCR could not prepare the bitmap: {e}"))?;
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+        .map_err(|e| format!("Windows OCR is not available (no OCR language pack?): {e}"))?;
+    let result = engine
+        .RecognizeAsync(&bitmap)
+        .map_err(|e| format!("Windows OCR failed: {e}"))?
+        .get()
+        .map_err(|e| format!("Windows OCR failed: {e}"))?;
+    let mut lines_text: Vec<String> = Vec::new();
+    let mut blocks = Vec::new();
+    let lines = result
+        .Lines()
+        .map_err(|e| format!("Windows OCR could not read lines: {e}"))?;
+    for line in &lines {
+        let text = line
+            .Text()
+            .map_err(|e| format!("Windows OCR could not read line text: {e}"))?
+            .to_string();
+        if !text.trim().is_empty() {
+            lines_text.push(text);
+        }
+        let words = line
+            .Words()
+            .map_err(|e| format!("Windows OCR could not read words: {e}"))?;
+        for word in &words {
+            let word_text = word
+                .Text()
+                .map_err(|e| format!("Windows OCR could not read word text: {e}"))?
+                .to_string();
+            let rect = word
+                .BoundingRect()
+                .map_err(|e| format!("Windows OCR could not read word bounds: {e}"))?;
+            blocks.push(OcrBlock {
+                text: word_text,
+                rect: Rect::new(
+                    frame.origin_x + rect.X.round() as i32,
+                    frame.origin_y + rect.Y.round() as i32,
+                    rect.Width.round().max(1.0) as i32,
+                    rect.Height.round().max(1.0) as i32,
+                ),
+                confidence: None,
+            });
+        }
+    }
+    drop(temp);
+    Ok((lines_text.join("\n"), blocks))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn recognize_windows_frame(_frame: &ScreenFrame) -> Result<(String, Vec<OcrBlock>), String> {
+    Err("Windows.Media.Ocr is only available on Windows; use TesseractCliOcr".into())
+}
+
 #[async_trait]
 impl OcrEngine for WindowsOcr {
     fn name(&self) -> &str {
         "windows-ocr"
     }
 
-    async fn recognize(&self, _frame: &ScreenFrame) -> Result<OcrResult, PerceptionError> {
-        Err(PerceptionError::Unsupported(
-            "Windows.Media.Ocr is experimental and not implemented yet; use TesseractCliOcr".into(),
-        ))
+    async fn recognize(&self, frame: &ScreenFrame) -> Result<OcrResult, PerceptionError> {
+        let started = Instant::now();
+        let frame = frame.clone();
+        let (text, blocks) = tokio::task::spawn_blocking(move || recognize_windows_frame(&frame))
+            .await
+            .map_err(|e| PerceptionError::Backend(format!("Windows OCR task failed: {e}")))?
+            .map_err(PerceptionError::Backend)?;
+        Ok(OcrResult {
+            text,
+            blocks,
+            engine: "windows-ocr".into(),
+            duration_ms: started.elapsed().as_millis() as u64,
+        })
     }
 }
 
@@ -442,13 +536,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn windows_ocr_is_honestly_unsupported() {
+    async fn windows_ocr_handles_a_blank_frame() {
         let ocr = WindowsOcr::new();
         assert_eq!(ocr.name(), "windows-ocr");
         let frame = test_support::frame(4, 4);
         match ocr.recognize(&frame).await {
-            Err(PerceptionError::Unsupported(_)) => {}
-            other => panic!("expected unsupported, got {other:?}"),
+            Ok(result) => {
+                assert_eq!(result.engine, "windows-ocr");
+                assert!(result.text.trim().is_empty());
+            }
+            // Real Windows OCR on a blank tiny frame may report a decoder or
+            // language-pack error; both are honest failures, never success
+            // with invented text. On non-Windows targets it must be Unsupported.
+            Err(PerceptionError::Backend(_)) if cfg!(target_os = "windows") => {}
+            Err(PerceptionError::Unsupported(_)) if !cfg!(target_os = "windows") => {}
+            other => panic!("unexpected Windows OCR result: {other:?}"),
         }
     }
 

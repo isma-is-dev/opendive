@@ -12,7 +12,18 @@ the project, no telemetry and no account requirement.
   automation work without any sign-in.
 - **No raw audio or screenshots stored.** Audio buffers and screen frames are
   processed in memory; screenshots are discarded after hashing/OCR unless you
-  explicitly export them.
+  explicitly export them. When Windows OCR is used, the frame is written to a
+  short-lived temporary PNG that is deleted immediately after recognition.
+- **Hex dictation stays local.** The composer microphone and Live Mode's
+  spoken questions talk only to Hex's local API on `127.0.0.1`. Hex captures
+  audio from your microphone and returns a transcript; OpenDive never writes
+  the audio to disk. Check Hex's own privacy policy for how Hex handles audio.
+- **OpenCode sandboxed sessions.** When you select an OpenCode model, OpenDive
+  creates a temporary session in the local OpenCode service with the requested
+  model and all OpenCode-native tools denied, then deletes the session after
+  the reply. The prompt and planner observations are processed by the model
+  provider OpenCode uses (free `opencode`/`opencode-go` models run remotely);
+  the Offline profile refuses models marked remote.
 - **Conversation history is stored locally** in a SQLite database under your
   user profile (`%APPDATA%/opendive` on Windows, the platform
   equivalent elsewhere, or `COMPANION_HOME` if set). You can export or delete
@@ -27,7 +38,8 @@ the project, no telemetry and no account requirement.
 ## When data leaves your computer
 
 Only when you configure and use a remote provider (for example a cloud model
-API, OpenRouter, DeepSeek, OpenCode Zen) or a remote OpenCode server:
+API, OpenRouter, DeepSeek, OpenCode Zen, or a free OpenCode model whose
+inference runs on OpenCode's servers) or a remote OpenCode server:
 
 - The prompt sent to that provider includes your objective, relevant
   conversation turns, and the observations attached by the planner (for
