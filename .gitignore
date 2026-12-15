@@ -1,0 +1,38 @@
+# Internal working documents (not part of the public repository)
+GOAL.md
+.worktrees/
+.private/
+
+# Rust
+/target/
+**/*.rs.bk
+
+# Node
+node_modules/
+dist/
+**/dist/
+*.tsbuildinfo
+
+# Tauri / bundling
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/schemas/
+*.msi
+*.exe
+*.dmg
+*.AppImage
+*.deb
+*.rpm
+
+# Local runtime data / logs / models
+.companion/
+*.log
+.env
+.env.*
+*.pem
+*.key
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
