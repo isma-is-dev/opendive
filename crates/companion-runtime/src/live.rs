@@ -91,6 +91,18 @@ impl ObservationProvider for RuntimeObservations {
 
 impl Companion {
     pub(crate) async fn observe_for_planning(&self) -> ObservationBundle {
+        let mut bundle = self.semantic_context().await;
+        if let Ok((snapshot, frame)) = self.perception.observe_with_frame().await {
+            // The executor compares the platform content hash, not the
+            // perception engine's tile signature (used for change detection).
+            let mut token = snapshot.token;
+            token.frame_hash = frame.content_hash;
+            bundle.token = Some(token);
+        }
+        bundle
+    }
+
+    async fn semantic_context(&self) -> ObservationBundle {
         let active = self.backend.active_window().await.ok().flatten();
         let mut items: Vec<UntrustedContent> = Vec::new();
         let caps = self.capabilities();
@@ -133,12 +145,8 @@ impl Companion {
             }
             items.push(UntrustedContent::new(UntrustedSource::Screen, text));
         }
-        let mut token = None;
-        if let Ok(snapshot) = self.perception.observe_now().await {
-            token = Some(snapshot.token.clone());
-        }
         ObservationBundle {
-            token,
+            token: None,
             active_window_id: active.as_ref().map(|w| w.id),
             active_window_title: active.map(|w| w.title),
             items,

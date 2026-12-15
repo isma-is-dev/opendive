@@ -181,6 +181,14 @@ impl PerceptionEngine {
     ///
     /// No events are emitted here; use [`Self::run`] for the event loop.
     pub async fn observe_now(&self) -> Result<PerceptionSnapshot, PerceptionError> {
+        self.observe_with_frame().await.map(|(snapshot, _)| snapshot)
+    }
+
+    /// Return the exact source frame alongside the tile-diff snapshot.
+    /// The perception store still retains only metadata and signatures.
+    pub async fn observe_with_frame(
+        &self,
+    ) -> Result<(PerceptionSnapshot, ScreenFrame), PerceptionError> {
         let frame = match self.source.capture(&self.config.capture_request).await {
             Ok(frame) => frame,
             Err(error) => {
@@ -224,7 +232,7 @@ impl PerceptionEngine {
             active_window_id,
         };
         state.latest = Some(snapshot.clone());
-        Ok(snapshot)
+        Ok((snapshot, frame))
     }
 
     /// The observation freshness store updated by this engine.

@@ -358,7 +358,15 @@ function closeModal(): void {
   if (target && document.contains(target)) target.focus();
 }
 
-function openConfirmation(request: T.ConfirmationRequest): void {
+async function releaseOverlayFocus(): Promise<void> {
+  await getCurrentWindow().hide();
+  for (let i = 0; i < 20 && document.hasFocus(); i++) {
+    await new Promise(resolve => setTimeout(resolve, 16));
+  }
+  if (document.hasFocus()) throw new Error(t("overlayFocusError"));
+}
+
+function openConfirmation(request: T.ConfirmationRequest, returnFocus = false): void {
   if (state.confirmation && state.confirmation.id !== request.id) {
     // Queue handled by runtime; show the newest only when nothing else is open.
   }
@@ -379,9 +387,11 @@ function openConfirmation(request: T.ConfirmationRequest): void {
     closeModal();
     state.confirmation = null;
     try {
+      if (approved && returnFocus) await releaseOverlayFocus();
       await api.respondConfirmation(request.id, approved, scope);
       if (approved) toast("Permission granted", "ok");
     } catch (err) {
+      if (returnFocus) await getCurrentWindow().show().catch(() => {});
       toast(errorMessage(err), "error");
     }
     void refreshConfirmations();
@@ -2493,12 +2503,7 @@ async function initOverlay(): Promise<void> {
         sentInBackground = true;
       }
       if (background) {
-        await getCurrentWindow().hide();
-        // Wait for WebView2 to relinquish focus before observing the desktop.
-        for (let i = 0; i < 20 && document.hasFocus(); i++) {
-          await new Promise(resolve => setTimeout(resolve, 16));
-        }
-        if (document.hasFocus()) throw new Error(t("overlayFocusError"));
+        await releaseOverlayFocus();
       }
       try {
         const started = await api.startLive(text, state.overlay.sessionId, command !== undefined);
@@ -2599,10 +2604,9 @@ async function initOverlay(): Promise<void> {
     } else if (ev.type === "agent_question" || ev.type === "agent_cursor") {
       // rendered by the Live HUD overlay windows
     } else if (ev.type === "confirmation_requested") {
-      if (sentInBackground && (starting || running?.id === ev.request.taskId)) {
-        void reveal().catch(() => {});
-      }
-      openConfirmation(ev.request as T.ConfirmationRequest);
+      const restore = sentInBackground && (starting || running?.id === ev.request.taskId);
+      if (restore) void reveal().catch(() => {});
+      openConfirmation(ev.request as T.ConfirmationRequest, restore);
     } else if (ev.type === "confirmation_resolved") {
       if (state.confirmation?.id === ev.id) { closeModal(); state.confirmation = null; }
     } else if (running && ev.taskId === running.id && (ev.type === "task_state_changed" || ev.type === "task_finished")) {
