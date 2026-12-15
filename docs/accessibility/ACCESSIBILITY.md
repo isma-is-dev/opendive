@@ -61,15 +61,22 @@ Manual and scripted scenarios cover motor, visual and hearing limitations:
 - **Automated checks (2026-12-15):** `apps/desktop/tests/accessibility.test.ts`
   verifies WCAG AA contrast tokens for dark, light and high-contrast themes,
   focus accent contrast, reduced-motion support, landmarks, live regions,
-  dialog ARIA and label association. A live CDP audit over every main view and
-  Settings tab in the default dark theme found 0 unnamed controls, 0
-  placeholder-only form controls, 0 duplicate ids, 0 missing image alts and 0
-  text-contrast failures; keyboard Tab traversal showed visible
-  `:focus-visible` outlines. Details, fixes and limits:
-  [`AUDIT_2026-12-15.md`](AUDIT_2026-12-15.md).
-- **Still pending:** manual screen-reader testing (NVDA/Narrator), live DOM
-  passes in light/high-contrast themes and a full automated axe/WCAG suite.
-  We do **not** claim WCAG conformance until that manual audit with assistive
-  technologies is completed and recorded here.
+  dialog ARIA, label association and non-dimmed disabled provider cards.
+- **Live DOM audit (2026-12-15):** `npm run a11y:audit`
+  (`apps/desktop/scripts/a11y-audit.mjs`) walked Chat, Live, Guide, Code and
+  all 7 Settings tabs in **light, contrast and dark** themes: **33 checks,
+  0 failures** (0 unnamed controls, 0 placeholder-only fields, 0 duplicate ids,
+  0 text-contrast failures). Keyboard Tab traversal shows visible
+  `:focus-visible` outlines.
+- **UI Automation/screen-reader facing tree (2026-12-15):** 19 interactive
+  controls, 18 focusable, 0 unnamed focusable; New chat/Chat/Live/Guide/Code/
+  Settings/Emergency stop/Attach files/Dictate with Hex/Search chats/Profile/
+  Model/composer Edit exposed with accessible names; UIA `InvokePattern` on
+  Settings and Chat works and Settings tabs expose as TabItems.
+- **Still pending:** manual screen-reader listening with Narrator (installed)
+  and NVDA (not installed), OS high-contrast/200% zoom manual pass, Markdown
+  code blocks/modal overlays in the live scanner, and a full automated
+  axe/WCAG suite. We do **not** claim WCAG conformance until that manual audit
+  with assistive technologies is completed and recorded here.
 - Reporting an accessibility barrier is a priority bug: open an issue with the
   `accessibility` label.

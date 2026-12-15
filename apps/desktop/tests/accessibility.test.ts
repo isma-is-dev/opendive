@@ -124,4 +124,5 @@ test("keyboard, reduced-motion and screen-reader affordances are present in the 
   assert.ok(css.includes(".input:focus-visible"), "text inputs keep a visible keyboard focus ring");
   assert.ok(css.includes(".session-item.active .meta, .code-session.active .mono.faint"), "active rows use the higher-contrast muted text token");
   assert.ok(mainTs.includes('for: target.id'), "form labels are associated with their controls");
+  assert.ok(!css.includes(".provider-item.disabled { opacity:"), "disabled provider cards keep text contrast instead of dimming with opacity");
 });

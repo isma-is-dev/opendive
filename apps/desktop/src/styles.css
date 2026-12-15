@@ -484,7 +484,8 @@ a { color: var(--accent); text-underline-offset: 2px; }
 .settings-content { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
 .provider-item { border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; background: var(--bg-panel); }
-.provider-item.disabled { opacity: 0.68; }
+.provider-item.disabled { border-style: dashed; }
+.provider-item.disabled .provider-title strong { color: var(--text-muted); }
 .provider-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .provider-title strong { font-weight: 550; }
 .provider-title .mono { color: var(--text-faint); font-size: 0.84em; }

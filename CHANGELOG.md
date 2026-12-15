@@ -62,6 +62,15 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
   errors no longer discard a successful connection. Added a runtime mock V2
   test covering connect/auth, sessions, messages, agents, models, providers,
   prompt body mapping, SSE event forwarding and interrupt.
+- **Accessibility themes + UIA inspection:** added reproducible
+  `apps/desktop/scripts/a11y-audit.mjs` (`npm run a11y:audit`), which switches
+  the real app through light, high-contrast and dark themes and audits every
+  view and Settings tab (33 checks, 0 unnamed controls/placeholder-only
+  fields/duplicate ids/contrast failures, opacity-aware). Removed opacity
+  dimming from disabled provider cards to preserve text contrast. UIA tree
+  inspection of the WebView2 window found 18 focusable controls with 0 unnamed
+  and verified UIA InvokePattern on Settings/Chat; Narrator is installed,
+  NVDA is not, and human screen-reader listening remains pending.
 - **Accessibility automated audit:** added 10 Node tests for WCAG AA contrast
   in dark/light/high-contrast themes, badge composites, focus accent, reduced
   motion, landmarks, live regions, dialogs and label association; fixed
