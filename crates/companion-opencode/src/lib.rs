@@ -1111,6 +1111,53 @@ impl OpenCodeClient {
         Ok(body)
     }
 
+    /// Switch the model the session uses from its next model call on
+    /// (`POST /api/session/{id}/model`). OpenCode V2 binds the model to the
+    /// session; the prompt body alone does not change it.
+    pub async fn set_session_model(
+        &self,
+        session_id: &str,
+        model: &OpenCodeModelRef,
+    ) -> Result<(), OpenCodeError> {
+        validate_id(session_id)?;
+        validate_id(&model.provider_id)?;
+        validate_id(&model.model_id)?;
+        let mut model_ref = json!({ "id": model.model_id, "providerID": model.provider_id });
+        if let Some(variant) = &model.variant {
+            model_ref["variant"] = json!(variant);
+        }
+        let path = self.with_location(&format!("/api/session/{session_id}/model"));
+        self.send_json(
+            reqwest::Method::POST,
+            &path,
+            Some(json!({ "model": model_ref })),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Switch the agent the session uses from its next model call on
+    /// (`POST /api/session/{id}/agent`).
+    pub async fn set_session_agent(
+        &self,
+        session_id: &str,
+        agent: &str,
+    ) -> Result<(), OpenCodeError> {
+        validate_id(session_id)?;
+        let agent = agent.trim();
+        if agent.is_empty() {
+            return Err(OpenCodeError::InvalidRequest("agent id is empty".into()));
+        }
+        let path = self.with_location(&format!("/api/session/{session_id}/agent"));
+        self.send_json(
+            reqwest::Method::POST,
+            &path,
+            Some(json!({ "agent": agent })),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Queue a prompt in the session (`POST /api/session/{id}/prompt`).
     /// Returns once queued; subscribe to events for model output.
     pub async fn send_prompt(

@@ -71,6 +71,12 @@ function brandMarkSvg(cls = "brand-mark"): HTMLElement {
   span.innerHTML = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" aria-hidden="true"><rect x="2.6" y="2.6" width="18.8" height="18.8" rx="5.2" stroke="currentColor" stroke-width="1.5"/><path d="M7.4 10.4c2.3 2.9 4.1 4.8 4.6 5.7.5-.9 2.3-2.8 4.6-5.7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><circle cx="17.1" cy="7.6" r="1.25" fill="currentColor"/></svg>`;
   return span;
 }
+function cursorMarkSvg(cls = "brand-mark cursor-mark"): HTMLElement {
+  const span = document.createElement("span");
+  span.className = cls;
+  span.innerHTML = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" aria-hidden="true"><path d="M5.1 2.8 19.4 10.9c.8.4.6 1.6-.3 1.8l-5.7 1.4-2.1 5.4c-.4.9-1.7.9-2.1 0L3.8 4.6c-.3-1 .5-2.2 1.3-1.8z" fill="currentColor" stroke="#0a0a0a" stroke-width="1.2" stroke-linejoin="round"/><path d="M6.6 5.1 15.9 10.4l-4.2 1c-.3.1-.5.2-.6.5l-1 4.1L6.6 5.1z" fill="rgba(255,255,255,0.32)"/></svg>`;
+  return span;
+}
 
 function iconButton(label: string, glyph: string, onClick: () => void, extra: Record<string, unknown> = {}): HTMLButtonElement {
   return h("button", { class: "btn btn-ghost btn-icon", title: label, "aria-label": label, onclick: onClick, ...extra }, glyph) as HTMLButtonElement;
@@ -415,6 +421,7 @@ function handleDictationEvent(ev: any): void {
       d.phase = "listening";
     }
     if (d.phase === "stopping") return; // keep the last stable text until finish resolves
+    if (d.phase === "starting") { d.phase = "listening"; d.busy = false; }
     d.partial = ev.partial ?? "";
     state.composerCtl?.set(mergeDictation(d.baseText, d.partial));
     state.composerCtl?.update();
@@ -461,7 +468,11 @@ async function toggleHexDictation(): Promise<void> {
     ctl?.update();
     try {
       await api.dictationStart();
-      if (state.dictation.phase === "starting") state.dictation.phase = "listening";
+      if (state.dictation.phase === "starting") {
+        state.dictation.phase = "listening";
+        // Starting is over: allow the next mic click to finish dictation.
+        state.dictation.busy = false;
+      }
       api.hexStatus().then((h) => { if (state.snapshot) state.snapshot.hex = h; }).catch(() => {});
     } catch (err) {
       resetDictation();
@@ -598,11 +609,13 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
       if (state.view === "guide") renderView();
       break;
     }
+    case "open_code_status":
     case "opencode_status": {
       state.code.status = { available: ev.available, baseUrl: ev.baseUrl, detail: ev.detail, cliVersion: state.code.status?.cliVersion ?? null };
       if (state.view === "code") renderView();
       break;
     }
+    case "open_code_event":
     case "opencode_event": {
       handleOpenCodeEvent(ev.payload);
       break;
@@ -610,7 +623,7 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
     case "emergency_stop": {
       if (state.snapshot) state.snapshot.emergencyActive = ev.active;
       renderBanner();
-      if (ev.active) { toast(`Emergency stop: ${ev.reason}`, "error"); }
+      if (ev.active) { toast(`Stop: ${ev.reason}`, "error"); }
       break;
     }
     case "notice": {
@@ -1359,7 +1372,13 @@ function renderCodeView(): HTMLElement {
   // model/agent pickers
   const agentSel = h("select", { class: "select", "aria-label": t("codeAgents") }) as HTMLSelectElement;
   agentSel.append(h("option", { value: "" }, t("codeAgents") + " (default)"));
-  for (const a of code.agents) { const o = h("option", { value: a.name }, `${a.name}${a.mode ? ` (${a.mode})` : ""}`); if (a.name === code.agent) o.selected = true; agentSel.append(o); }
+  for (const a of code.agents) {
+    // OpenCode V2 expects the agent id (e.g. "plan"), not its display name.
+    const agentValue = a.id || a.name;
+    const o = h("option", { value: agentValue }, `${a.name}${a.mode ? ` (${a.mode})` : ""}`);
+    if (agentValue === code.agent) o.selected = true;
+    agentSel.append(o);
+  }
   agentSel.onchange = () => { code.agent = agentSel.value; };
   const modelSel = h("select", { class: "select", "aria-label": t("codeModel") }) as HTMLSelectElement;
   modelSel.append(h("option", { value: "" }, t("codeModel") + " (default)"));
@@ -2166,7 +2185,7 @@ async function initOverlay(): Promise<void> {
   const strip = h("div", { class: "voice-strip hidden", id: "voice-strip", style: "margin:6px 8px 0" });
   const shell = h("div", { class: "overlay-shell" },
     h("div", { class: "overlay-bar", "data-tauri-drag-region": "" },
-      brandMarkSvg(),
+      cursorMarkSvg("brand-mark cursor-mark"),
       h("span", { class: "overlay-title" }, "OpenDive"),
       h("span", { class: "spacer" }),
       newBtn, pinBtn, expandBtn, closeBtn,
@@ -2601,7 +2620,7 @@ async function initStatusBar(): Promise<void> {
   document.documentElement.dataset.theme = "dark";
   document.documentElement.dataset.motion = "full";
   document.body.classList.add("status-body");
-  const mark = brandMarkSvg("status-mark");
+  const mark = cursorMarkSvg("status-mark cursor-mark");
   const dot = h("span", { class: "status-dot", "aria-hidden": "true" });
   const labelEl = h("span", { class: "status-label" });
   const detailEl = h("span", { class: "status-detail" });
@@ -2811,7 +2830,7 @@ async function doubleEscapeStop(): Promise<void> {
   try {
     await api.emergencyStop();
     await Promise.allSettled([api.cancelLive(), api.stopGuide(), api.voiceStop(), api.dictationCancel()]);
-    toast(getLang() === "es" ? "Emergencia: todo detenido (Esc ×2)" : "Emergency: everything stopped (Esc ×2)", "ok");
+    toast(getLang() === "es" ? "Detenido: todo parado (Esc ×2)" : "Stopped: everything stopped (Esc ×2)", "ok");
   } catch (err) { toast(errorMessage(err), "error"); }
 }
 // Kill switch: pressing Esc twice within one second stops everything

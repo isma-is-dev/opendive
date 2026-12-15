@@ -744,6 +744,17 @@ impl Companion {
                 }
             }
         }
+        // OpenCode may start after the app, and linking/switching OpenCode Go
+        // accounts changes its catalog: always refresh it from the live client.
+        let has_opencode = self
+            .providers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .handles
+            .contains_key("opencode");
+        if has_opencode {
+            self.refresh_opencode_models().await;
+        }
     }
 
     pub fn save_provider(&self, mut config: ProviderConfig) -> RuntimeResult<ProviderStatus> {

@@ -42,6 +42,43 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
   highlighted border/ring on focus (`:focus-within` highlight removed and
   `.composer textarea:focus-visible` outline cleared; focus rings remain on
   other inputs/controls).
+- **Live Go-model validation (D6, D7, Guide, Code Mode):** with the linked
+  OpenCode Go account and `opencode/opencode-go/muse-ember-1.1-free`:
+  D6 (move a sandboxed file with a specific confirmation, approved once, file
+  verified moved) and D7 (open Firefox → focus window → open Google search URL)
+  completed on the mock backend; live Guide produced grounded steps on the mock
+  Save button and on the real Notepad window (read-only); a real Code Mode UI
+  prompt streamed "hola-code-muse" and the temporary session was deleted (204).
+  Recorded in `benchmarks/results/2026-12-15-go-muse-live-multistep.md`.
+- **Code Mode fixes from the live run:** OpenCode V2 binds model and agent to
+  the session, so `opencode_prompt` now calls `POST /api/session/{id}/model`
+  and `/agent` before prompting (`set_session_model` / `set_session_agent`);
+  the Code view agent selector sends agent ids (`plan`) instead of display
+  names; the desktop event switch accepts the wire names
+  `open_code_event` / `open_code_status` so streamed
+  `session.text.delta` events reach the Code stream.
+- **Automatic OpenCode model discovery:** `opencode_connect` now updates the
+  registered OpenCode provider to the connected server (custom URL/password or
+  discovered service) and `refresh_models` refreshes the OpenCode catalog from
+  the live client, so linked OpenCode Go free models (Muse Ember, SubQ Savant,
+  Beam Contributor, …) appear in the chat/Live model picker automatically
+  without pressing Discover (verified: 58 model options on a fresh profile,
+  including `opencode/opencode-go/muse-ember-1.1-free`).
+- **Dictation finish fix:** after Hex capture started, `dictation.busy` stayed
+  true and the mic click handler returned early, so "click the mic to finish"
+  never stopped capture. The busy flag is cleared when the capture becomes
+  active (also on the Hex active event), so the second click finishes,
+  applies the transcript and resets.
+- **UI polish:** the overlay bar and the top-center working pill now use a
+  pointer-cursor mark (blue, two-tone) instead of the square brand checkbox;
+  the working pill keeps its floating pill shape with a small top margin,
+  full pill/squircle rounding and no shadow; all user-facing "Emergency stop"
+  wording in the app/menu/notification/toast is now just "Stop" ("Stop" also
+  in Spanish for consistency); the chat composer textarea hides its focus
+  border/ring as requested.
+- **CLI `live` exit fix:** `opendive live` now exits promptly when a task
+  finishes instead of waiting on Tokio's blocking stdin reader when stdin is
+  piped/still open.
 - **OpenCode account linking in Settings → Models:** new "OpenCode /
   OpenCode Go account" panel backed by the local OpenCode V2 service. Lists
   linked accounts (metadata only — never key/access/refresh secrets), lets you

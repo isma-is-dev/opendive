@@ -121,6 +121,8 @@ test("keyboard, reduced-motion and screen-reader affordances are present in the 
   assert.ok(mainTs.includes('"aria-current"'), "active navigation state is exposed");
   assert.ok(mainTs.includes('ev.key === "Escape"'), "Escape closes dialogs/overlays");
   assert.ok(mainTs.includes("isSendEnter"), "Enter-to-send keyboard handling goes through the tested helper");
+  assert.ok(mainTs.includes("state.dictation.busy = false"), "dictation stops blocking the mic button after capture starts so a second click finishes it");
+  assert.ok(mainTs.includes("cursorMarkSvg") && mainTs.includes('cursorMarkSvg("status-mark cursor-mark")') && mainTs.includes('cursorMarkSvg("brand-mark cursor-mark")'), "overlay and status pill use the cursor mark");
   assert.ok(css.includes(".input:focus-visible"), "text inputs keep a visible keyboard focus ring");
   assert.ok(css.includes(".composer textarea:focus-visible { outline: none"), "the chat composer textarea does not show a highlighted focus border");
   assert.ok(css.includes(".session-item.active .meta, .code-session.active .mono.faint"), "active rows use the higher-contrast muted text token");

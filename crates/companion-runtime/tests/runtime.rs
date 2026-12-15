@@ -1433,6 +1433,8 @@ async fn opencode_provider_bridges_tool_calls_from_text_protocol() {
 #[derive(Clone)]
 struct MockCodeV2 {
     prompts: Arc<Mutex<Vec<Value>>>,
+    session_models: Arc<Mutex<Vec<Value>>>,
+    session_agents: Arc<Mutex<Vec<Value>>>,
     interrupts: Arc<AtomicUsize>,
     auth_headers: Arc<Mutex<Vec<String>>>,
     notify: Arc<tokio::sync::broadcast::Sender<()>>,
@@ -1443,6 +1445,8 @@ impl MockCodeV2 {
         let (notify, _) = tokio::sync::broadcast::channel(8);
         let state = Self {
             prompts: Arc::new(Mutex::new(Vec::new())),
+            session_models: Arc::new(Mutex::new(Vec::new())),
+            session_agents: Arc::new(Mutex::new(Vec::new())),
             interrupts: Arc::new(AtomicUsize::new(0)),
             auth_headers: Arc::new(Mutex::new(Vec::new())),
             notify: Arc::new(notify),
@@ -1456,6 +1460,8 @@ impl MockCodeV2 {
             .route("/api/session/ses_code/message", get(mock_code_messages))
             .route("/api/session/ses_code/prompt", post(mock_code_prompt))
             .route("/api/session/ses_code/interrupt", post(mock_code_interrupt))
+            .route("/api/session/ses_code/model", post(mock_code_session_model))
+            .route("/api/session/ses_code/agent", post(mock_code_session_agent))
             .route("/api/agent", get(mock_code_agents))
             .route("/api/model", get(mock_code_models))
             .route("/api/provider", get(mock_code_providers))
@@ -1516,6 +1522,22 @@ async fn mock_code_prompt(State(st): State<MockCodeV2>, Json(body): Json<Value>)
     st.prompts.lock().unwrap().push(body);
     let _ = st.notify.send(());
     Json(json!({ "data": { "id": "msg_prompt", "sessionID": "ses_code", "type": "user" } }))
+}
+
+async fn mock_code_session_model(
+    State(st): State<MockCodeV2>,
+    Json(body): Json<Value>,
+) -> axum::http::StatusCode {
+    st.session_models.lock().unwrap().push(body);
+    axum::http::StatusCode::NO_CONTENT
+}
+
+async fn mock_code_session_agent(
+    State(st): State<MockCodeV2>,
+    Json(body): Json<Value>,
+) -> axum::http::StatusCode {
+    st.session_agents.lock().unwrap().push(body);
+    axum::http::StatusCode::NO_CONTENT
 }
 
 async fn mock_code_interrupt(State(st): State<MockCodeV2>) -> Json<Value> {
@@ -1656,6 +1678,16 @@ async fn opencode_code_mode_bridge_connects_lists_sessions_prompts_and_streams_e
         }
         other => panic!("unexpected event {other:?}"),
     }
+
+    // V2 binds model/agent to the session before prompting.
+    let models = server.session_models.lock().unwrap().clone();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0]["model"]["id"], "mock-free");
+    assert_eq!(models[0]["model"]["providerID"], "opencode");
+    assert_eq!(models[0]["model"]["variant"], "max");
+    let agents = server.session_agents.lock().unwrap().clone();
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0]["agent"], "build");
 
     let prompts = server.prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 1);

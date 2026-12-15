@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use companion_models::{ModelProvider, StreamEvent};
@@ -251,6 +252,10 @@ impl Companion {
                 });
             }
         }
+        // Keep chat/Live model discovery and inference on the same server
+        // (custom URL/password or newly discovered local service).
+        self.sync_opencode_provider(client.clone());
+        self.refresh_opencode_models().await;
         self.events.publish(CompanionEvent::OpenCodeStatus {
             available: true,
             base_url: Some(base_url.clone()),
@@ -317,10 +322,24 @@ impl Companion {
             }
             _ => None,
         };
+        let agent = request.agent.filter(|a| !a.trim().is_empty());
+        // OpenCode V2 binds model and agent to the session, not the prompt body.
+        if let Some(model) = &model {
+            client
+                .set_session_model(&request.session_id, model)
+                .await
+                .map_err(map_err)?;
+        }
+        if let Some(agent) = &agent {
+            client
+                .set_session_agent(&request.session_id, agent)
+                .await
+                .map_err(map_err)?;
+        }
         let prompt = OpenCodePromptRequest {
             text: request.text,
             model,
-            agent: request.agent.filter(|a| !a.trim().is_empty()),
+            agent,
             delivery: None,
             resume: None,
             files: Vec::new(),
@@ -356,12 +375,27 @@ impl Companion {
         client.list_providers().await.map_err(map_err)
     }
 
+    /// Point the registered OpenCode model provider at the connected client
+    /// so the chat/Live model picker and inference use the same service.
+    pub(crate) fn sync_opencode_provider(&self, client: OpenCodeClient) {
+        let provider: Arc<dyn ModelProvider> = Arc::new(companion_opencode::OpenCodeProvider::new(
+            "opencode", client, true,
+        ));
+        let mut runtime = self.providers.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(handle) = runtime.handles.get_mut("opencode") {
+            handle.provider = Some(provider);
+            handle.error = None;
+            handle.reachable = None;
+        }
+    }
+
     /// Refresh only the OpenCode model catalog from the currently connected
     /// OpenCode service (used after linking/switching accounts and OAuth).
-    async fn refresh_opencode_models(&self) {
-        let Ok(client) = self.opencode_client().await else {
-            return;
-        };
+    pub(crate) async fn refresh_opencode_models(&self) {
+        let existing = { self.opencode.lock().await.client.clone() };
+        // Use the connected service when available, otherwise discover the
+        // local service without recursively calling opencode_connect.
+        let client = existing.unwrap_or_else(OpenCodeClient::from_env_with_auth);
         let provider = companion_opencode::OpenCodeProvider::new("opencode", client, true);
         match tokio::time::timeout(Duration::from_secs(6), provider.list_models()).await {
             Ok(Ok(models)) => {

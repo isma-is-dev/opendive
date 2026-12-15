@@ -33,6 +33,13 @@ Spanish summary follows at the end.
   (**Remove**). After linking, **Discover** loads OpenCode Go models such as
   `opencode/opencode-go/muse-ember-1.1-free` into the model selector and Code
   Mode.
+- On startup OpenDive automatically refreshes the OpenCode catalog from the
+  local service, so linked OpenCode Go models (including
+  `opencode/opencode-go/muse-ember-1.1-free`) appear in the chat model
+  selector without pressing Discover. In Code Mode the selected model and
+  agent are switched on the session (`POST /api/session/{id}/model` / `agent`)
+  before the prompt is sent, and streamed assistant text appears in the Code
+  stream.
 - Every OpenDive request through OpenCode creates a **temporary session bound
   to the chosen model and with all OpenCode-native tools denied**
   (`permissions: deny * *`), forwards text deltas, bridges OpenDive's own Live
@@ -43,15 +50,16 @@ Spanish summary follows at the end.
 
 ## 2b. Minimal top-center working pill
 
-While OpenDive is working, a small floating pill appears centered at the very
-top of the primary screen (no drop shadow, pill/squircle rounded corners,
-click-through while idle): brand mark + pulse + state (**Listening**,
-**Thinking** or **Working**) + the current reasoning/action detail (streamed
-reply tail, model name, Live action summary, progress note or guide step) +
-a **red square stop button** that cancels the active chat reply, Live task,
-Guide, voice or dictation. It hides immediately when work finishes. The chat
-composer text box itself shows no highlighted focus border/ring; other inputs
-keep their accessibility focus ring.
+While OpenDive is working, a small floating pill appears centered at the top
+of the primary screen with a small top margin (pill/squircle rounded corners,
+no drop shadow, click-through while idle): pointer-cursor mark + pulse +
+state (**Listening**, **Thinking** or **Working**) + the current
+reasoning/action detail (streamed reply tail, model name, Live action summary,
+progress note or guide step) + a **red square Stop button** that cancels the
+active chat reply, Live task, Guide, voice or dictation. It hides immediately
+when work finishes. The overlay bar and the pill use the same pointer-cursor
+mark. The chat composer text box itself shows no highlighted focus border/ring;
+other inputs keep their accessibility focus ring.
 
 ## 3. Live Mode: floating cursor, screen analysis and spoken questions
 
@@ -100,19 +108,20 @@ What you should see:
 Click the microphone button in the chat composer or the overlay. If Hex is
 installed and closed, OpenDive starts it and waits for its local API; partial
 text updates the composer as you speak and the final transcript is inserted
-when you click the microphone again. Pressing Enter while dictating cancels the
-capture after sending. The microphone is also shown in Settings -> Voice with
-its live status (running/installed/version).
+when you click the microphone again (the second click now always finishes
+capture). Pressing Enter while dictating cancels the capture after sending. The
+microphone is also shown in Settings -> Voice with its live status
+(running/installed/version).
 
 ## 5. Keyboard shortcuts
 
 - `Enter` send message (composer and overlay), `Shift+Enter` new line.
 - `Alt+Space` toggle overlay.
 - `Ctrl+K` search chats, `Ctrl+N` new chat.
-- `Ctrl+Shift+E` emergency stop, `Ctrl+Shift+L` Live view.
-- **Esc twice within one second** (main or overlay window focused) triggers the
-  emergency stop and cancels Live/Guide/voice/dictation. A single Esc keeps
-  its normal behaviour (close modal, leave a view, hide overlay).
+- `Ctrl+Shift+E` Stop, `Ctrl+Shift+L` Live view.
+- **Esc twice within one second** (main or overlay window focused) triggers
+  Stop and cancels Live/Guide/voice/dictation. A single Esc keeps its normal
+  behaviour (close modal, leave a view, hide overlay).
 - Privacy: Windows accessibility tree reads never return password/secure field
   values; error messages are scrubbed of API keys/tokens (including echoed
   Authorization headers, query keys and JWTs).

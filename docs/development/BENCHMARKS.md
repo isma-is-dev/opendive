@@ -43,6 +43,25 @@ planner tasks (D6, D7, live Guide) as blocked when no planner model/quota is
 available. It exits non-zero if any automated scenario fails. Recorded run:
 `benchmarks/results/2026-12-15-daily-tasks-windows-mock.md`.
 
+## Live planner checks with OpenCode Go (2026-12-15)
+
+With the linked OpenCode Go account, `opencode/opencode-go/muse-ember-1.1-free`
+was used for live checks recorded in
+`benchmarks/results/2026-12-15-go-muse-live-multistep.md`:
+
+- D6 (move file in a temp sandbox): specific confirmation requested, approved
+  once, file moved and verified — pass on the mock backend.
+- D7 (open Firefox and search): open app → focus window → open search URL —
+  pass on the mock backend (no real browser touched).
+- Live Guide: grounded step on the mock Save button and 3 grounded steps with
+  real rectangles on the real Notepad window (read-only).
+- Real Code Mode UI prompt: model switched to Muse via
+  `POST /api/session/{id}/model`, streamed reply "hola-code-muse", session
+  deleted (204).
+
+Anonymous `opencode/*` free-tier models still returned "Free usage limit
+reached"; real-desktop D6/D7 and VM runs remain pending.
+
 ## External benchmarks (action bridge ready, real VM runs not yet done)
 
 - **OSWorld / OSWorld 2.0** and **WindowsAgentArena** task files use the same

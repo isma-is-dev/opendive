@@ -1316,7 +1316,7 @@ pub fn run() {
             let overlay_item =
                 MenuItem::with_id(app, "overlay", "Toggle Overlay", true, None::<&str>)?;
             let emergency_item =
-                MenuItem::with_id(app, "emergency", "Emergency stop", true, None::<&str>)?;
+                MenuItem::with_id(app, "emergency", "Stop", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
@@ -1406,7 +1406,7 @@ pub fn run() {
                                 let _ = forward_handle
                                     .notification()
                                     .builder()
-                                    .title("OpenDive — Emergency stop")
+                                    .title("OpenDive — Stop")
                                     .body(reason.clone())
                                     .show();
                             }

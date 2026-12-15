@@ -690,7 +690,10 @@ async fn cmd_live(
             }
         }
     }
-    Ok(())
+    // The stdin reader runs on Tokio's blocking pool; with piped or still-open
+    // stdin the runtime shutdown can wait forever after the task finishes.
+    companion.cancel_live().await.ok();
+    std::process::exit(0);
 }
 
 async fn cmd_voice(
