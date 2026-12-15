@@ -537,7 +537,8 @@ function updateVoiceButtons(): void {
   document.querySelectorAll<HTMLButtonElement>(".voice-toggle").forEach((btn) => {
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-pressed", String(active));
-    btn.title = label;
+    btn.title = label + " (Ctrl+Shift+V)";
+    btn.setAttribute("aria-keyshortcuts", "Control+Shift+V");
     btn.setAttribute("aria-label", label);
   });
 }
@@ -548,9 +549,19 @@ function makeVoiceToggleButton(): HTMLButtonElement {
     onclick: () => void toggleContinuousVoice(),
   }, icon("listen")) as HTMLButtonElement;
 }
+let togglingVoice = false;
 async function toggleContinuousVoice(): Promise<void> {
+  if (togglingVoice || (state.dictation.active && !continuousVoiceActive())) return;
+  togglingVoice = true;
+  try {
+    await changeContinuousVoice();
+  } finally {
+    togglingVoice = false;
+  }
+}
+async function changeContinuousVoice(): Promise<void> {
   if (continuousVoiceActive()) {
-    try { await api.voiceStop(); } catch (err) { toast(errorMessage(err), "error"); }
+    try { await api.voiceStop(); } catch (err) { toast(errorMessage(err), "error"); return; }
     if (state.snapshot) { state.snapshot.voice.listening = false; state.snapshot.voice.state = "idle"; }
     updateVoiceStrip();
     updateVoiceButtons();
@@ -2476,7 +2487,9 @@ async function initOverlay(): Promise<void> {
     modelSel.hidden = d.active || visual;
     visionBtn.disabled = busy || d.active;
     visionBtn.setAttribute("aria-pressed", String(visual));
-    visionHint.textContent = t(visual ? "visionHint" : "overlayKeys");
+    const windowsTyping = snap.platform.platform.toLowerCase().startsWith("win")
+      && !snap.hex.installed && !snap.hex.available;
+    visionHint.textContent = t(visual ? "visionHint" : windowsTyping ? "windowsVoiceKeys" : "overlayKeys");
     const status = cancelling ? t("stoppingTask") : starting ? t("startingTask") : running ? route + " · " + stateLabel(running.state) : "";
     activity.classList.toggle("hidden", !status);
     if (activity.textContent !== status) activity.textContent = status;
@@ -3483,6 +3496,18 @@ async function initGuideOverlay(): Promise<void> {
 // Global shortcuts & start
 // ---------------------------------------------------------------------------
 window.addEventListener("keydown", (ev) => {
+  if ((WINDOW_VIEW === "main" || WINDOW_VIEW === "overlay") && state.snapshot
+      && (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && !ev.isComposing) {
+    const key = ev.key.toLowerCase();
+    if (key === "e" || (key === "v" && !state.confirmation)) {
+      ev.preventDefault();
+      if (!ev.repeat) {
+        if (key === "e") void stopAllActivity();
+        else void toggleContinuousVoice();
+      }
+      return;
+    }
+  }
   if (WINDOW_VIEW !== "main" || !state.snapshot) return;
   if (ev.key === "Escape" && !state.confirmation) {
     const modalRoot = $("#modal-root");
@@ -3501,17 +3526,9 @@ window.addEventListener("keydown", (ev) => {
     ev.preventDefault();
     newChat();
   }
-  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "e") {
-    ev.preventDefault();
-    void api.emergencyStop();
-  }
   if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "l") {
     ev.preventDefault();
     switchView("live");
-  }
-  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "v") {
-    ev.preventDefault();
-    void toggleContinuousVoice();
   }
   if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "m") {
     ev.preventDefault();
@@ -3519,11 +3536,11 @@ window.addEventListener("keydown", (ev) => {
   }
 });
 let lastEscapeAt: number | null = null;
-async function doubleEscapeStop(): Promise<void> {
+async function stopAllActivity(): Promise<void> {
   try {
     await api.emergencyStop();
     await Promise.allSettled([api.cancelLive(), api.stopGuide(), api.voiceStop(), api.dictationCancel()]);
-    toast(getLang() === "es" ? "Detenido: todo parado (Esc ×2)" : "Stopped: everything stopped (Esc ×2)", "ok");
+    toast(getLang() === "es" ? "Actividad detenida" : "Activity stopped", "ok");
   } catch (err) { toast(errorMessage(err), "error"); }
 }
 // Kill switch: pressing Esc twice within one second stops everything
@@ -3537,7 +3554,7 @@ window.addEventListener("keydown", (ev) => {
     lastEscapeAt = null;
     ev.preventDefault();
     ev.stopImmediatePropagation();
-    void doubleEscapeStop();
+    void stopAllActivity();
     return;
   }
   lastEscapeAt = now;

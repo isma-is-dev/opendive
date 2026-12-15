@@ -79,6 +79,9 @@ const MIN_DB: f32 = -90.0;
 pub struct EnergyVad {
     config: VadConfig,
     noise_floor_db: f32,
+    steady_level_db: f32,
+    steady_ms: u32,
+    frame_remainder: u64,
     in_speech: bool,
     pending_speech_ms: u32,
     pending_silence_ms: u32,
@@ -90,6 +93,9 @@ impl EnergyVad {
         Self {
             config,
             noise_floor_db: INITIAL_FLOOR_DB,
+            steady_level_db: INITIAL_FLOOR_DB,
+            steady_ms: 0,
+            frame_remainder: 0,
             in_speech: false,
             pending_speech_ms: 0,
             pending_silence_ms: 0,
@@ -116,14 +122,16 @@ impl EnergyVad {
         self.noise_floor_db
     }
 
-    fn frame_duration_ms(&self, samples: &[f32]) -> u32 {
+    fn frame_duration_ms(&mut self, samples: &[f32]) -> u32 {
         if self.config.sample_rate == 0 {
             return self.config.frame_ms;
         }
-        let ms = samples.len() as u64 * 1000 / self.config.sample_rate as u64;
-        // A frame smaller than 1 ms (degenerate test input) still counts as
-        // one frame period so counters always advance.
-        (ms as u32).max(if samples.is_empty() { 0 } else { 1 })
+        // Carry fractional milliseconds across callbacks (e.g. 128 frames
+        // at 48 kHz). Rounding each packet shifts both onset and endpoint.
+        let rate = u64::from(self.config.sample_rate);
+        let scaled = samples.len() as u64 * 1000 + self.frame_remainder;
+        self.frame_remainder = scaled % rate;
+        (scaled / rate) as u32
     }
 
     fn level_db(&self, samples: &[f32]) -> f32 {
@@ -158,8 +166,17 @@ impl EnergyVad {
         let is_speech = db > threshold - if self.in_speech { 4.0 } else { 0.0 };
 
         if self.config.adaptive_noise_floor {
-            let alpha = if is_speech {
+            // Speech fluctuates from syllable to syllable. Learning its
+            // peaks as noise eventually cuts off a long, uninterrupted turn.
+            if (db - self.steady_level_db).abs() > 3.0 {
+                self.steady_level_db = db;
+                self.steady_ms = 0;
+            }
+            self.steady_ms = self.steady_ms.saturating_add(duration_ms);
+            let alpha = if self.steady_ms >= 500 && db > floor {
                 SPEECH_FLOOR_ALPHA
+            } else if (is_speech || self.in_speech) && db > floor {
+                0.0
             } else {
                 FLOOR_ALPHA
             };
