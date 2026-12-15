@@ -1,9 +1,24 @@
 [package]
 name = "companion-models"
-description = "companion-models"
+description = "Provider-neutral model layer for OpenCode Companion (OpenAI-compatible and Anthropic providers, registry and routing)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+companion-protocol = { path = "../companion-protocol" }
+async-trait.workspace = true
+eventsource-stream.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true
