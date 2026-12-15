@@ -1325,6 +1325,17 @@ impl Companion {
         self: &Arc<Self>,
         request: ChatSendRequest,
     ) -> RuntimeResult<ChatSendResponse> {
+        self.send_chat_scoped(request, CancellationToken::new())
+            .await
+            .map(|(response, _)| response)
+    }
+
+    /// Keep a private handle to the exact reply for voice turn cancellation.
+    async fn send_chat_scoped(
+        self: &Arc<Self>,
+        request: ChatSendRequest,
+        token: CancellationToken,
+    ) -> RuntimeResult<(ChatSendResponse, MessageId)> {
         if request.content.trim().is_empty() && request.attachments.is_empty() {
             return Err("message is empty".into());
         }
@@ -1445,7 +1456,6 @@ impl Companion {
         )?;
 
         let generation = self.generation_counter.fetch_add(1, Ordering::SeqCst) + 1;
-        let token = CancellationToken::new();
         {
             let mut gens = self.chat_generations.lock().await;
             gens.insert(
@@ -1482,11 +1492,14 @@ impl Companion {
                 .await;
         });
 
-        Ok(ChatSendResponse {
-            session_id,
-            message_id: user_message.id,
-            generation,
-        })
+        Ok((
+            ChatSendResponse {
+                session_id,
+                message_id: user_message.id,
+                generation,
+            },
+            assistant_message.id,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]

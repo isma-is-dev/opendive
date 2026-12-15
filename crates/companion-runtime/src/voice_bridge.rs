@@ -611,105 +611,113 @@ impl Companion {
                 phrase: phrase.to_string(),
             });
         }
-        match self.run_voice_chat(trimmed).await? {
+        match self.run_voice_chat(trimmed, &CancellationToken::new(), false).await? {
             Some(reply) => Ok(VoiceTurnResult::Reply { text: reply }),
             None => Ok(VoiceTurnResult::Empty),
         }
     }
 
-    async fn run_voice_chat(self: &Arc<Self>, text: &str) -> RuntimeResult<Option<String>> {
+    async fn run_voice_chat(
+        self: &Arc<Self>,
+        text: &str,
+        turn: &CancellationToken,
+        live_only: bool,
+    ) -> RuntimeResult<Option<String>> {
         let session_id = self.voice_live_session_id().await?;
+        // Subscribe first. A local command can finish before start_live returns.
         let mut rx = self.events.subscribe();
-        // Spoken action requests ("abre infojobs", "metete en infojobs",
-        // "lee la pantalla"...) run through the same desktop agent as the main
-        // assistant instead of producing a chat reply that refuses to act.
-        {
-            // Unified voice path: every utterance is offered to the desktop
-            // agent first (deterministic intents or the tool-calling planner),
-            // so questions and actions both work; if no tool-capable model is
-            // available we fall back to plain streaming chat below.
-            let start = self.start_live(Some(session_id.clone()), text.to_string()).await;
-            if Self::visual_request(text) && start.is_err() {
-                return Err("Local /vision is unavailable. Check your default model.".into());
-            }
-            if let Ok(info) = start {
+        if self.emergency.is_triggered() || turn.is_cancelled() {
+            return Ok(None);
+        }
+        let start = tokio::select! {
+            biased;
+            _ = turn.cancelled() => return Ok(None),
+            result = self.start_live(Some(session_id.clone()), text.to_string()) => result,
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+        match start {
+            Ok(info) => {
                 let task_id = info.task.id;
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
                 loop {
-                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        self.events.publish_voice(VoiceEvent::Error {
-                            message: "timed out waiting for desktop task".into(),
-                        });
-                        return Ok(None);
-                    }
-                    match tokio::time::timeout(remaining, rx.recv()).await {
-                        Err(_) => continue,
-                        Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
-                        Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
-                            return Ok(None)
+                    tokio::select! {
+                        biased;
+                        _ = turn.cancelled() => {
+                            let _ = self.cancel_live_task(&task_id).await;
+                            return Ok(None);
                         }
-                        Ok(Ok(envelope)) => match envelope.event {
-                            CompanionEvent::TaskFinished {
-                                task_id: finished,
-                                summary,
-                                ..
-                            } if finished == task_id => return Ok(Some(summary)),
-                            CompanionEvent::EmergencyStop { active: true, .. } => return Ok(None),
-                            _ => {}
-                        },
+                        _ = tokio::time::sleep_until(deadline) => {
+                            let _ = self.cancel_live_task(&task_id).await;
+                            return Err("timed out waiting for desktop task".into());
+                        }
+                        result = rx.recv() => match result {
+                            Ok(envelope) => match envelope.event {
+                                CompanionEvent::TaskFinished { task_id: id, summary, .. }
+                                    if id == task_id => return Ok(Some(summary)),
+                                CompanionEvent::TaskStateChanged { task_id: id, state, .. }
+                                    if id == task_id && matches!(state,
+                                        companion_protocol::TaskState::Cancelled |
+                                        companion_protocol::TaskState::Interrupted
+                                    ) => return Ok(None),
+                                CompanionEvent::EmergencyStop { active: true, .. } => return Ok(None),
+                                _ => {}
+                            },
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(_) => {
+                                let _ = self.cancel_live_task(&task_id).await;
+                                return Ok(None);
+                            }
+                        }
                     }
                 }
             }
+            Err(err) if live_only || Self::visual_request(text) => return Err(err),
+            Err(_) => {}
         }
-        let response = self
-            .send_chat(ChatSendRequest {
-                session_id: Some(session_id.clone()),
+
+        // A superseded chat response must never satisfy the next voice turn,
+        // even when both belong to the same conversation.
+        if self.emergency.is_triggered() || turn.is_cancelled() {
+            return Ok(None);
+        }
+        let chat = turn.child_token();
+        let (response, assistant_id) = self.send_chat_scoped(
+            ChatSendRequest {
+                session_id: Some(session_id),
                 content: text.to_string(),
                 attachments: Vec::new(),
                 model: None,
-                ephemeral: false,
-            })
-            .await?;
-        let _ = response;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+                ephemeral: self.config().execution.ephemeral_by_default,
+            },
+            chat.clone(),
+        ).await?;
         loop {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                self.events.publish_voice(VoiceEvent::Error {
-                    message: "timed out waiting for reply".into(),
-                });
-                return Ok(None);
-            }
-            match tokio::time::timeout(remaining, rx.recv()).await {
-                Err(_) => continue,
-                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
-                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => return Ok(None),
-                Ok(Ok(envelope)) => match envelope.event {
-                    CompanionEvent::MessageCompleted {
-                        session_id: sid,
-                        content,
-                        ..
-                    } if sid == session_id => {
-                        return Ok(Some(content));
-                    }
-                    CompanionEvent::MessageFailed {
-                        session_id: sid,
-                        error,
-                        ..
-                    } if sid == session_id => {
-                        self.events
-                            .publish_voice(VoiceEvent::Error { message: error });
+            tokio::select! {
+                biased;
+                _ = chat.cancelled() => return Ok(None),
+                _ = tokio::time::sleep_until(deadline) => {
+                    chat.cancel();
+                    return Err("timed out waiting for reply".into());
+                }
+                result = rx.recv() => match result {
+                    Ok(envelope) => match envelope.event {
+                        CompanionEvent::MessageCompleted { message_id, content, .. }
+                            if message_id == assistant_id => return Ok(Some(content)),
+                        CompanionEvent::MessageFailed { message_id, error, .. }
+                            if message_id == assistant_id => return Err(error.into()),
+                        CompanionEvent::GenerationCancelled { generation, .. }
+                            if generation == response.generation => return Ok(None),
+                        CompanionEvent::EmergencyStop { active: true, .. } => {
+                            chat.cancel();
+                            return Ok(None);
+                        }
+                        _ => {}
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => {
+                        chat.cancel();
                         return Ok(None);
                     }
-                    CompanionEvent::GenerationCancelled {
-                        session_id: sid, ..
-                    } if sid == session_id => {
-                        return Ok(None);
-                    }
-                    CompanionEvent::EmergencyStop { active: true, .. } => return Ok(None),
-                    _ => {}
-                },
+                }
             }
         }
     }
@@ -839,10 +847,6 @@ async fn voice_capture_loop(
                         if let Some(token) = speaking_token {
                             token.cancel();
                         }
-                        if was_thinking {
-                            // A new spoken instruction supersedes the in-flight reply.
-                            companion.cancel_all_chat_generations().await;
-                        }
                         if was_speaking || was_thinking {
                             events.publish_voice(VoiceEvent::SpeechInterrupted {
                                 reason: if was_speaking {
@@ -933,7 +937,7 @@ fn spawn_voice_segment(
     cancel: &CancellationToken,
     current_turn: &mut Option<CancellationToken>,
 ) {
-    let turn_cancel = CancellationToken::new();
+    let turn_cancel = cancel.child_token();
     *current_turn = Some(turn_cancel.clone());
     let companion = companion.clone();
     let events = events.clone();
@@ -1083,29 +1087,18 @@ async fn handle_voice_segment(
                     let _ = companion.voice_stop().await;
                     return;
                 }
-                // A newer spoken instruction supersedes any still-running work.
-                companion.cancel_all_chat_generations().await;
-                let live_commands = companion.voice.lock().await.live_commands;
-                if live_commands {
-                    // Minimal companion mode: talk to the desktop, not a chat,
-                    // preserving the same interaction session across utterances.
-                    let _ = companion.cancel_live().await;
-                    let result = match companion.voice_live_session_id().await {
-                        Ok(id) => companion.start_live(Some(id), utterance).await,
-                        Err(err) => Err(err),
-                    };
-                    if let Err(err) = result {
-                        events.publish_voice(VoiceEvent::Error {
-                            message: err.to_string(),
-                        });
+                let live_only = companion.voice.lock().await.live_commands;
+                let reply = companion.run_voice_chat(&utterance, turn_cancel, live_only).await;
+                if !turn_cancel.is_cancelled() && !cancel.is_cancelled() {
+                    if let Err(err) = reply {
+                        events.publish_voice(VoiceEvent::Error { message: err.to_string() });
                     }
-                } else if let Err(err) = companion.run_voice_chat(&utterance).await {
-                    events.publish_voice(VoiceEvent::Error {
-                        message: err.to_string(),
-                    });
                 }
             }
             let mut v = companion.voice.lock().await;
+            if cancel.is_cancelled() || turn_cancel.is_cancelled() {
+                return;
+            }
             if v.active && !v.speaking {
                 v.state = VoiceState::Listening;
                 let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
