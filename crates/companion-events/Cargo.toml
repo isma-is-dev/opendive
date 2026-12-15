@@ -1,6 +1,6 @@
 [package]
 name = "companion-events"
-description = "Bounded event bus, drop-oldest queues and latest-value channels for OpenCode Companion"
+description = "Bounded event bus, drop-oldest queues and latest-value channels for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

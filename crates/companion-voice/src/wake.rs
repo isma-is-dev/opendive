@@ -8,7 +8,7 @@
 use companion_security::emergency::normalize_utterance;
 
 /// Default wake phrases, longest first by convention.
-pub const DEFAULT_WAKE_PHRASES: &[&str] = &["hey companion", "oye companion", "companion"];
+pub const DEFAULT_WAKE_PHRASES: &[&str] = &["hey opendive", "oye opendive", "opendive", "hey companion", "oye companion", "companion"];
 
 /// Result of checking one transcript for a wake phrase.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-# Contributing to OpenCode Companion
+# Contributing to OpenDive
 
 Thanks for helping make computers accessible to everyone! This project is
 built to be contributed to by humans and AI agents alike.
@@ -19,10 +19,10 @@ tools (on Windows: MSVC Build Tools + WebView2; Linux: `libasound2-dev`,
 `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`; macOS: Xcode command line tools).
 
 ```bash
-git clone https://github.com/isma-is-dev/opencode-companion
-cd opencode-companion
+git clone https://github.com/isma-is-dev/opendive
+cd opendive
 cargo test --workspace
-cargo run -p companion-cli -- doctor
+cargo run -p opendive-cli -- doctor
 cd apps/desktop && pnpm install && pnpm tauri dev   # or: pnpm build
 ```
 

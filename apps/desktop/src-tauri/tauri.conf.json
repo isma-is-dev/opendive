@@ -1,0 +1,57 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OpenDive",
+  "version": "0.1.0",
+  "identifier": "dev.isma.opendive",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "OpenDive",
+        "width": 1220,
+        "height": 820,
+        "minWidth": 880,
+        "minHeight": 600,
+        "visible": false,
+        "resizable": true,
+        "center": true
+      },
+      {
+        "label": "overlay",
+        "title": "Companion",
+        "url": "index.html?view=overlay",
+        "width": 580,
+        "height": 420,
+        "minWidth": 420,
+        "minHeight": 280,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "resizable": true,
+        "shadow": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost"
+    },
+    "trayIcon": {
+      "iconPath": "icons/icon.png",
+      "iconAsTemplate": false
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "category": "Productivity",
+    "shortDescription": "Any model. Any desktop. Your voice. Your rules.",
+    "longDescription": "OpenDive is an open source, local-first desktop assistant with a global overlay, model-agnostic chat, voice mode, semantic and visual computer use, guide mode and OpenCode integration."
+  }
+}

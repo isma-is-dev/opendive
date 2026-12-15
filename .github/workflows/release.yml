@@ -42,7 +42,7 @@ jobs:
         working-directory: apps/desktop
         run: pnpm tauri build
       - name: Build CLI
-        run: cargo build --release -p companion-cli
+        run: cargo build --release -p opendive-cli
       - name: Upload bundles
         uses: actions/upload-artifact@v4
         with:

@@ -1,6 +1,6 @@
 [package]
 name = "companion-linux"
-description = "Experimental Linux (X11/Wayland) platform adapter for OpenCode Companion"
+description = "Experimental Linux (X11/Wayland) platform adapter for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

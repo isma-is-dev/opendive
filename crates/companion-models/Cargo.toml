@@ -1,6 +1,6 @@
 [package]
 name = "companion-models"
-description = "Provider-neutral model layer for OpenCode Companion (OpenAI-compatible and Anthropic providers, registry and routing)"
+description = "Provider-neutral model layer for OpenDive (OpenAI-compatible and Anthropic providers, registry and routing)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

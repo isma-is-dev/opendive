@@ -1,6 +1,6 @@
 [package]
 name = "companion-plugins"
-description = "Versioned extension manifests, validation, registry and an MCP stdio client/host for OpenCode Companion"
+description = "Versioned extension manifests, validation, registry and an MCP stdio client/host for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

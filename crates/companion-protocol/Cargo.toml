@@ -1,6 +1,6 @@
 [package]
 name = "companion-protocol"
-description = "Shared versioned data contracts for OpenCode Companion"
+description = "Shared versioned data contracts for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

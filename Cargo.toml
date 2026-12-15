@@ -27,8 +27,8 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
 license = "MIT"
-repository = "https://github.com/isma-is-dev/opencode-companion"
-authors = ["Ismael Martín García and OpenCode Companion contributors"]
+repository = "https://github.com/isma-is-dev/opendive"
+authors = ["Ismael Martín García and OpenDive contributors"]
 
 [workspace.dependencies]
 anyhow = "1"

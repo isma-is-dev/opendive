@@ -42,7 +42,7 @@ impl ObservationBundle {
         hex::encode(hasher.finalize())[..16].to_string()
     }
 
-    fn to_observations(&self) -> Vec<UntrustedContent> {
+    pub fn to_observations(&self) -> Vec<UntrustedContent> {
         let mut out = Vec::new();
         if let Some(window) = &self.active_window_title {
             out.push(UntrustedContent::new(

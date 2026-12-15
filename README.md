@@ -1,8 +1,8 @@
-# OpenCode Companion
+# OpenDive
 
 **Any model. Any desktop. Your voice. Your rules.**
 
-OpenCode Companion is an open source (MIT), local-first desktop assistant that
+OpenDive is an open source (MIT), local-first desktop assistant that
 lets you talk to and control your computer with natural language — typed or
 spoken — while using **any model**: free models, local models (Ollama,
 llama.cpp, LM Studio, vLLM) or your own paid provider. It is an independent,
@@ -14,7 +14,7 @@ programming tasks.
 > verified, experimental, pending or blocked. We do not claim parity with any
 > proprietary product and we never hide limitations.
 
-OpenCode Companion is an independent community project. It is **not**
+OpenDive is an independent community project. It is **not**
 affiliated with, sponsored by or endorsed by OpenAI or the OpenCode
 maintainers.
 
@@ -62,11 +62,11 @@ see what your platform/backend can actually do.
    MSVC build tools + WebView2.
 2. Clone and test:
    ```powershell
-   git clone https://github.com/isma-is-dev/opencode-companion
-   cd opencode-companion
+   git clone https://github.com/isma-is-dev/opendive
+   cd opendive
    cargo test --workspace
    ```
-3. Run the CLI: `cargo run -p companion-cli -- doctor`
+3. Run the CLI: `cargo run -p opendive-cli -- doctor`
 4. Run the desktop app:
    ```powershell
    cd apps/desktop
@@ -99,8 +99,8 @@ The **Models** settings page lets you add provider instances. Out of the box:
 Example fully-local setup:
 ```powershell
 ollama pull qwen2.5vl:7b        # or any tool-capable local model
-cargo run -p companion-cli -- models list --local
-cargo run -p companion-cli -- chat -m ollama/qwen2.5vl:7b "Hello, local world"
+cargo run -p opendive-cli -- models list --local
+cargo run -p opendive-cli -- chat -m ollama/qwen2.5vl:7b "Hello, local world"
 ```
 
 ## Voice setup
@@ -108,7 +108,7 @@ cargo run -p companion-cli -- chat -m ollama/qwen2.5vl:7b "Hello, local world"
 - **Speech output:** Windows SAPI works out of the box (no download). For
   lower-latency neural voices use any OpenAI-compatible `/v1/audio/speech`
   endpoint (Piper, Kokoro-FastAPI) or the `piper`/`espeak-ng`/`say` CLIs.
-- **Speech input:** point Companion at a local OpenAI-compatible
+- **Speech input:** point OpenDive at a local OpenAI-compatible
   `/v1/audio/transcriptions` endpoint (whisper.cpp server, faster-whisper
   server, speaches), or install `whisper-cli` from whisper.cpp together with a
   GGML model. Hex (anomalyco/hex) can be used as a local speech service when
@@ -119,8 +119,8 @@ cargo run -p companion-cli -- chat -m ollama/qwen2.5vl:7b "Hello, local world"
 ## OpenCode integration (Code Mode)
 
 Run `opencode serve --hostname 127.0.0.1 --port 4096` (or use the OpenCode
-background service; Companion also reads `service.json` discovery files).
-Companion connects over the OpenCode **V2** HTTP/SSE API with Basic auth
+background service; OpenDive also reads `service.json` discovery files).
+OpenDive connects over the OpenCode **V2** HTTP/SSE API with Basic auth
 (`opencode:<password>` from `OPENCODE_PASSWORD`) and lets you create sessions,
 choose agents/models (including free `opencode/*-free` models), send prompts,
 watch `session.text.delta` events and interrupt runs. A one-shot
@@ -191,8 +191,8 @@ verification dates: [docs/research/](docs/research/). Architecture and ADRs:
 
 ```bash
 cargo test --workspace
-cargo run -p companion-cli -- doctor
-cargo run -p companion-cli -- bench latency
+cargo run -p opendive-cli -- doctor
+cargo run -p opendive-cli -- bench latency
 cd apps/desktop && pnpm install && pnpm build
 ```
 
@@ -204,7 +204,7 @@ through the MCP stdio host and are confirmed by the permission engine.
 
 ## Proposal to OpenCode maintainers
 
-See [docs/PROPOSAL_OPENCODE.md](docs/PROPOSAL_OPENCODE.md) for what Companion
+See [docs/PROPOSAL_OPENCODE.md](docs/PROPOSAL_OPENCODE.md) for what OpenDive
 could contribute upstream and which APIs would help desktop clients. Not sent
 automatically; this repository is independent.
 

@@ -1,13 +1,13 @@
-# Proposal to the OpenCode maintainers — from OpenCode Companion
+# Proposal to the OpenCode maintainers — from OpenDive
 
 Status: draft for public discussion (not sent automatically). OpenCode
-Companion is an independent community project, MIT licensed, not affiliated
+OpenDive is an independent community project, MIT licensed, not affiliated
 with or endorsed by OpenCode. This note explains what we built, where we
 reused OpenCode's ecosystem, and what could be contributed upstream.
 
-## What Companion adds
+## What OpenDive adds
 
-Companion is a local-first desktop assistant with four interaction modes over
+OpenDive is a local-first desktop assistant with four interaction modes over
 one runtime:
 
 - **Overlay + chat:** global hotkey overlay and full chat window with any
@@ -66,12 +66,12 @@ OpenCode client, computer executor and Windows backend are tested locally;
 full end-to-end desktop flows and macOS/Linux backends are experimental or
 unverified. We do not claim parity with any proprietary product and have not
 run OSWorld/WindowsAgentArena yet. Benchmarks are reproducible from
-`benchmarks/` and `companion bench`.
+`benchmarks/` and `opendive bench`.
 
 ## How it could integrate
 
 - Ship as a standalone app that connects to any OpenCode server.
-- Optionally expose Companion's runtime as an OpenCode plugin/MCP server so
+- Optionally expose OpenDive's runtime as an OpenCode plugin/MCP server so
   OpenCode sessions can request desktop actions with the same permission
   engine (future work).
 - Reuse `companion-protocol`/`companion-security` concepts if OpenCode adds a

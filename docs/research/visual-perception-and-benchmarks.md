@@ -1,6 +1,6 @@
 # Visual Perception, Local Inference and Benchmarks — Research
 
-OpenCode Companion: desktop computer-use assistant. Research date: 2026-12-15. Claims verified against live repository/documentation sources unless explicitly marked "unverified". Public doc — English.
+OpenDive: desktop computer-use assistant. Research date: 2026-12-15. Claims verified against live repository/documentation sources unless explicitly marked "unverified". Public doc — English.
 
 ## 1. Local inference engines
 
@@ -41,7 +41,7 @@ Repo: https://github.com/microsoft/OmniParser (CC-BY-4.0 per GitHub license meta
 Repo: https://github.com/microsoft/playwright (Apache-2.0). Chromium/Firefox/WebKit automation; Node/Python/.NET/Java. AI-agent angle: Playwright MCP server (`@playwright/mcp`) gives agents structured browser control via accessibility snapshots; CLI targets coding agents. From Rust: no official Rust bindings (unverified); drive via `playwright` CLI/MCP subprocess, or WebDriver BiDi over HTTP. Role: web-domain fallback; deterministic locators always beat pixels.
 
 ### OSWorld — XLANG Lab (HKU)
-Repo: https://github.com/xlang-ai/OSWorld (Apache-2.0); OSWorld 2.0: https://github.com/xlang-ai/OSWorld-V2 (Apache-2.0, arxiv:2606.29537). v1: 369 real computer tasks (361 excluding Google Drive) on Ubuntu/Windows/macOS VMs; humans ~72.36%, best published model 12.24% (paper), failures dominated by GUI grounding. v2: 108 long-horizon tasks (human median ~1.6 h/task); Claude Opus 4.8 (max thinking, 500 steps) 20.6% binary completion per osworld-v2.xlang.ai; public leaderboard shows later Claude Opus 5 variants up to ~44% (official status varies — unverified). Role: primary desktop benchmark to run OpenCode Companion against.
+Repo: https://github.com/xlang-ai/OSWorld (Apache-2.0); OSWorld 2.0: https://github.com/xlang-ai/OSWorld-V2 (Apache-2.0, arxiv:2606.29537). v1: 369 real computer tasks (361 excluding Google Drive) on Ubuntu/Windows/macOS VMs; humans ~72.36%, best published model 12.24% (paper), failures dominated by GUI grounding. v2: 108 long-horizon tasks (human median ~1.6 h/task); Claude Opus 4.8 (max thinking, 500 steps) 20.6% binary completion per osworld-v2.xlang.ai; public leaderboard shows later Claude Opus 5 variants up to ~44% (official status varies — unverified). Role: primary desktop benchmark to run OpenDive against.
 
 ### WindowsAgentArena — Microsoft
 Repo: https://github.com/microsoft/WindowsAgentArena (MIT, arxiv:2409.08264, ICML 2025). 150+ tasks (154 initial) in real Windows 11 VMs; Navi agent 19.5% vs human 74.5%; parallelizable on Azure (~20 min full run). Perception: Navi configs combine OmniParser set-of-marks with the UIA accessibility tree; `--a11y-backend uia` recommended (`mixed-omni` + `uia` gave best results; `win32` backend faster but less accurate). Third-party leaderboard lists UI-TARS-2 at 50.6% on WAA (benchmarkalmanac — claimed/labs number, **not independently verified**).
@@ -61,7 +61,7 @@ AT-SPI2 over D-Bus (`at-spi2-core`, `libatspi`, `pyatspi`): roles, states, bound
 ### Linux — XDG Desktop Portal + PipeWire
 ScreenCast portal `org.freedesktop.portal.ScreenCast` (v6 per flatpak.github.io docs): `CreateSession`, `SelectSources`, `Start` (user picker dialog), `OpenPipeWireRemote` (fd over D-Bus); cursor modes hidden/embedded/metadata; entitlements gate access. `RemoteDesktop` portal is a separate interface for pointer/keyboard input — capture does **not** imply control. PipeWire carries the stream (nodes/buffers; node IDs are recyclable, so v6 recommends `pipewire-serial` targeting). Wayland restriction: ordinary clients cannot read other apps' pixels; portal + compositor mediation is the only supported path (X11 allowed `XGetImage`-style grabs). Availability and window-picker support vary by compositor backend (gnome/kde/wlr).
 
-## 5. Recommendation — OpenCode Companion perception architecture
+## 5. Recommendation — OpenDive perception architecture
 
 Tiered perception, cheapest and most deterministic first:
 

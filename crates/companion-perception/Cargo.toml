@@ -1,6 +1,6 @@
 [package]
 name = "companion-perception"
-description = "Screen change detection, observation freshness, OCR/grounding adapters and bounded continuous perception for OpenCode Companion"
+description = "Screen change detection, observation freshness, OCR/grounding adapters and bounded continuous perception for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

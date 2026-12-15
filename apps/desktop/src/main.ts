@@ -1,0 +1,1835 @@
+import "./styles.css";
+import { api, isTauri, onEvent } from "./bridge";
+import { escapeHtml, renderMarkdown } from "./markdown";
+import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
+import type * as T from "./types";
+
+// ---------------------------------------------------------------------------
+// Tiny DOM helper
+// ---------------------------------------------------------------------------
+type Child = Node | string | number | null | undefined | false;
+function h(tag: string, attrs: Record<string, unknown> = {}, ...children: Child[]): any {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") node.className = String(value);
+    else if (key === "html") node.innerHTML = String(value);
+    else if (key === "text") node.textContent = String(value);
+    else if (key.startsWith("on") && typeof value === "function") {
+      node.addEventListener(key.slice(2).toLowerCase(), value as EventListener);
+    } else if (key === "value") (node as HTMLInputElement).value = String(value);
+    else if (key === "checked") (node as HTMLInputElement).checked = Boolean(value);
+    else if (key === "disabled") (node as HTMLButtonElement).disabled = Boolean(value);
+    else if (key === "selected") (node as HTMLOptionElement).selected = Boolean(value);
+    else node.setAttribute(key, String(value));
+  }
+  for (const child of children) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(typeof child === "number" ? document.createTextNode(String(child)) : typeof child === "string" ? document.createTextNode(child) : child);
+  }
+  return node;
+}
+const $ = <E extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as E | null;
+
+function iconButton(label: string, glyph: string, onClick: () => void, extra: Record<string, unknown> = {}): HTMLButtonElement {
+  return h("button", { class: "btn btn-ghost btn-icon", title: label, "aria-label": label, onclick: onClick, ...extra }, glyph) as HTMLButtonElement;
+}
+
+// ---------------------------------------------------------------------------
+// App state
+// ---------------------------------------------------------------------------
+type ViewName = "chat" | "live" | "guide" | "code" | "settings";
+
+const params = new URLSearchParams(location.search);
+const WINDOW_VIEW = params.get("view") ?? "main";
+const GUIDE_MONITOR = {
+  id: Number(params.get("monitor") ?? "-1"),
+  x: Number(params.get("mx") ?? "0"),
+  y: Number(params.get("my") ?? "0"),
+  width: Number(params.get("mw") ?? "1920"),
+  height: Number(params.get("mh") ?? "1080"),
+  scale: Number(params.get("scale") ?? "1"),
+};
+
+interface StreamDeltaState { messageId: string; sessionId: string; text: string; }
+interface LiveLogEntry { id: string; kind: "state" | "proposed" | "result" | "info"; text: string; ok?: boolean; risk?: string; time: number; }
+interface CodeEntry { id: string; role: string; text: string; }
+
+const state = {
+  snapshot: null as T.AppSnapshot | null,
+  models: [] as T.ModelInfo[],
+  sessions: [] as T.SessionSummary[],
+  search: "",
+  view: "chat" as ViewName,
+  settingsTab: "general",
+  confirmation: null as T.ConfirmationRequest | null,
+  streaming: null as StreamDeltaState | null,
+  pendingAttachments: [] as T.Attachment[],
+  tasks: {} as Record<string, T.TaskInfo>,
+  liveLog: [] as LiveLogEntry[],
+  liveSessionId: null as string | null,
+  livePreview: null as T.PreviewResult | null,
+  guide: null as T.GuideSession | null,
+  guideMonitorId: GUIDE_MONITOR.id,
+  doctor: null as T.DoctorReport | null,
+  devices: null as T.VoiceDevices | null,
+  code: {
+    status: null as T.OpenCodeStatus | null,
+    sessions: [] as T.OpenCodeSession[],
+    activeSessionId: null as string | null,
+    agents: [] as T.OpenCodeAgent[],
+    models: [] as T.OpenCodeModel[],
+    entries: [] as CodeEntry[],
+    providerId: "",
+    modelId: "",
+    agent: "",
+  },
+  overlay: {
+    sessionId: null as string | null,
+    messages: [] as T.ChatMessage[],
+    pinned: false,
+    streaming: null as StreamDeltaState | null,
+  },
+};
+
+function applyAppearance(): void {
+  const exec = state.snapshot?.settings.execution;
+  if (!exec) return;
+  document.documentElement.dataset.theme = exec.theme === "system"
+    ? (window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark")
+    : exec.theme;
+  document.documentElement.dataset.motion = exec.reduceMotion ? "reduce" : "full";
+  document.documentElement.style.setProperty("--scale", String(exec.textScale || 1));
+  setLang(exec.language === "es" ? "es" : "en");
+}
+
+function toast(message: string, kind: "info" | "ok" | "error" = "info"): void {
+  const stack = $("#toast-stack");
+  if (!stack) return;
+  const item = h("div", { class: `toast ${kind}`, role: "status" }, message);
+  stack.append(item);
+  setTimeout(() => item.remove(), 5000);
+}
+
+function errorMessage(err: unknown): string {
+  if (err === "backend-unavailable") return t("backendUnavailable");
+  if (typeof err === "string") return err;
+  if (err instanceof Error) return err.message;
+  try { return JSON.stringify(err); } catch { return String(err); }
+}
+
+function formatTime(ms: number): string {
+  const d = new Date(ms);
+  return d.toLocaleString(getLang() === "es" ? "es-ES" : "en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function shortModel(ref?: T.ModelRef | null): string {
+  return ref ? `${ref.provider}/${ref.model}` : "";
+}
+
+function modelOptions(select: HTMLSelectElement, selected: string | null, allowNone = true): void {
+  select.innerHTML = "";
+  if (allowNone) select.append(h("option", { value: "" }, t("model") + "…"));
+  const groups = new Map<string, HTMLOptGroupElement>();
+  for (const m of state.models) {
+    const provider = m.reference.provider;
+    let group = groups.get(provider);
+    if (!group) {
+      group = document.createElement("optgroup");
+      group.label = provider;
+      groups.set(provider, group);
+      select.append(group);
+    }
+    const tags: string[] = [];
+    if (m.local) tags.push(t("localTag"));
+    if (m.free) tags.push(t("freeTag"));
+    if (m.capabilities.vision) tags.push("vision");
+    if (m.capabilities.tool_calling) tags.push("tools");
+    const opt = h("option", { value: `${m.reference.provider}/${m.reference.model}` }, `${m.name}${tags.length ? ` [${tags.join(", ")}]` : ""}`);
+    if (`${m.reference.provider}/${m.reference.model}` === selected) opt.selected = true;
+    group.append(opt);
+  }
+  if (selected && !Array.from(select.querySelectorAll("option")).some((o) => (o as HTMLOptionElement).value === selected)) {
+    select.append(h("option", { value: selected, selected: true }, selected));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap
+// ---------------------------------------------------------------------------
+async function bootstrap(): Promise<void> {
+  if (!isTauri()) {
+    const root = $("#app")!;
+    root.replaceChildren(h("div", { class: "center-note" }, h("h2", {}, t("appName")), h("p", {}, t("backendUnavailable"))));
+    return;
+  }
+  if (WINDOW_VIEW === "overlay") { await initOverlay(); return; }
+  if (WINDOW_VIEW === "guide") { await initGuideOverlay(); return; }
+  try {
+    const snapshot = await api.snapshot();
+    state.snapshot = snapshot;
+    state.models = snapshot.models;
+    state.sessions = snapshot.sessions;
+    state.guide = snapshot.guide ?? null;
+    applyAppearance();
+    await buildShell();
+    await onEvent(handleEvent);
+    if (snapshot.session) {
+      state.view = "chat";
+    }
+    renderView();
+    renderSidebar();
+    renderTopbar();
+    // Populate liveLog with any already-active task.
+    const pending = snapshot.pendingConfirmations ?? [];
+    if (pending.length) openConfirmation(pending[0]);
+  } catch (err) {
+    const root = $("#app")!;
+    root.replaceChildren(h("div", { class: "center-note" }, h("h2", {}, t("appName")), h("p", {}, errorMessage(err))));
+  }
+}
+
+let confirmKeyHandler: ((ev: KeyboardEvent) => void) | null = null;
+
+function showModal(content: HTMLElement, wide = false): HTMLElement {
+  let container: HTMLElement | null = $("#modal-root");
+  if (!container) {
+    const created = h("div", { id: "modal-root" }) as HTMLElement;
+    document.body.append(created);
+    container = created;
+  }
+  const root = container;
+  const backdrop = h("div", { class: "modal-backdrop" }, h("div", { class: `modal${wide ? " wide" : ""}`, role: "dialog", "aria-modal": "true" }, content));
+  root.replaceChildren(backdrop);
+  return backdrop;
+}
+function closeModal(): void {
+  $("#modal-root")?.replaceChildren();
+  if (confirmKeyHandler) { document.removeEventListener("keydown", confirmKeyHandler); confirmKeyHandler = null; }
+}
+
+function openConfirmation(request: T.ConfirmationRequest): void {
+  if (state.confirmation && state.confirmation.id !== request.id) {
+    // Queue handled by runtime; show the newest only when nothing else is open.
+  }
+  state.confirmation = request;
+  const privileged = request.risk === "privileged";
+  const scopeName = `scope-${request.id}`;
+  const scopeRadio = (value: string, label: string, checked = false, disabled = false) =>
+    h("label", { class: "scope-option" }, h("input", { type: "radio", name: scopeName, value, checked, disabled }), label);
+  let backdrop: HTMLElement;
+  const actions = h("div", { class: "modal-actions" },
+    h("button", { class: "btn", onclick: () => { void respond(false); } }, t("deny")),
+    h("button", { class: "btn btn-primary", onclick: () => {
+      const scope = (document.querySelector(`input[name="${scopeName}"]:checked`) as HTMLInputElement | null)?.value ?? "once";
+      void respond(true, scope as "once" | "session" | "always");
+    } }, t("approveOnce")),
+  );
+  async function respond(approved: boolean, scope?: "once" | "session" | "always"): Promise<void> {
+    closeModal();
+    state.confirmation = null;
+    try {
+      await api.respondConfirmation(request.id, approved, scope);
+      if (approved) toast("Permission granted", "ok");
+    } catch (err) {
+      toast(errorMessage(err), "error");
+    }
+    void refreshConfirmations();
+  }
+  const content = h("div", {},
+    h("div", { class: "modal-head" },
+      h("span", { class: `risk risk_${request.risk}` }, riskLabel(request.risk)),
+      h("h2", {}, t("confirmTitle")),
+      h("span", { class: "spacer" }),
+      h("span", { class: "eyebrow mono" }, request.category),
+    ),
+    h("div", { class: "confirm-summary" }, request.summary),
+    h("div", { class: "confirm-consequences" }, request.consequences),
+    h("div", { class: "confirm-action mono" }, JSON.stringify(request.action, null, 2)),
+    h("div", { class: "scope-options" },
+      scopeRadio("once", t("approveOnce"), true),
+      scopeRadio("session", t("approveSession"), false, privileged),
+      scopeRadio("always", t("approveAlways"), false, privileged),
+    ),
+    privileged ? h("div", { class: "confirm-warning" }, "Privileged actions can only be approved for this single action.") : null,
+    actions,
+  );
+  backdrop = showModal(content);
+  backdrop.addEventListener("mousedown", (ev) => { if (ev.target === backdrop) { void respond(false); } });
+  confirmKeyHandler = (ev: KeyboardEvent) => {
+    if (ev.key === "Escape") { ev.preventDefault(); void respond(false); }
+  };
+  document.addEventListener("keydown", confirmKeyHandler);
+  setTimeout(() => ($(".modal-actions .btn", content) as HTMLButtonElement | null)?.focus(), 20);
+}
+
+async function refreshConfirmations(): Promise<void> {
+  try {
+    const pending = await api.pendingConfirmations();
+    if (!state.confirmation && pending.length > 0) openConfirmation(pending[0]);
+  } catch { /* ignore */ }
+}
+
+async function refreshSessions(): Promise<void> {
+  try {
+    state.sessions = await api.listSessions(state.search || undefined, 120);
+    renderSessionList();
+  } catch { /* ignore */ }
+}
+
+async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
+  const ev = envelope.event as any;
+  switch (ev.type) {
+    case "session_created":
+    case "session_updated":
+    case "session_deleted":
+      await refreshSessions();
+      if (ev.type === "session_deleted" && state.snapshot?.session?.id === ev.sessionId) {
+        state.snapshot!.session = undefined;
+        closeSessionView();
+      }
+      break;
+    case "message_started": {
+      if (state.snapshot?.session && ev.sessionId === state.snapshot.session.id) {
+        const msg: T.ChatMessage = {
+          id: ev.messageId, role: ev.role, content: "", attachments: [], toolCalls: [],
+          createdAtUnixMs: Date.now(), model: ev.model ?? null,
+        };
+        if (!state.snapshot.session.messages.some((m) => m.id === msg.id)) {
+          state.snapshot.session.messages.push(msg);
+        }
+        state.streaming = { messageId: ev.messageId, sessionId: ev.sessionId, text: "" };
+        renderMessages();
+      }
+      break;
+    }
+    case "message_delta": {
+      if (state.streaming && state.streaming.messageId === ev.messageId) {
+        state.streaming.text += ev.delta;
+        const msg = state.snapshot?.session?.messages.find((m) => m.id === ev.messageId);
+        if (msg) msg.content = state.streaming.text;
+        const node = document.querySelector(`[data-msg-id="${ev.messageId}"] .msg-body`);
+        if (node) node.textContent = state.streaming.text;
+        const box = $(".messages");
+        if (box) box.scrollTop = box.scrollHeight;
+      }
+      break;
+    }
+    case "message_completed": {
+      if (state.snapshot?.session && ev.sessionId === state.snapshot.session.id) {
+        const msg = state.snapshot.session.messages.find((m) => m.id === ev.messageId);
+        if (msg) msg.content = ev.content;
+        state.streaming = null;
+        renderMessages();
+      }
+      await refreshSessions();
+      break;
+    }
+    case "message_failed": {
+      if (state.snapshot?.session && ev.sessionId === state.snapshot.session.id) {
+        const msg = state.snapshot.session.messages.find((m) => m.id === ev.messageId);
+        if (msg) { msg.content = msg.content || `⚠︎ ${ev.error}`; msg.error = ev.error; }
+        state.streaming = null;
+        renderMessages();
+      }
+      toast(ev.error, "error");
+      break;
+    }
+    case "generation_cancelled": {
+      if (state.streaming && state.streaming.sessionId === ev.sessionId) {
+        state.streaming = null;
+        renderMessages();
+      }
+      break;
+    }
+    case "confirmation_requested": {
+      openConfirmation(ev.request as T.ConfirmationRequest);
+      break;
+    }
+    case "confirmation_resolved": {
+      if (state.confirmation?.id === ev.id) { closeModal(); state.confirmation = null; }
+      void refreshConfirmations();
+      break;
+    }
+    case "permissions_changed": {
+      if (state.view === "settings" && state.settingsTab === "permissions") renderView();
+      break;
+    }
+    case "task_created": {
+      const task = ev.task as T.TaskInfo;
+      state.tasks[task.id] = task;
+      if (state.view === "live") renderView();
+      break;
+    }
+    case "task_state_changed": {
+      const task = state.tasks[ev.taskId];
+      if (task) { task.state = ev.state; task.updatedAtUnixMs = Date.now(); }
+      pushLiveLog({ id: `state-${Date.now()}`, kind: "state", text: `${stateLabel(ev.state)} — ${ev.detail}`, time: Date.now() });
+      if (state.view === "live") renderView();
+      break;
+    }
+    case "task_action_proposed": {
+      pushLiveLog({ id: `prop-${ev.actionId}`, kind: "proposed", text: `${ev.summary} [${riskLabel(ev.risk)}]`, risk: ev.risk, time: Date.now() });
+      if (state.view === "live") renderView();
+      break;
+    }
+    case "task_action_result": {
+      pushLiveLog({ id: `res-${ev.actionId}-${Date.now()}`, kind: "result", text: `${ev.ok ? "Completed" : "Not completed"} — ${ev.message} (${ev.durationMs} ms)`, ok: ev.ok, time: Date.now() });
+      if (ev.taskId === state.liveSessionId) { /* noop */ }
+      if (state.view === "live") renderView();
+      break;
+    }
+    case "task_finished": {
+      const task = state.tasks[ev.taskId];
+      if (task) task.state = ev.state;
+      pushLiveLog({ id: `fin-${Date.now()}`, kind: "info", text: `${stateLabel(ev.state)} — ${ev.summary}`, ok: ev.state === "completed", time: Date.now() });
+      await refreshSessions();
+      // If the live task ran in the active chat session, show its assistant message.
+      if (state.snapshot?.session && state.liveSessionId === state.snapshot.session.id) {
+        await loadSession(state.snapshot.session.id, false);
+      }
+      if (state.view === "live") renderView();
+      break;
+    }
+    case "voice": await handleVoiceEvent(ev.event as any); break;
+    case "guide_updated": {
+      state.guide = ev.guide as T.GuideSession;
+      if (state.view === "guide") renderView();
+      break;
+    }
+    case "opencode_status": {
+      state.code.status = { available: ev.available, baseUrl: ev.baseUrl, detail: ev.detail, cliVersion: state.code.status?.cliVersion ?? null };
+      if (state.view === "code") renderView();
+      break;
+    }
+    case "opencode_event": {
+      handleOpenCodeEvent(ev.payload);
+      break;
+    }
+    case "emergency_stop": {
+      if (state.snapshot) state.snapshot.emergencyActive = ev.active;
+      renderBanner();
+      if (ev.active) { toast(`Emergency stop: ${ev.reason}`, "error"); }
+      break;
+    }
+    case "notice": {
+      toast(ev.message, ev.level === "error" ? "error" : "info");
+      break;
+    }
+    case "error": {
+      toast(ev.message, "error");
+      break;
+    }
+    default: break;
+  }
+}
+
+function pushLiveLog(entry: LiveLogEntry): void {
+  state.liveLog.push(entry);
+  if (state.liveLog.length > 200) state.liveLog.shift();
+}
+
+async function handleVoiceEvent(ev: any): Promise<void> {
+  if (!state.snapshot) return;
+  state.snapshot.voice.state = ev.type === "state_changed" ? ev.state : state.snapshot.voice.state;
+  if (ev.type === "state_changed") state.snapshot.voice.listening = ev.state === "listening" || ev.state === "capturing";
+  if (ev.type === "partial_transcript") state.snapshot.voice.partial = ev.text;
+  if (ev.type === "final_transcript") { state.snapshot.voice.lastTranscript = ev.text; state.snapshot.voice.partial = ""; }
+  if (ev.type === "speech_started") state.snapshot.voice.partial = "";
+  if (ev.type === "error") toast(ev.message, "error");
+  if (ev.type === "emergency_command") toast(`Emergency command: ${ev.phrase}`, "error");
+  updateVoiceStrip();
+}
+
+// ---------------------------------------------------------------------------
+// Shell
+// ---------------------------------------------------------------------------
+async function buildShell(): Promise<void> {
+  const root = $("#app")!;
+  root.replaceChildren();
+  root.append(
+    h("div", { class: "app-shell", id: "shell" },
+      h("aside", { class: "sidebar" }, h("div", { id: "sidebar-content", class: "col", style: "height:100%; min-height:0;" })),
+      h("main", { class: "main" },
+        h("div", { id: "banner-root" }),
+        h("header", { class: "topbar", id: "topbar" }),
+        h("section", { class: "view", id: "view-root" }),
+      ),
+    ),
+    h("div", { id: "toast-stack", class: "toast-stack", "aria-live": "polite" }),
+  );
+  renderBanner();
+}
+
+async function renderSidebar(): Promise<void> {
+  const container = $("#sidebar-content");
+  if (!container) return;
+  const snap = state.snapshot;
+  if (!snap) return;
+  const exec = snap.settings.execution;
+  const profileSelect = h("select", {
+    class: "select profile-select", "aria-label": t("profile"),
+    onchange: async (e: Event) => {
+      const value = (e.target as HTMLSelectElement).value as T.ExecutionSettings["profile"];
+      try {
+        await api.updateSettings({ execution: { profile: value } });
+        await refreshSnapshot();
+        toast(`${t("profile")}: ${profileLabel(value)}`, "ok");
+      } catch (err) { toast(errorMessage(err), "error"); }
+    },
+  },
+    h("option", { value: "offline", selected: exec.profile === "offline" }, t("profileOffline")),
+    h("option", { value: "free", selected: exec.profile === "free" }, t("profileFree")),
+    h("option", { value: "private_cloud", selected: exec.profile === "private_cloud" }, t("profilePrivate")),
+    h("option", { value: "hybrid", selected: exec.profile === "hybrid" }, t("profileHybrid")),
+  );
+  const searchInput = h("input", {
+    class: "input", type: "search", placeholder: t("searchSessions"), "aria-label": t("searchSessions"),
+    value: state.search,
+    oninput: (e: Event) => {
+      state.search = (e.target as HTMLInputElement).value;
+      void refreshSessions();
+    },
+  });
+  const navBtn = (view: ViewName, glyph: string, label: string) =>
+    h("button", { class: `nav-btn${state.view === view ? " active" : ""}`, "aria-current": state.view === view ? "page" : undefined, onclick: () => switchView(view) },
+      h("span", { class: "nav-glyph", "aria-hidden": "true" }, glyph), h("span", { class: "nav-label" }, label));
+  const providerModel = modelLabelForFooter();
+  container.replaceChildren(
+    h("div", { class: "sidebar-top" },
+      h("div", { class: "brand" }, h("span", { class: "brand-mark" }, "OD"), h("span", { class: "brand-name" }, "OpenDive")),
+      h("div", { class: "brand-tag" }, "Any model. Any desktop. Your voice. Your rules."),
+      h("button", { class: "btn btn-primary", onclick: () => newChat() }, "+ ", t("newChat")),
+      h("div", { class: "sidebar-search" }, searchInput),
+    ),
+    h("nav", { class: "nav", "aria-label": "Main" },
+      navBtn("chat", "◧", t("chat")),
+      navBtn("live", "◎", t("live")),
+      navBtn("guide", "◇", t("guide")),
+      navBtn("code", "⌘", t("code")),
+    ),
+    h("div", { class: "sessions", "aria-label": t("sessions") || "Sessions" }),
+    h("div", { class: "sidebar-foot" },
+      profileSelect,
+      h("div", { class: "status-line" }, h("span", { class: "dot " + statusDot() }), h("span", { class: "label truncate", title: providerModel }, providerModel)),
+      h("div", { class: "status-line" },
+        h("button", { class: "btn btn-ghost btn-sm", style: "padding:1px 4px", onclick: () => switchView("settings") }, "⚙ " + t("settings")),
+        h("span", { class: "spacer" }),
+        h("span", { class: "mono faint" }, "v" + snap.version),
+      ),
+    ),
+  );
+  renderSessionList();
+}
+
+function profileLabel(p: string): string {
+  return p === "offline" ? t("profileOffline") : p === "free" ? t("profileFree") : p === "private_cloud" ? t("profilePrivate") : t("profileHybrid");
+}
+
+function modelLabelForFooter(): string {
+  const exec = state.snapshot?.settings.execution;
+  const def = exec?.defaultModel || "";
+  if (def) return def;
+  const local = state.models.find((m) => m.local);
+  return local ? shortModel(local.reference) + " (auto)" : t("noModel");
+}
+
+function statusDot(): string {
+  const snap = state.snapshot;
+  if (!snap) return "";
+  if (snap.emergencyActive) return "danger";
+  if (snap.permissions.length > 0) return "warn";
+  if (snap.voice.listening) return "ok pulse";
+  return snap.settings.execution.profile === "offline" ? "ok" : "";
+}
+
+function renderSessionList(): void {
+  const container = $(".sessions");
+  if (!container) return;
+  container.replaceChildren();
+  if (state.sessions.length === 0) {
+    container.append(h("div", { class: "empty-line", style: "padding: 10px 8px" }, t("noSessions")));
+    return;
+  }
+  for (const s of state.sessions) {
+    const active = state.snapshot?.session?.id === s.id && state.view === "chat";
+    const item = h("div", { class: `session-item${active ? " active" : ""}`, role: "button", tabindex: "0",
+      onclick: () => void openSession(s.id),
+      onkeydown: (ev: KeyboardEvent) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); void openSession(s.id); } },
+    },
+      h("div", { class: "row" },
+        s.pinned ? h("span", { class: "faint", title: "Pinned" }, "★") : null,
+        h("span", { class: "title" }, s.title || t("newChat")),
+        h("button", { class: "session-del", title: t("deleteAll") ? "Delete" : "Delete", "aria-label": "Delete chat", onclick: (ev: Event) => { ev.stopPropagation(); void deleteSession(s.id); } }, "✕"),
+      ),
+      h("div", { class: "meta" },
+        s.ephemeral ? h("span", { class: "badge badge-accent" }, t("ephemeral")) : null,
+        state.snapshot?.session?.id === s.id && s.id === state.liveSessionId ? h("span", { class: "badge" }, t("live")) : null,
+        h("span", {}, formatTime(s.updatedAtUnixMs)),
+      ),
+    );
+    container.append(item);
+  }
+}
+
+function renderTopbar(): void {
+  const bar = $("#topbar");
+  if (!bar) return;
+  const titles: Record<ViewName, string> = { chat: t("chat"), live: t("live"), guide: t("guide"), code: t("code"), settings: t("settingsTitle") };
+  const snap = state.snapshot;
+  bar.replaceChildren(
+    h("span", { class: "topbar-title" }, titles[state.view]),
+    h("span", { class: "topbar-meta truncate" }, state.view === "chat" && snap?.session ? `· ${snap.session.title}` : ""),
+    h("span", { class: "spacer" }),
+    h("span", { class: "badge" + (snap?.settings.execution.profile === "offline" ? " badge-ok" : " badge-accent") }, profileLabel(snap?.settings.execution.profile ?? "free")),
+    h("button", {
+      class: "btn btn-sm", title: t("overlayHint"), onclick: async () => { try { await api.toggleOverlay(); } catch (err) { toast(errorMessage(err), "error"); } },
+    }, "▣ " + t("overlayHint").split(" ")[0]),
+    h("button", {
+      class: "btn btn-danger btn-sm", title: `Emergency stop (${t("emergency")})`,
+      onclick: async () => { try { await api.emergencyStop(); } catch (err) { toast(errorMessage(err), "error"); } },
+    }, "■ " + t("emergency")),
+  );
+}
+
+function renderBanner(): void {
+  const root = $("#banner-root");
+  if (!root || !state.snapshot) return;
+  root.replaceChildren();
+  if (state.snapshot.emergencyActive) {
+    root.append(h("div", { class: "emergency-banner", role: "alert" },
+      h("strong", {}, "■ " + t("emergencyActive")),
+      h("span", { class: "spacer" }),
+      h("button", { class: "btn btn-sm", onclick: async () => { try { await api.clearEmergency(); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("resume")),
+    ));
+  }
+}
+
+function switchView(view: ViewName): void {
+  state.view = view;
+  renderSidebar();
+  renderTopbar();
+  renderView();
+}
+
+function closeSessionView(): void {
+  if (state.snapshot) state.snapshot.session = undefined;
+  state.streaming = null;
+  state.view = "chat";
+  renderSidebar();
+  renderTopbar();
+  renderView();
+}
+
+function newChat(): void {
+  if (state.snapshot) state.snapshot.session = undefined;
+  state.streaming = null;
+  state.liveSessionId = null;
+  state.liveLog = [];
+  state.view = "chat";
+  renderSidebar();
+  renderTopbar();
+  renderView();
+}
+
+async function openSession(id: string): Promise<void> {
+  await loadSession(id, true);
+}
+
+async function loadSession(id: string, switchToChat: boolean): Promise<void> {
+  try {
+    const detail = await api.getSession(id);
+    state.snapshot!.session = detail;
+    state.streaming = null;
+    if (switchToChat) state.view = "chat";
+    renderSidebar();
+    renderTopbar();
+    if (switchToChat) renderView(); else renderMessages();
+  } catch (err) {
+    toast(errorMessage(err), "error");
+  }
+}
+
+async function deleteSession(id: string): Promise<void> {
+  try {
+    await api.deleteSession(id);
+    if (state.snapshot?.session?.id === id) closeSessionView();
+    await refreshSessions();
+  } catch (err) { toast(errorMessage(err), "error"); }
+}
+
+async function refreshSnapshot(): Promise<void> {
+  try {
+    const snap = await api.snapshot();
+    // Keep ephemeral live UI state that isn't part of the snapshot.
+    snap.session = state.snapshot?.session ?? snap.session;
+    state.snapshot = snap;
+    state.models = snap.models;
+    state.sessions = snap.sessions;
+    applyAppearance();
+    renderSidebar();
+    renderTopbar();
+    renderBanner();
+    updateVoiceStrip();
+  } catch { /* ignore */ }
+}
+
+function updateVoiceStrip(): void {
+  const strip = $("#voice-strip");
+  if (!strip || !state.snapshot) return;
+  const v = state.snapshot.voice;
+  strip.className = "voice-strip" + (v.listening ? " listening" : "");
+  strip.replaceChildren(
+    h("span", { class: "voice-indicator" },
+      h("span", { class: "voice-bars", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i")),
+      v.listening ? t("listening") : t("notListening"),
+    ),
+    h("span", { class: "truncate muted", style: "flex:1" }, v.partial || v.lastTranscript || ""),
+    h("span", { class: "eyebrow mono" }, v.state),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// View router
+// ---------------------------------------------------------------------------
+function renderView(): void {
+  const root = $("#view-root");
+  if (!root) return;
+  switch (state.view) {
+    case "chat": root.replaceChildren(renderChatView()); break;
+    case "live": root.replaceChildren(renderLiveView()); break;
+    case "guide": root.replaceChildren(renderGuidePanel()); break;
+    case "code": root.replaceChildren(renderCodeView()); break;
+    case "settings": root.replaceChildren(renderSettingsView()); break;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Chat view
+// ---------------------------------------------------------------------------
+function renderChatView(): HTMLElement {
+  const snap = state.snapshot!;
+  const view = h("div", { class: "chat-view" });
+  const messages = h("div", { class: "messages", role: "log", "aria-live": "polite", tabindex: "0" }, h("div", { class: "messages-inner", id: "messages-inner" }));
+  view.append(messages);
+
+  const strip = h("div", { class: "voice-strip", id: "voice-strip" });
+  const composerWrap = h("div", { class: "composer-wrap" });
+  const textarea = h("textarea", {
+    class: "textarea", rows: "2", placeholder: t("composerPlaceholder"), "aria-label": t("composerPlaceholder"),
+    onkeydown: (ev: KeyboardEvent) => {
+      if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+        ev.preventDefault();
+        void submit();
+      }
+      if (ev.key === "ArrowUp" && (ev.target as HTMLTextAreaElement).value === "") {
+        // focus last user message for editing reference
+      }
+    },
+    oninput: () => autoGrow(textarea),
+  }) as HTMLTextAreaElement;
+  const modelSel = h("select", { class: "select composer-model", "aria-label": t("model") }) as HTMLSelectElement;
+  modelOptions(modelSel, snap.session?.model ? shortModel(snap.session.model) : (snap.settings.execution.defaultModel ?? ""));
+  modelSel.onchange = async () => {
+    const value = modelSel.value;
+    try { await api.updateSettings({ execution: { defaultModel: value || "" } }); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); }
+  };
+  const fileInput = h("input", { type: "file", multiple: true, class: "hidden", onchange: (ev: Event) => void addFiles((ev.target as HTMLInputElement).files) }) as HTMLInputElement;
+  const attachmentsBox = h("div", { class: "composer-attachments" });
+  const attachBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("attach"), "aria-label": t("attach"), onclick: () => fileInput.click() }, "＋") as HTMLButtonElement;
+  const micBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("pushToTalk"), "aria-label": t("pushToTalk") }, "◉") as HTMLButtonElement;
+  const sendBtn = h("button", { class: "btn btn-primary", title: t("send") }, t("send")) as HTMLButtonElement;
+  const ephemeralLabel = h("label", { class: "row", style: "gap:4px; font-size:0.86em; color:var(--text-muted)" },
+    h("input", { type: "checkbox", checked: snap.settings.execution.ephemeralByDefault, onchange: async (e: Event) => {
+      try { await api.updateSettings({ execution: { ephemeralByDefault: (e.target as HTMLInputElement).checked } }); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); }
+    } }),
+    t("ephemeral"),
+  );
+  const composer = h("div", { class: "composer" },
+    attachmentsBox,
+    textarea,
+    h("div", { class: "composer-bar" },
+      attachBtn, micBtn, modelSel, ephemeralLabel,
+      h("span", { class: "spacer" }),
+      sendBtn,
+    ),
+    fileInput,
+  );
+  composerWrap.append(composer, h("div", { class: "composer-foot" },
+    h("span", {}, "Ctrl+Enter · Alt+Space overlay"),
+    h("span", { id: "composer-status" }, snap.session?.ephemeral ? t("ephemeralHint") : ""),
+  ));
+  view.append(strip, composerWrap);
+  updateVoiceStrip();
+  void renderMessages();
+
+  async function addFiles(files: FileList | null): Promise<void> {
+    if (!files) return;
+    const pending = getPendingAttachments();
+    for (const file of Array.from(files).slice(0, 6)) {
+      if (file.size > 8 * 1024 * 1024) { toast(`File too large: ${file.name}`, "error"); continue; }
+      const isText = file.type.startsWith("text/") || /\.(md|txt|json|csv|log)$/i.test(file.name);
+      const isImage = file.type.startsWith("image/");
+      let dataBase64: string | undefined;
+      if (isText || isImage) dataBase64 = (await fileToBase64(file)).split(",")[1] ?? "";
+      pending.push({ id: crypto.randomUUID(), name: file.name, mime: file.type || (isText ? "text/plain" : "application/octet-stream"), sizeBytes: file.size, dataBase64: dataBase64 ?? null });
+    }
+    state.pendingAttachments = pending;
+    renderAttachmentChips();
+  }
+  function renderAttachmentChips(): void {
+    const pending = getPendingAttachments();
+    attachmentsBox.replaceChildren(...pending.map((a) =>
+      h("span", { class: "composer-attachment" }, a.name, h("button", { "aria-label": "Remove " + a.name, onclick: () => { state.pendingAttachments = state.pendingAttachments.filter((x) => x.id !== a.id); renderAttachmentChips(); } }, "✕")),
+    ));
+  }
+  async function submit(): Promise<void> {
+    const text = textarea.value.trim();
+    const attachments = getPendingAttachments();
+    if (!text && attachments.length === 0) return;
+    sendBtn.disabled = true;
+    try {
+      const response = await api.sendChat({
+        sessionId: snap.session?.id ?? null,
+        content: text,
+        model: modelSel.value || null,
+        ephemeral: snap.settings.execution.ephemeralByDefault,
+        attachments: attachments.map((a) => ({ name: a.name, path: a.path ?? null, mime: a.mime, sizeBytes: a.sizeBytes, dataBase64: a.dataBase64 ?? null })),
+      });
+      textarea.value = "";
+      autoGrow(textarea);
+      state.pendingAttachments = [];
+      renderAttachmentChips();
+      if (!snap.session) {
+        await loadSession(response.sessionId, false);
+      }
+      await refreshSessions();
+    } catch (err) {
+      toast(errorMessage(err), "error");
+    } finally {
+      sendBtn.disabled = false;
+      textarea.focus();
+    }
+  }
+  sendBtn.onclick = () => void submit();
+  // microphone push-to-talk
+  const startPtt = async () => {
+    if (!state.snapshot?.voice.listening) {
+      try { await api.voiceStart({ mode: "push_to_talk", language: snap.settings.voice.language }); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); return; }
+    }
+    try { await api.voicePush(true); } catch (err) { toast(errorMessage(err), "error"); }
+  };
+  const endPtt = async () => { try { await api.voicePush(false); } catch { /* ignore */ } };
+  micBtn.addEventListener("mousedown", () => void startPtt());
+  micBtn.addEventListener("mouseup", () => void endPtt());
+  micBtn.addEventListener("mouseleave", () => void endPtt());
+  micBtn.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); void startPtt(); } });
+  micBtn.addEventListener("keyup", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); void endPtt(); } });
+  setTimeout(() => textarea.focus(), 30);
+  return view;
+}
+
+function getPendingAttachments(): T.Attachment[] {
+  return state.pendingAttachments;
+}
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error("read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+function autoGrow(textarea: HTMLTextAreaElement): void {
+  textarea.style.height = "auto";
+  textarea.style.height = Math.min(190, textarea.scrollHeight) + "px";
+}
+
+async function renderMessages(): Promise<void> {
+  const inner = $("#messages-inner");
+  if (!inner) return;
+  const snap = state.snapshot;
+  if (!snap) return;
+  const session = snap.session;
+  inner.replaceChildren();
+  if (!session || session.messages.length === 0) {
+    const hints = [
+      ["Abre Firefox", t("chat")],
+      ["Busca mi currículum en Descargas", t("chat")],
+      ["¿Qué ventanas tengo abiertas?", t("live")],
+      ["Enséñame cómo guardar este archivo", t("guide")],
+    ];
+    inner.append(h("div", { class: "welcome" },
+      h("h1", {}, t("emptyChatTitle")),
+      h("p", {}, t("emptyChatBody")),
+      h("div", { class: "hints" }, ...hints.map(([code]) => h("div", { class: "hint-card" }, h("code", {}, code)))),
+    ));
+    return;
+  }
+  for (const msg of session.messages) {
+    const roleClass = msg.role === "user" ? "user" : msg.role === "assistant" ? "assistant" : "tool";
+    const isStreaming = state.streaming?.messageId === msg.id;
+    const body = h("div", { class: "msg-body" });
+    if (msg.role === "assistant") {
+      if (isStreaming) body.textContent = msg.content || "";
+      else body.innerHTML = renderMarkdown(msg.content || "");
+      body.classList.add("markdown");
+    } else {
+      body.textContent = msg.content;
+    }
+    const head = h("div", { class: "msg-head" },
+      h("span", { class: "msg-role" }, msg.role),
+      msg.model ? h("span", { class: "mono faint" }, shortModel(msg.model)) : null,
+      msg.taskId ? h("span", { class: "badge" }, t("live")) : null,
+      h("span", { class: "faint" }, formatTime(msg.createdAtUnixMs)),
+    );
+    const el = h("article", { class: `msg ${roleClass}${isStreaming ? " streaming" : ""}${msg.error ? " error" : ""}`, "data-msg-id": msg.id },
+      head, body,
+      msg.attachments?.length ? h("div", { class: "msg-attachments" }, ...msg.attachments.map((a) => h("span", { class: "attachment-chip" }, a.name))) : null,
+    );
+    inner.append(el);
+  }
+  const box = $(".messages");
+  if (box) box.scrollTop = box.scrollHeight;
+}
+
+// ---------------------------------------------------------------------------
+// Live view
+// ---------------------------------------------------------------------------
+function activeLiveTask(): T.TaskInfo | null {
+  const tasks = Object.values(state.tasks);
+  if (tasks.length === 0) return null;
+  const active = tasks.find((t2) => !["completed", "failed", "cancelled"].includes(t2.state));
+  return active ?? tasks[tasks.length - 1];
+}
+
+function renderLiveView(): HTMLElement {
+  const page = h("div", { class: "page", id: "live-page" });
+  const inner = h("div", { class: "page-inner" });
+  const objective = h("textarea", { class: "textarea", rows: "2", placeholder: t("livePlaceholder"), "aria-label": t("objective") }) as HTMLTextAreaElement;
+  const startBtn = h("button", { class: "btn btn-primary", onclick: async () => {
+    const text = objective.value.trim();
+    if (!text) return;
+    startBtn.disabled = true;
+    try {
+      const res = await api.startLive(text, state.snapshot?.session?.id ?? null);
+      state.liveSessionId = res.task.sessionId;
+      state.tasks[res.task.id] = res.task;
+      state.liveLog = [];
+      state.livePreview = null;
+      objective.value = "";
+      await refreshSessions();
+      await renderLiveState();
+    } catch (err) { toast(errorMessage(err), "error"); }
+    finally { startBtn.disabled = false; }
+  } }, t("start"));
+  const form = h("div", { class: "panel" },
+    h("div", { class: "page-head" }, h("h2", {}, t("liveTitle")), h("p", {}, t("liveHint"))),
+    objective,
+    h("div", { class: "row" },
+      startBtn,
+      h("button", { class: "btn btn-danger", onclick: async () => { try { await api.cancelLive(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("stop")),
+      h("button", { class: "btn", onclick: async () => { try { state.livePreview = await api.preview(); await renderLiveState(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("preview")),
+    ),
+  );
+  const statePanel = h("div", { class: "panel", id: "live-state-panel" });
+  const logPanel = h("div", { class: "panel", id: "live-log-panel" });
+  inner.append(form, statePanel, logPanel);
+  page.append(inner);
+  setTimeout(() => void renderLiveState(), 0);
+  return page;
+}
+
+async function renderLiveState(): Promise<void> {
+  const statePanel = $("#live-state-panel");
+  const logPanel = $("#live-log-panel");
+  if (!statePanel || !logPanel) return;
+  const task = activeLiveTask();
+  if (!task) {
+    statePanel.replaceChildren(h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("taskState"))), h("div", { class: "empty-line" }, t("noActiveTask")));
+    logPanel.replaceChildren(h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("actionHistory"))), h("div", { class: "empty-line" }, "—"));
+    return;
+  }
+  statePanel.replaceChildren(
+    h("div", { class: "panel-head" },
+      h("span", { class: "eyebrow" }, t("taskState")),
+      h("span", { class: `state-chip ${task.state}` }, stateLabel(task.state)),
+      h("span", { class: "spacer" }),
+      h("span", { class: "mono faint" }, task.id),
+    ),
+    h("dl", { class: "kv" },
+      h("dt", {}, t("objective")), h("dd", {}, task.objective),
+      h("dt", {}, t("steps")), h("dd", {}, String(task.steps)),
+      h("dt", {}, t("actions")), h("dd", {}, String(task.actionsExecuted)),
+      task.lastError ? h("dt", {}, t("error")) : null, task.lastError ? h("dd", {}, task.lastError) : null,
+    ),
+    state.livePreview ? h("div", { class: "preview-box" },
+      state.livePreview.dataUrl ? h("img", { src: state.livePreview.dataUrl, alt: "Screen preview" }) : h("div", { class: "empty-line", style: "padding:8px" }, state.livePreview.error ?? "No preview"),
+    ) : null,
+  );
+  if (state.liveLog.length === 0) {
+    logPanel.replaceChildren(h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("actionHistory"))), h("div", { class: "empty-line" }, "—"));
+  } else {
+    logPanel.replaceChildren(
+      h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("actionHistory"))),
+      h("div", { class: "task-timeline" }, ...state.liveLog.map((entry) =>
+        h("div", { class: `timeline-item ${entry.ok === true ? "ok" : entry.ok === false ? "fail" : ""}` },
+          h("div", { class: "timeline-mark", "aria-hidden": "true" }, entry.kind === "result" ? (entry.ok ? "✓" : "✗") : entry.kind === "proposed" ? "→" : "·"),
+          h("div", { class: "timeline-main" },
+            h("div", { class: "timeline-title" }, entry.text),
+            h("div", { class: "timeline-sub" }, new Date(entry.time).toLocaleTimeString(getLang() === "es" ? "es-ES" : "en-US")),
+          ),
+          entry.risk ? h("span", { class: `risk risk_${entry.risk}` }, riskLabel(entry.risk)) : h("span"),
+        ),
+      )),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Guide panel (main window)
+// ---------------------------------------------------------------------------
+function renderGuidePanel(): HTMLElement {
+  const page = h("div", { class: "page" });
+  const inner = h("div", { class: "page-inner" });
+  const input = h("input", { class: "input", placeholder: t("guidePlaceholder"), "aria-label": t("guidePlaceholder") }) as HTMLInputElement;
+  const startBtn = h("button", { class: "btn btn-primary", onclick: async () => {
+    const text = input.value.trim();
+    if (!text) return;
+    startBtn.disabled = true;
+    try {
+      const res = await api.startGuide(text);
+      state.guide = res.guide;
+      input.value = "";
+      renderView();
+    } catch (err) { toast(errorMessage(err), "error"); }
+    finally { startBtn.disabled = false; }
+  } }, t("guideStart"));
+  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") startBtn.click(); });
+  inner.append(
+    h("div", { class: "panel" },
+      h("div", { class: "page-head" }, h("h2", {}, t("guideTitle")), h("p", {}, t("guideHint"))),
+      h("div", { class: "row" }, input, startBtn),
+    ),
+  );
+  const guide = state.guide;
+  if (!guide) {
+    inner.append(h("div", { class: "panel" }, h("div", { class: "empty-line" }, t("noGuide"))));
+  } else {
+    const steps = h("div", {}, ...guide.steps.map((s) =>
+      h("div", { class: `guide-step${s.index === guide.currentStep && guide.active ? " current" : ""}${s.completed ? " done" : ""}${s.stale ? " stale" : ""}` },
+        h("span", { class: "n" }, String(s.index + 1)),
+        h("div", { class: "col", style: "gap:2px" },
+          h("div", { class: "g-text" }, s.text),
+          h("div", { class: "mono faint" }, `${s.shape} · ${s.rect.width}×${s.rect.height} @ ${s.rect.x},${s.rect.y}${s.monitorId != null ? ` · monitor ${s.monitorId}` : ""}${s.stale ? " · stale" : ""}`),
+        ),
+      ),
+    ));
+    inner.append(h("div", { class: "panel" },
+      h("div", { class: "panel-head" },
+        h("span", { class: "eyebrow" }, t("guideStepOf", { a: Math.min(guide.currentStep + 1, guide.steps.length), b: guide.steps.length })),
+        h("span", { class: "spacer" }),
+        h("button", { class: "btn btn-sm btn-primary", disabled: !guide.active, onclick: async () => { try { await api.advanceGuide(); const s = await api.snapshot(); state.guide = s.guide ?? null; renderView(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("guideNext")),
+        h("button", { class: "btn btn-sm btn-danger", onclick: async () => { try { await api.stopGuide(); state.guide = null; renderView(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("guideStop")),
+      ),
+      steps,
+    ));
+  }
+  page.append(inner);
+  return page;
+}
+
+// ---------------------------------------------------------------------------
+// Code view
+// ---------------------------------------------------------------------------
+function renderCodeView(): HTMLElement {
+  const page = h("div", { class: "page" });
+  const inner = h("div", { class: "page-inner" });
+  const code = state.code;
+  const urlInput = h("input", { class: "input", placeholder: "http://127.0.0.1:4096 (empty = env/discovery)", value: code.status?.baseUrl ?? "" }) as HTMLInputElement;
+  const pwInput = h("input", { class: "input", type: "password", placeholder: t("codePassword") }) as HTMLInputElement;
+  const connectBtn = h("button", { class: "btn btn-primary", onclick: async () => {
+    connectBtn.disabled = true;
+    try {
+      const status = await api.opencodeConnect({ url: urlInput.value.trim() || null, password: pwInput.value || null, directory: null });
+      state.code.status = status;
+      code.sessions = await api.opencodeSessions();
+      code.agents = await api.opencodeAgents().catch(() => []);
+      code.models = await api.opencodeModels().catch(() => []);
+      renderView();
+      toast(t("codeAvailable"), "ok");
+    } catch (err) { toast(errorMessage(err), "error"); }
+    finally { connectBtn.disabled = false; }
+  } }, t("codeConnect"));
+  const statusLine = code.status?.available
+    ? h("span", { class: "badge badge-ok" }, "● " + t("codeAvailable"))
+    : h("span", { class: "badge" }, "○ " + t("codeUnavailable"));
+  inner.append(
+    h("div", { class: "panel" },
+      h("div", { class: "page-head" }, h("h2", {}, t("codeTitle")), h("p", {}, t("codeHint"))),
+      h("div", { class: "row" }, statusLine, h("span", { class: "muted truncate" }, code.status?.detail ?? "")),
+      h("div", { class: "form-grid" },
+        h("div", { class: "field" }, h("label", {}, t("codeBaseUrl")), urlInput),
+        h("div", { class: "field" }, h("label", {}, t("codePassword")), pwInput),
+      ),
+      h("div", { class: "row" }, connectBtn, code.status?.cliVersion ? h("span", { class: "badge" }, `CLI ${code.status.cliVersion}`) : null),
+    ),
+  );
+  if (!code.status?.available) {
+    inner.append(h("div", { class: "panel" }, h("div", { class: "empty-line" }, t("codeNoServer"))));
+    page.append(inner);
+    return page;
+  }
+  // sessions column
+  const sessionList = h("div", { class: "col", style: "gap:2px" });
+  const refreshSessionsBtn = h("button", { class: "btn btn-sm", onclick: async () => { try { code.sessions = await api.opencodeSessions(); renderView(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("refresh"));
+  sessionList.append(
+    h("div", { class: "row" }, h("span", { class: "eyebrow" }, "Sessions"), h("span", { class: "spacer" }), refreshSessionsBtn),
+    ...code.sessions.map((s) => h("button", { class: `code-session${s.id === code.activeSessionId ? " active" : ""}`, onclick: async () => {
+      code.activeSessionId = s.id;
+      code.entries = [];
+      try { const msgs = await api.opencodeMessages(s.id); code.entries = msgs.map((m) => ({ id: m.id, role: m.role, text: m.text })); } catch (err) { toast(errorMessage(err), "error"); }
+      renderView();
+    } }, h("span", { class: "truncate" }, s.title || s.id), h("span", { class: "mono faint" }, s.id.slice(0, 12)))),
+    h("button", { class: "btn btn-sm", onclick: async () => {
+      try { const s = await api.opencodeCreateSession(null); code.sessions.unshift(s); code.activeSessionId = s.id; code.entries = []; renderView(); } catch (err) { toast(errorMessage(err), "error"); }
+    } }, "+ " + t("codeNewSession")),
+  );
+  // model/agent pickers
+  const agentSel = h("select", { class: "select" }) as HTMLSelectElement;
+  agentSel.append(h("option", { value: "" }, t("codeAgents") + " (default)"));
+  for (const a of code.agents) { const o = h("option", { value: a.name }, `${a.name}${a.mode ? ` (${a.mode})` : ""}`); if (a.name === code.agent) o.selected = true; agentSel.append(o); }
+  agentSel.onchange = () => { code.agent = agentSel.value; };
+  const modelSel = h("select", { class: "select" }) as HTMLSelectElement;
+  modelSel.append(h("option", { value: "" }, t("codeModel") + " (default)"));
+  for (const m of code.models) {
+    const value = `${m.providerId}/${m.modelId}`;
+    const o = h("option", { value }, `${value}${m.free ? " [free]" : ""}`);
+    if (m.providerId === code.providerId && m.modelId === code.modelId) o.selected = true;
+    modelSel.append(o);
+  }
+  modelSel.onchange = () => { const [p, m] = modelSel.value.split("/"); code.providerId = p ?? ""; code.modelId = m ?? ""; };
+  const promptInput = h("textarea", { class: "textarea", rows: "3", placeholder: t("codePromptPlaceholder") }) as HTMLTextAreaElement;
+  const sendBtn = h("button", { class: "btn btn-primary", onclick: async () => {
+    const text = promptInput.value.trim();
+    if (!text || !code.activeSessionId) { toast(code.activeSessionId ? "Prompt is empty" : t("codeNewSession"), "error"); return; }
+    sendBtn.disabled = true;
+    try {
+      await api.opencodePrompt({ sessionId: code.activeSessionId, text, providerId: code.providerId || null, modelId: code.modelId || null, agent: code.agent || null });
+      code.entries.push({ id: crypto.randomUUID(), role: "user", text });
+      promptInput.value = "";
+      renderCodeStream();
+    } catch (err) { toast(errorMessage(err), "error"); }
+    finally { sendBtn.disabled = false; }
+  } }, t("codeSend"));
+  const right = h("div", { class: "col", style: "gap:10px" },
+    h("div", { class: "row" }, modelSel, agentSel,
+      h("button", { class: "btn btn-sm", disabled: !code.activeSessionId, onclick: async () => { if (!code.activeSessionId) return; try { await api.opencodeInterrupt(code.activeSessionId); toast("Interrupt sent", "ok"); } catch (err) { toast(errorMessage(err), "error"); } } }, t("codeInterrupt")),
+    ),
+    h("div", { class: "code-stream", id: "code-stream" }),
+    promptInput,
+    h("div", { class: "row" }, sendBtn),
+  );
+  inner.append(h("div", { class: "code-grid" }, h("div", { class: "panel", style: "gap:4px" }, sessionList), h("div", { class: "panel" }, right)));
+  page.append(inner);
+  setTimeout(() => renderCodeStream(), 0);
+  return page;
+}
+
+function renderCodeStream(): void {
+  const box = $("#code-stream");
+  if (!box) return;
+  const entries = state.code.entries;
+  if (entries.length === 0) {
+    box.textContent = state.code.activeSessionId ? t("codeStream") + " —" : t("codeNewSession");
+    return;
+  }
+  box.replaceChildren(...entries.map((e) =>
+    h("div", { class: `code-msg ${e.role}` }, h("span", { class: "who" }, e.role), h("span", {}, e.text)),
+  ));
+  box.scrollTop = box.scrollHeight;
+}
+
+function handleOpenCodeEvent(payload: unknown): void {
+  const code = state.code;
+  const raw = payload as { type?: string; data?: any };
+  if (!raw || typeof raw !== "object") return;
+  const type = raw.type ?? "";
+  const data = raw.data ?? {};
+  if (!code.activeSessionId && data.sessionID) return;
+  if (data.sessionID && code.activeSessionId && data.sessionID !== code.activeSessionId) return;
+  if (type === "session.text.delta") {
+    const msgId = data.assistantMessageID ?? "assistant";
+    let entry = code.entries.find((e) => e.id === msgId);
+    if (!entry) { entry = { id: msgId, role: "assistant", text: "" }; code.entries.push(entry); }
+    entry.text += data.delta ?? "";
+    if (state.view === "code") renderCodeStream();
+  } else if (type === "session.tool.called") {
+    code.entries.push({ id: `tool-${data.id ?? crypto.randomUUID()}`, role: "tool", text: `tool: ${data.input ?? JSON.stringify(data.input ?? {})}` });
+    if (state.view === "code") renderCodeStream();
+  } else if (type === "session.execution.succeeded" || type === "session.idle") {
+    if (state.view === "code") renderCodeStream();
+  } else if (type === "session.execution.failed") {
+    toast(`OpenCode: ${data.error?.message ?? "execution failed"}`, "error");
+  } else if (type === "permission.asked") {
+    toast(`OpenCode asks permission: ${data.message ?? data.action ?? "action"} (${data.action ?? ""})`, "info");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Settings view
+// ---------------------------------------------------------------------------
+const KIND_OPTIONS: [string, string][] = [
+  ["ollama", "Ollama"], ["llama_cpp", "llama.cpp"], ["lm_studio", "LM Studio"], ["vllm", "vLLM"],
+  ["openai_compatible", "OpenAI-compatible"], ["openai", "OpenAI"], ["anthropic", "Anthropic"],
+  ["google", "Google Gemini"], ["openrouter", "OpenRouter"], ["deepseek", "DeepSeek"], ["opencode_zen", "OpenCode Zen"],
+];
+
+function renderSettingsView(): HTMLElement {
+  const snap = state.snapshot!;
+  const exec = snap.settings.execution;
+  const voice = snap.settings.voice;
+  const page = h("div", { class: "page" });
+  const tabs: [string, string][] = [
+    ["general", t("tabGeneral")], ["models", t("tabModels")], ["voice", t("tabVoice")],
+    ["permissions", t("tabPermissions")], ["data", t("tabData")],
+    ["accessibility", t("tabAccessibility")], ["doctor", t("tabDoctor")],
+  ];
+  const tabBar = h("div", { class: "settings-tabs", role: "tablist" }, ...tabs.map(([id, label]) =>
+    h("button", { class: `settings-tab${state.settingsTab === id ? " active" : ""}`, role: "tab", "aria-selected": state.settingsTab === id ? "true" : "false", onclick: () => { state.settingsTab = id; if (id === "voice") void loadDevices(); if (id === "models") void refreshModelsUI(); renderView(); } }, label),
+  ));
+  const content = h("div", { class: "settings-content", id: "settings-content" });
+  page.append(h("div", { class: "page-inner", style: "max-width:1080px" }, h("div", { class: "page-head" }, h("h2", {}, t("settingsTitle")), h("p", {}, t("validConfig"))), h("div", { class: "settings-layout" }, tabBar, content)));
+  const build = (): void => {
+    content.replaceChildren();
+    switch (state.settingsTab) {
+      case "general": content.append(...settingsGeneral(exec)); break;
+      case "models": content.append(...settingsModels()); break;
+      case "voice": content.append(...settingsVoice(voice)); break;
+      case "permissions": content.append(...settingsPermissions()); break;
+      case "data": content.append(...settingsData()); break;
+      case "accessibility": content.append(...settingsAccessibility(exec)); break;
+      case "doctor": content.append(...settingsDoctor()); break;
+    }
+  };
+  build();
+  (page as any).__rebuildSettings = build;
+  return page;
+}
+
+async function loadDevices(): Promise<void> {
+  try { state.devices = await api.voiceDevices(); } catch { state.devices = { inputs: [], outputs: [] }; }
+}
+async function refreshModelsUI(): Promise<void> {
+  try { state.models = await api.listModels(true); state.snapshot = await api.snapshot(); renderSidebar(); (document.querySelector("#settings-content") && (window as any).__noop)?.(); if (state.view === "settings") renderView(); } catch (err) { toast(errorMessage(err), "error"); }
+}
+
+async function saveExecution(patch: Partial<T.ExecutionSettings>): Promise<boolean> {
+  try {
+    const result = await api.updateSettings({ execution: patch });
+    state.snapshot!.settings = result.settings;
+    applyAppearance();
+    await refreshSnapshot();
+    toast(t("saved"), "ok");
+    return true;
+  } catch (err) { toast(errorMessage(err), "error"); return false; }
+}
+async function saveVoice(patch: Partial<T.VoiceSettings>): Promise<boolean> {
+  try {
+    const result = await api.updateSettings({ voice: patch });
+    state.snapshot!.settings = result.settings;
+    await refreshSnapshot();
+    toast(t("saved"), "ok");
+    return true;
+  } catch (err) { toast(errorMessage(err), "error"); return false; }
+}
+
+function field(label: string, control: HTMLElement, hint?: string): HTMLElement {
+  return h("div", { class: "field" }, h("label", {}, label), control, hint ? h("span", { class: "hint" }, hint) : null);
+}
+function checkboxRow(label: string, checked: boolean, onChange: (v: boolean) => void, hint?: string): HTMLElement {
+  return h("div", { class: "field" }, h("label", { class: "checkbox-row" },
+    h("input", { type: "checkbox", checked, onchange: (e: Event) => onChange((e.target as HTMLInputElement).checked) }),
+    h("span", {}, label),
+  ), hint ? h("span", { class: "hint" }, hint) : null);
+}
+function selectOf(options: [string, string][], value: string, onChange: (v: string) => void): HTMLSelectElement {
+  const sel = h("select", { class: "select", onchange: (e: Event) => onChange((e.target as HTMLSelectElement).value) }) as HTMLSelectElement;
+  for (const [val, label] of options) sel.append(h("option", { value: val, selected: val === value }, label));
+  return sel;
+}
+
+function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
+  const hotkey = h("input", { class: "input", value: exec.hotkey }) as HTMLInputElement;
+  const defaultModelSel = h("select", { class: "select" }) as HTMLSelectElement;
+  modelOptions(defaultModelSel, exec.defaultModel ?? "");
+  const profileSel = selectOf([
+    ["offline", t("profileOffline") + " — no external connections"],
+    ["free", t("profileFree") + " — local + free models"],
+    ["private_cloud", t("profilePrivate") + " — authorized providers"],
+    ["hybrid", t("profileHybrid") + " — local perception, remote reasoning"],
+  ], exec.profile, () => undefined);
+  const save = h("button", { class: "btn btn-primary", onclick: async () => {
+    const ok = await saveExecution({
+      profile: profileSel.value as T.ExecutionSettings["profile"],
+      defaultModel: defaultModelSel.value || "",
+      hotkey: hotkey.value.trim(),
+    });
+    if (ok) renderView();
+  } }, t("save"));
+  return [
+    h("div", { class: "panel" },
+      h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("tabGeneral"))),
+      h("div", { class: "form-grid" },
+        field(t("profile"), profileSel),
+        field(t("defaultModel"), defaultModelSel),
+        field(t("hotkey"), hotkey, t("hotkeyHint")),
+      ),
+      checkboxRow(t("ephemeralDefault"), exec.ephemeralByDefault, (v) => void saveExecution({ ephemeralByDefault: v }), t("ephemeralHint")),
+      checkboxRow(t("memory"), exec.memoryEnabled, (v) => void saveExecution({ memoryEnabled: v }), t("memoryHint")),
+      checkboxRow(t("autostart"), exec.autostart, (v) => void saveExecution({ autostart: v })),
+      h("div", { class: "row" }, save),
+    ),
+    h("div", { class: "panel" },
+      h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, "Paths")),
+      h("dl", { class: "kv" },
+        h("dt", {}, t("configPath")), h("dd", { class: "mono" }, state.snapshot!.settings.configPath),
+        h("dt", {}, t("storagePath")), h("dd", { class: "mono" }, state.snapshot!.settings.dataDir),
+        h("dt", {}, t("version")), h("dd", { class: "mono" }, state.snapshot!.version),
+      ),
+      h("div", { class: "muted", style: "font-size:0.9em" }, `Backend: ${state.snapshot!.settings.platform.platform} · ${state.snapshot!.settings.platform.backend} — accessibility: ${state.snapshot!.settings.platform.accessibilityTree}, input: ${state.snapshot!.settings.platform.inputInjection}, capture: ${state.snapshot!.settings.platform.screenCapture}`),
+    ),
+  ];
+}
+
+function settingsModels(): HTMLElement[] {
+  const snap = state.snapshot!;
+  const out: HTMLElement[] = [];
+  const saveDefault = h("select", { class: "select" }) as HTMLSelectElement;
+  modelOptions(saveDefault, snap.settings.execution.defaultModel ?? "");
+  saveDefault.onchange = () => void saveExecution({ defaultModel: saveDefault.value || "" });
+  out.push(h("div", { class: "panel" },
+    h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("providers")), h("span", { class: "spacer" }), h("button", { class: "btn btn-sm", onclick: async () => { try { await api.testProvider(""); } catch { /* ignore */ } } , style: "display:none" }, "x")),
+    h("div", { class: "form-grid" },
+      field(t("defaultModel"), saveDefault),
+    ),
+    h("div", { class: "hint muted" }, "API keys are read from environment variables; they are never stored in logs."),
+  ));
+  for (const p of snap.providers) {
+    out.push(renderProviderCard(p, snap));
+  }
+  out.push(renderProviderCard(null, snap, true));
+  const modelsPanel = h("div", { class: "panel" },
+    h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("providerModels")), h("span", { class: "spacer" }), h("button", { class: "btn btn-sm", onclick: () => void refreshModelsUI() }, t("discover"))),
+    h("div", { class: "col", style: "gap:2px; max-height:300px; overflow:auto" }, ...state.models.map((m) =>
+      h("div", { class: "row", style: "gap:8px; padding:3px 0; border-bottom:1px solid var(--border)" },
+        h("span", { class: "mono", style: "min-width:240px; user-select:text" }, shortModel(m.reference)),
+        h("span", { class: "muted truncate", style: "flex:1" }, m.name),
+        m.local ? h("span", { class: "badge" }, t("localTag")) : null,
+        m.free ? h("span", { class: "badge badge-ok" }, t("freeTag")) : null,
+        h("span", { class: "mono faint" }, Object.entries(m.capabilities).filter(([, v]) => v).map(([k]) => k).join(",")),
+      ),
+    )),
+  );
+  out.push(modelsPanel);
+  const list = state.models.map((m) => field(t("defaultModel") + " — " + shortModel(m.reference), h("span", { class: "model-option-meta" }, m.capabilities.vision ? "vision " : "", m.capabilities.tool_calling ? "tools " : "", m.local ? "local" : "remote"), m.notes ?? undefined));
+  void list;
+  return out;
+}
+
+function renderProviderCard(p: T.ProviderStatus | null, snap: T.AppSnapshot, isNew = false): HTMLElement {
+  const isAdd = p === null;
+  const idInput = h("input", { class: "input", value: p?.id ?? "", disabled: isAdd ? false : true, placeholder: "my-provider" }) as HTMLInputElement;
+  const nameInput = h("input", { class: "input", value: p?.name ?? "", placeholder: "My Provider" }) as HTMLInputElement;
+  const kindSel = h("select", { class: "select" }) as HTMLSelectElement;
+  const kindVal = p?.kind ?? "openai_compatible";
+  for (const [value, label] of KIND_OPTIONS) kindSel.append(h("option", { value, selected: value === kindVal }, label));
+  const urlInput = h("input", { class: "input", value: "", placeholder: "http://127.0.0.1:11434/v1" }) as HTMLInputElement;
+  const keyEnvInput = h("input", { class: "input", value: "", placeholder: "OPENAI_API_KEY" }) as HTMLInputElement;
+  const localChk = h("input", { type: "checkbox", checked: p ? p.local : true }) as HTMLInputElement;
+  const enabledChk = h("input", { type: "checkbox", checked: p ? p.enabled : true }) as HTMLInputElement;
+  const remoteChk = h("input", { type: "checkbox", checked: false }) as HTMLInputElement;
+  // Best-effort prefill by matching config isn't available via snapshot; keep fields blank and only send non-empty overrides after fetch.
+  const saveBtn = h("button", { class: "btn btn-primary btn-sm", onclick: async () => {
+    if (isAdd) {
+      const cfg: T.ProviderConfig = { id: idInput.value.trim(), kind: kindSel.value, name: nameInput.value.trim() || idInput.value.trim(), baseUrl: urlInput.value.trim() || null, apiKeyEnv: keyEnvInput.value.trim() || null, apiKey: null, enabled: enabledChk.checked, defaultModels: [], local: localChk.checked ? true : null, defaultModel: null, headers: {}, remoteAuthorized: remoteChk.checked ? true : null };
+      try { await api.saveProvider(cfg); toast(t("saved"), "ok"); await refreshModelsUI(); } catch (err) { toast(errorMessage(err), "error"); }
+    } else {
+      // Partial update: fetch current config through update? The runtime requires full ProviderConfig; rebuild from existing status + fields.
+      // Simpler: the backend merge is not available; only send fields that changed by using existing snapshot fields? We expose an edit command via save_provider later if needed.
+      try {
+        const cfg: T.ProviderConfig = { id: p!.id, kind: kindSel.value, name: nameInput.value.trim() || p!.name, baseUrl: urlInput.value.trim() || (p!.kind === kindVal ? null : null), apiKeyEnv: keyEnvInput.value.trim() || null, apiKey: null, enabled: enabledChk.checked, defaultModels: [], local: localChk.checked ? true : null, defaultModel: null, headers: {}, remoteAuthorized: remoteChk.checked ? true : null };
+        await api.saveProvider(cfg);
+        toast(t("saved"), "ok");
+        await refreshModelsUI();
+      } catch (err) { toast(errorMessage(err), "error"); }
+    }
+  } }, t("save"));
+  const testBtn = h("button", { class: "btn btn-sm", disabled: isAdd, onclick: async () => {
+    try { const st = await api.testProvider(p!.id); toast(`${st.id}: ${st.reachable ? "reachable" : "unreachable"} (${st.modelsCount} models)${st.error ? " — " + st.error : ""}`, st.reachable ? "ok" : "error"); state.snapshot = await api.snapshot(); state.models = state.snapshot.models; renderView(); } catch (err) { toast(errorMessage(err), "error"); }
+  } }, t("providerTest"));
+  const removeBtn = h("button", { class: "btn btn-sm btn-danger", disabled: isAdd, onclick: async () => {
+    try { await api.removeProvider(p!.id); await refreshModelsUI(); } catch (err) { toast(errorMessage(err), "error"); }
+  } }, t("providerRemove"));
+  return h("div", { class: `provider-item${p && !p.enabled ? " disabled" : ""}` },
+    h("div", { class: "provider-title" },
+      h("strong", {}, isAdd ? t("addProvider") : p!.name),
+      !isAdd ? h("span", { class: "mono faint" }, p!.id) : null,
+      !isAdd ? h("span", { class: `badge${p!.reachable === true ? " badge-ok" : p!.reachable === false ? " badge-danger" : ""}` }, p!.reachable === true ? "reachable" : p!.reachable === false ? "unreachable" : "unknown") : null,
+      h("span", { class: "badge" }, `${p?.modelsCount ?? 0} models`),
+      h("span", { class: "spacer" }),
+      testBtn, removeBtn, saveBtn,
+    ),
+    !isAdd && p!.error ? h("div", { class: "hint muted" }, p!.error) : null,
+    h("div", { class: "form-grid" },
+      field(t("providerId"), idInput),
+      field(t("providerName"), nameInput),
+      field(t("providerKind"), kindSel),
+      field(t("providerBaseUrl"), urlInput, isAdd ? "Required for custom endpoints; presets keep their default URL when empty." : "Leave blank to keep existing default URL."),
+      field(t("providerKeyEnv"), keyEnvInput),
+    ),
+    h("div", { class: "row", style: "flex-wrap:wrap; gap:14px" },
+      h("label", { class: "checkbox-row" }, enabledChk, t("providerEnabled")),
+      h("label", { class: "checkbox-row" }, localChk, t("providerLocal")),
+      h("label", { class: "checkbox-row" }, remoteChk, "Authorize remote data sharing"),
+    ),
+  );
+}
+
+function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
+  const modeSel = selectOf([["push_to_talk", t("pushToTalk")], ["hands_free", t("handsFree")]], voice.mode, () => undefined);
+  const langInput = h("input", { class: "input", value: voice.language }) as HTMLInputElement;
+  const asrEngine = selectOf([["none", "None (disabled)"], ["openai_compatible", "OpenAI-compatible endpoint (whisper.cpp server, faster-whisper, speaches)"], ["whisper_cli", "whisper.cpp CLI"], ["hex", "Hex local service (experimental)"]], voice.asrEngine, () => undefined);
+  const asrUrl = h("input", { class: "input", value: voice.asrBaseUrl ?? "", placeholder: "http://127.0.0.1:8081/v1" }) as HTMLInputElement;
+  const asrModel = h("input", { class: "input", value: voice.asrModel ?? "", placeholder: "whisper-1" }) as HTMLInputElement;
+  const ttsEngine = selectOf([["windows_sapi", "Windows SAPI (built-in)"], ["openai_compatible", "OpenAI-compatible endpoint (Kokoro/Piper server)"], ["say", "macOS say"], ["espeak", "espeak-ng"], ["piper", "Piper CLI"], ["none", "None (disabled)"]], voice.ttsEngine, () => undefined);
+  const ttsUrl = h("input", { class: "input", value: voice.ttsBaseUrl ?? "", placeholder: "http://127.0.0.1:8880/v1" }) as HTMLInputElement;
+  const ttsModel = h("input", { class: "input", value: voice.ttsModel ?? "", placeholder: "kokoro" }) as HTMLInputElement;
+  const ttsVoice = h("input", { class: "input", value: voice.ttsVoice ?? "", placeholder: "af_heart / alloy" }) as HTMLInputElement;
+  const rate = h("input", { type: "range", min: "0.5", max: "2", step: "0.05", value: String(voice.speechRate) }) as HTMLInputElement;
+  const rateOut = h("output", {}, `${voice.speechRate.toFixed(2)}×`);
+  rate.oninput = () => { rateOut.textContent = `${Number(rate.value).toFixed(2)}×`; };
+  const micSel = h("select", { class: "select" }) as HTMLSelectElement;
+  micSel.append(h("option", { value: "" }, t("defaultMic")));
+  for (const d of state.devices?.inputs ?? []) micSel.append(h("option", { value: d.name, selected: d.name === voice.microphone }, d.name + (d.isDefault ? " (default)" : "")));
+  const speakChk = h("input", { type: "checkbox", checked: voice.speakResponses }) as HTMLInputElement;
+  const wakeChk = h("input", { type: "checkbox", checked: voice.wakeWordEnabled }) as HTMLInputElement;
+  const save = h("button", { class: "btn btn-primary", onclick: async () => {
+    const ok = await saveVoice({
+      mode: modeSel.value as T.VoiceSettings["mode"], language: langInput.value.trim() || "en-US",
+      asrEngine: asrEngine.value, asrBaseUrl: asrUrl.value.trim(), asrModel: asrModel.value.trim(),
+      ttsEngine: ttsEngine.value, ttsBaseUrl: ttsUrl.value.trim(), ttsModel: ttsModel.value.trim(), ttsVoice: ttsVoice.value.trim(),
+      speechRate: Number(rate.value), microphone: micSel.value, speakResponses: speakChk.checked, wakeWordEnabled: wakeChk.checked,
+    });
+    if (ok) renderView();
+  } }, t("save"));
+  return [
+    h("div", { class: "panel" },
+      h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("voiceSettings"))),
+      h("div", { class: "form-grid" },
+        field(t("mode") || "Mode", modeSel),
+        field(t("languageVoice"), langInput),
+        field(t("microphone"), micSel),
+      ),
+      h("hr", { class: "divider" }),
+      h("div", { class: "eyebrow" }, t("asrEngine")),
+      h("div", { class: "form-grid" },
+        field(t("asrEngine"), asrEngine),
+        field(t("asrBaseUrl"), asrUrl),
+        field(t("asrModel"), asrModel),
+      ),
+      h("hr", { class: "divider" }),
+      h("div", { class: "eyebrow" }, t("ttsEngine")),
+      h("div", { class: "form-grid" },
+        field(t("ttsEngine"), ttsEngine),
+        field(t("ttsBaseUrl"), ttsUrl),
+        field(t("ttsModel"), ttsModel),
+        field(t("ttsVoice"), ttsVoice),
+      ),
+      field(t("speechRate"), h("div", { class: "scale-row" }, rate, rateOut)),
+      checkboxRow(t("speakResponses"), speakChk.checked, () => undefined),
+      checkboxRow("Wake word (\"hey opendive\")", wakeChk.checked, () => undefined),
+      h("div", { class: "hint muted" }, t("voiceNote")),
+      h("div", { class: "row" }, save),
+    ),
+  ];
+}
+
+function settingsPermissions(): HTMLElement[] {
+  const snap = state.snapshot!;
+  const grants = snap.permissions;
+  return [
+    h("div", { class: "panel" },
+      h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("tabPermissions")), h("span", { class: "spacer" }),
+        h("button", { class: "btn btn-sm btn-danger", onclick: async () => { try { await api.revokeAllGrants(); await refreshSnapshot(); renderView(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("revokeAll")),
+      ),
+      grants.length === 0 ? h("div", { class: "empty-line" }, t("noGrants")) : h("div", {}, ...grants.map((g) =>
+        h("div", { class: "grant-item" },
+          h("div", { class: "grant-main" },
+            h("div", { class: "row" }, h("span", { class: `risk risk_${g.riskMax}` }, riskLabel(g.riskMax)), h("span", { class: "mono" }, scopeLabel(g.scope)), g.singleUse ? h("span", { class: "badge" }, "single-use") : null),
+            h("div", { class: "grant-cats" }, g.categories.join(", ")),
+            g.note ? h("div", { class: "hint muted" }, g.note) : null,
+          ),
+          h("button", { class: "btn btn-sm", onclick: async () => { try { await api.revokeGrant(g.id); await refreshSnapshot(); renderView(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("revoke")),
+        ),
+      )),
+    ),
+    h("div", { class: "panel" },
+      h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("confirmationsPending"))),
+      snap.pendingConfirmations.length === 0 ? h("div", { class: "empty-line" }, "—") : h("div", {}, ...snap.pendingConfirmations.map((c) => h("div", { class: "grant-item" }, h("div", { class: "grant-main" }, h("div", {}, c.summary), h("div", { class: "hint muted" }, c.consequences)), h("button", { class: "btn btn-sm", onclick: () => openConfirmation(c) }, "Review")))),
+    ),
+  ];
+}
+function scopeLabel(scope: T.GrantScope): string {
+  switch (scope.type) {
+    case "once": return "once";
+    case "session": return `session ${scope.session_id.slice(0, 12)}`;
+    case "task": return `task ${scope.task_id.slice(0, 12)}`;
+    case "global": return "always";
+    case "application": return `app ${scope.name}`;
+    case "directory": return `dir ${scope.path}`;
+    default: return (scope as { type: string }).type;
+  }
+}
+
+function settingsData(): HTMLElement[] {
+  const exportData = async () => {
+    try {
+      const data = await api.exportData();
+      const blob = new Blob([data], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = h("a", { href: url, download: `opendive-export-${Date.now()}.json` });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast("Export ready", "ok");
+    } catch (err) { toast(errorMessage(err), "error"); }
+  };
+  const deleteAll = () => {
+    const content = h("div", {},
+      h("div", { class: "modal-head" }, h("h2", {}, t("deleteAll"))),
+      h("p", {}, t("deleteConfirm")),
+      h("div", { class: "modal-actions" },
+        h("button", { class: "btn", onclick: () => closeModal() }, t("cancel")),
+        h("button", { class: "btn btn-danger", onclick: async () => { closeModal(); try { await api.deleteAllData(); await refreshSnapshot(); state.sessions = []; state.snapshot!.session = undefined; closeSessionView(); toast("Local data deleted", "ok"); } catch (err) { toast(errorMessage(err), "error"); } } }, t("deleteAll")),
+      ),
+    );
+    showModal(content);
+  };
+  return [
+    h("div", { class: "panel" },
+      h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("dataTitle"))),
+      h("p", { class: "muted", style: "margin:0" }, t("dataHint")),
+      h("dl", { class: "kv" },
+        h("dt", {}, t("storagePath")), h("dd", { class: "mono" }, state.snapshot!.settings.dataDir),
+        h("dt", {}, t("configPath")), h("dd", { class: "mono" }, state.snapshot!.settings.configPath),
+      ),
+      h("div", { class: "row" },
+        h("button", { class: "btn", onclick: () => void exportData() }, t("exportData")),
+        h("button", { class: "btn btn-danger", onclick: deleteAll }, t("deleteAll")),
+      ),
+    ),
+  ];
+}
+
+function settingsAccessibility(exec: T.ExecutionSettings): HTMLElement[] {
+  const themeSel = selectOf([["system", t("themeSystem")], ["light", t("themeLight")], ["dark", t("themeDark")], ["contrast", t("themeContrast")]], exec.theme, (v) => void saveExecution({ theme: v as T.ExecutionSettings["theme"] }).then((ok) => { if (ok) renderView(); }));
+  const langSel = selectOf([["en", "English"], ["es", "Español"]], exec.language, (v) => void saveExecution({ language: v as "en" | "es" }).then((ok) => { if (ok) renderView(); }));
+  const scale = h("input", { type: "range", min: "0.85", max: "1.4", step: "0.05", value: String(exec.textScale) }) as HTMLInputElement;
+  const scaleOut = h("output", {}, Math.round(exec.textScale * 100) + "%");
+  scale.oninput = () => { scaleOut.textContent = Math.round(Number(scale.value) * 100) + "%"; document.documentElement.style.setProperty("--scale", scale.value); };
+  scale.onchange = () => void saveExecution({ textScale: Number(scale.value) });
+  const motion = h("input", { type: "checkbox", checked: exec.reduceMotion }) as HTMLInputElement;
+  motion.onchange = () => { document.documentElement.dataset.motion = motion.checked ? "reduce" : "full"; void saveExecution({ reduceMotion: motion.checked }); };
+  return [
+    h("div", { class: "panel" },
+      h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("tabAccessibility"))),
+      h("div", { class: "form-grid" },
+        field(t("theme"), themeSel),
+        field(t("language"), langSel),
+        field(t("textScale"), h("div", { class: "scale-row" }, scale, scaleOut)),
+      ),
+      h("label", { class: "checkbox-row" }, motion, t("reduceMotion")),
+      h("div", { class: "hint muted" }, "Indicators never rely on colour alone; screen readers announce streaming replies, task states and confirmations. Full accessibility notes: docs/accessibility/ACCESSIBILITY.md."),
+    ),
+  ];
+}
+
+function settingsDoctor(): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const btn = h("button", { class: "btn btn-primary", onclick: async () => { btn.disabled = true; try { state.doctor = await api.doctor(); renderView(); } catch (err) { toast(errorMessage(err), "error"); } finally { btn.disabled = false; } } }, t("runDoctor"));
+  out.push(h("div", { class: "panel" },
+    h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("tabDoctor")), h("span", { class: "spacer" }), btn),
+    h("div", { class: "hint muted" }, "Checks platform capabilities, storage, providers, OCR, voice engines, OpenCode and plugins. No data leaves your computer."),
+  ));
+  const report = state.doctor;
+  if (report) {
+    out.push(h("div", { class: "panel" },
+      h("div", { class: "panel-head" }, h("span", { class: `badge ${report.ok ? "badge-ok" : "badge-danger"}` }, report.ok ? "All checks passed" : "Some checks need attention"), h("span", { class: "mono faint" }, `v${report.version} · ${report.profile}`)),
+      h("div", {}, ...report.checks.map((c) =>
+        h("div", { class: "doctor-check" },
+          h("span", { class: `doctor-mark ${c.ok ? "ok" : "fail"}`, "aria-hidden": "true" }, c.ok ? "✓" : "✗"),
+          h("div", { class: "col", style: "gap:1px" }, h("strong", {}, c.name), h("span", { class: "muted", style: "user-select:text" }, c.detail)),
+        ),
+      )),
+      h("dl", { class: "kv" },
+        h("dt", {}, "Sessions"), h("dd", {}, String(report.dataCounts.sessions)),
+        h("dt", {}, "Messages"), h("dd", {}, String(report.dataCounts.messages)),
+        h("dt", {}, "Action log"), h("dd", {}, String(report.dataCounts.actions)),
+        h("dt", {}, "Voice inputs"), h("dd", {}, report.voice.inputs.join(", ") || "(none)"),
+        h("dt", {}, "OpenCode"), h("dd", {}, report.opencodeDetail),
+      ),
+    ));
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Overlay window
+// ---------------------------------------------------------------------------
+async function initOverlay(): Promise<void> {
+  document.body.classList.add("overlay-body");
+  const snap = await api.snapshot();
+  state.snapshot = snap;
+  state.models = snap.models;
+  applyAppearance();
+  const messages = h("div", { class: "overlay-messages", id: "overlay-messages" });
+  const textarea = h("textarea", { class: "textarea", rows: "2", placeholder: t("composerPlaceholder"), "aria-label": t("composerPlaceholder") }) as HTMLTextAreaElement;
+  const modelSel = h("select", { class: "select", style: "max-width:190px; min-height:24px; font-size:0.85em" }) as HTMLSelectElement;
+  modelOptions(modelSel, snap.settings.execution.defaultModel ?? "");
+  const sendBtn = h("button", { class: "btn btn-primary btn-sm", onclick: () => void submit() }, t("send"));
+  const newBtn = h("button", { class: "btn btn-ghost btn-sm", title: t("newChat"), onclick: () => { state.overlay.sessionId = null; state.overlay.messages = []; state.overlay.streaming = null; renderOverlayMessages(); textarea.focus(); } }, "＋");
+  const pinBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("pin"), "aria-label": t("pin"), onclick: async () => { try { const mode = await api.setOverlayPinned(!state.overlay.pinned); state.overlay.pinned = mode.pinned; pinBtn.setAttribute("aria-pressed", String(mode.pinned)); } catch (err) { toast(errorMessage(err), "error"); } } }, "⇧") as HTMLButtonElement;
+  const expandBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("expand"), "aria-label": t("expand"), onclick: () => void api.expandOverlay() }, "⤢");
+  const closeBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("close"), "aria-label": t("close"), onclick: () => void api.hideOverlay() }, "✕");
+  const micBtn = h("button", { class: "btn btn-ghost btn-icon", title: t("pushToTalk"), "aria-label": t("pushToTalk") }, "◉");
+  const strip = h("div", { class: "voice-strip", id: "voice-strip", style: "margin:6px 8px 0" });
+  const shell = h("div", { class: "overlay-shell" },
+    h("div", { class: "overlay-bar", "data-tauri-drag-region": "" },
+      h("span", { class: "brand-mark mono", style: "color:var(--accent); font-weight:700" }, "OD"),
+      h("span", { class: "overlay-title" }, "OpenDive"),
+      h("span", { class: "spacer" }),
+      newBtn, pinBtn, expandBtn, closeBtn,
+    ),
+    strip,
+    messages,
+    h("div", { class: "overlay-composer" },
+      textarea,
+      h("div", { class: "row" }, micBtn, modelSel, h("span", { class: "spacer" }), sendBtn),
+      h("div", { class: "overlay-hint" }, h("span", {}, "Alt+Space · Esc"), h("span", {}, snap.settings.execution.profile)),
+    ),
+  );
+  $("#app")!.replaceChildren(shell);
+  updateVoiceStrip();
+  renderOverlayMessages();
+  const startPtt = async () => { if (!state.snapshot?.voice.listening) { try { await api.voiceStart({ mode: "push_to_talk", language: snap.settings.voice.language }); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); return; } } try { await api.voicePush(true); } catch (err) { toast(errorMessage(err), "error"); } };
+  const endPtt = async () => { try { await api.voicePush(false); } catch { /* ignore */ } };
+  micBtn.addEventListener("mousedown", () => void startPtt());
+  micBtn.addEventListener("mouseup", () => void endPtt());
+  micBtn.addEventListener("mouseleave", () => void endPtt());
+  async function submit(): Promise<void> {
+    const text = textarea.value.trim();
+    if (!text) return;
+    sendBtn.disabled = true;
+    try {
+      const res = await api.sendChat({ sessionId: state.overlay.sessionId, content: text, model: modelSel.value || null, ephemeral: false });
+      state.overlay.sessionId = res.sessionId;
+      state.overlay.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
+      textarea.value = "";
+      renderOverlayMessages();
+    } catch (err) { toast(errorMessage(err), "error"); }
+    finally { sendBtn.disabled = false; textarea.focus(); }
+  }
+  textarea.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); void submit(); }
+    if (ev.key === "Escape") { void api.hideOverlay(); }
+  });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !state.confirmation) void api.hideOverlay(); });
+  await onEvent((envelope) => {
+    const ev = envelope.event as any;
+    if (ev.type === "message_started" && ev.sessionId === state.overlay.sessionId) {
+      state.overlay.messages.push({ id: ev.messageId, role: "assistant", content: "", attachments: [], toolCalls: [], createdAtUnixMs: Date.now(), model: ev.model ?? null });
+      state.overlay.streaming = { messageId: ev.messageId, sessionId: ev.sessionId, text: "" };
+      renderOverlayMessages();
+    } else if (ev.type === "message_delta" && state.overlay.streaming?.messageId === ev.messageId) {
+      const streaming = state.overlay.streaming;
+      if (!streaming) return;
+      streaming.text += ev.delta;
+      const m = state.overlay.messages.find((x) => x.id === ev.messageId);
+      if (m) m.content = streaming.text;
+      const node = document.querySelector(`[data-overlay-id="${ev.messageId}"] .markdown`);
+      if (node) node.textContent = streaming.text;
+      messages.scrollTop = messages.scrollHeight;
+    } else if (ev.type === "message_completed" && ev.sessionId === state.overlay.sessionId) {
+      const m = state.overlay.messages.find((x) => x.id === ev.messageId);
+      if (m) m.content = ev.content;
+      state.overlay.streaming = null;
+      renderOverlayMessages();
+    } else if (ev.type === "message_failed" && ev.sessionId === state.overlay.sessionId) {
+      state.overlay.streaming = null;
+      const m = state.overlay.messages.find((x) => x.id === ev.messageId);
+      if (m) m.content = m.content || `⚠︎ ${ev.error}`;
+      renderOverlayMessages();
+    } else if (ev.type === "confirmation_requested") {
+      openConfirmation(ev.request as T.ConfirmationRequest);
+    } else if (ev.type === "confirmation_resolved") {
+      if (state.confirmation?.id === ev.id) { closeModal(); state.confirmation = null; }
+    } else if (ev.type === "voice") {
+      void handleVoiceEvent(ev.event);
+    } else if (ev.type === "emergency_stop") {
+      if (state.snapshot) state.snapshot.emergencyActive = ev.active;
+      updateVoiceStrip();
+    }
+  });
+  function renderOverlayMessages(): void {
+    messages.replaceChildren();
+    if (state.overlay.messages.length === 0) {
+      messages.append(h("div", { class: "empty-line" }, t("emptyChatBody")));
+      return;
+    }
+    for (const m of state.overlay.messages) {
+      if (m.role === "user") {
+        messages.append(h("div", { class: "overlay-msg user" }, m.content));
+      } else {
+        const streaming = state.overlay.streaming?.messageId === m.id;
+        const body = h("div", { class: "markdown" });
+        if (streaming) body.textContent = m.content; else body.innerHTML = renderMarkdown(m.content || "");
+        messages.append(h("div", { class: "overlay-msg assistant", "data-overlay-id": m.id }, body));
+      }
+    }
+    messages.scrollTop = messages.scrollHeight;
+  }
+  setTimeout(() => textarea.focus(), 60);
+}
+
+// ---------------------------------------------------------------------------
+// Guide overlay window (transparent, click-through, created per monitor)
+// ---------------------------------------------------------------------------
+async function initGuideOverlay(): Promise<void> {
+  document.body.classList.add("guide-body");
+  const canvas = h("div", { class: "guide-canvas" });
+  $("#app")!.replaceChildren(canvas);
+  let guide: T.GuideSession | null = null;
+  try {
+    const snap = await api.snapshot();
+    state.snapshot = snap;
+    applyAppearance();
+    guide = snap.guide ?? null;
+  } catch { /* ignore */ }
+  const render = (): void => {
+    canvas.replaceChildren();
+    if (!guide || !guide.active) return;
+    const visible = guide.steps.filter((s) => !s.stale && (s.monitorId == null || s.monitorId === GUIDE_MONITOR.id));
+    if (visible.length === 0) return;
+    const toLocal = (r: { x: number; y: number; width: number; height: number }) => ({
+      x: (r.x - GUIDE_MONITOR.x) / GUIDE_MONITOR.scale,
+      y: (r.y - GUIDE_MONITOR.y) / GUIDE_MONITOR.scale,
+      width: r.width / GUIDE_MONITOR.scale,
+      height: r.height / GUIDE_MONITOR.scale,
+    });
+    const current = guide.steps.find((s) => s.index === guide!.currentStep);
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("class", "guide-svg");
+    svg.setAttribute("viewBox", `0 0 ${GUIDE_MONITOR.width / GUIDE_MONITOR.scale} ${GUIDE_MONITOR.height / GUIDE_MONITOR.scale}`);
+    // Dim everything, then cut out the current target.
+    if (current && !current.stale && (current.monitorId == null || current.monitorId === GUIDE_MONITOR.id)) {
+      const r = toLocal(current.rect);
+      const path = document.createElementNS(svgNS, "path");
+      const W = GUIDE_MONITOR.width / GUIDE_MONITOR.scale;
+      const H = GUIDE_MONITOR.height / GUIDE_MONITOR.scale;
+      const pad = 6;
+      const x1 = r.x - pad, y1 = r.y - pad, x2 = r.x + r.width + pad, y2 = r.y + r.height + pad;
+      path.setAttribute("d", `M0 0 H${W} V${H} H0 Z M${x1} ${y1} V${y2} H${x2} V${y1} Z`);
+      path.setAttribute("fill", "rgba(0,0,0,0.32)");
+      path.setAttribute("fill-rule", "evenodd");
+      svg.append(path);
+    }
+    for (const step of visible) {
+      const r = toLocal(step.rect);
+      const isCurrent = step.index === guide.currentStep;
+      const stroke = isCurrent ? "#e2b04a" : "rgba(226,176,74,0.5)";
+      if (step.shape === "circle") {
+        const c = document.createElementNS(svgNS, "ellipse");
+        c.setAttribute("cx", String(r.x + r.width / 2));
+        c.setAttribute("cy", String(r.y + r.height / 2));
+        c.setAttribute("rx", String(r.width / 2 + 8));
+        c.setAttribute("ry", String(r.height / 2 + 8));
+        c.setAttribute("fill", "none");
+        c.setAttribute("stroke", stroke);
+        c.setAttribute("stroke-width", isCurrent ? "3" : "2");
+        svg.append(c);
+      } else {
+        const rect = document.createElementNS(svgNS, "rect");
+        const pad = 5;
+        rect.setAttribute("x", String(r.x - pad));
+        rect.setAttribute("y", String(r.y - pad));
+        rect.setAttribute("width", String(r.width + pad * 2));
+        rect.setAttribute("height", String(r.height + pad * 2));
+        rect.setAttribute("rx", "4");
+        rect.setAttribute("fill", isCurrent ? "rgba(226,176,74,0.10)" : "none");
+        rect.setAttribute("stroke", stroke);
+        rect.setAttribute("stroke-width", isCurrent ? "3" : "2");
+        svg.append(rect);
+        if (isCurrent && step.shape === "arrow") {
+          const ax = Math.max(20, r.x - 46), ay = r.y + r.height / 2;
+          const line = document.createElementNS(svgNS, "line");
+          line.setAttribute("x1", String(ax - 26)); line.setAttribute("y1", String(ay));
+          line.setAttribute("x2", String(ax + 14)); line.setAttribute("y2", String(ay));
+          line.setAttribute("stroke", stroke); line.setAttribute("stroke-width", "3");
+          line.setAttribute("marker-end", "url(#arrowhead)");
+          const defs = document.createElementNS(svgNS, "defs");
+          defs.innerHTML = `<marker id="arrowhead" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="${stroke}"/></marker>`;
+          svg.append(defs, line);
+        }
+      }
+    }
+    canvas.append(svg);
+    if (current && !current.stale) {
+      const idx = guide.steps.indexOf(current);
+      canvas.append(h("div", { class: "guide-caption" },
+        h("span", { class: "step-no" }, `${idx + 1}/${guide.steps.length}`),
+        h("span", { class: "g-text" }, current.text),
+      ));
+    }
+  };
+  await onEvent((envelope) => {
+    const ev = envelope.event as any;
+    if (ev.type === "guide_updated") {
+      guide = ev.guide as T.GuideSession;
+      render();
+    }
+  });
+  render();
+}
+
+// ---------------------------------------------------------------------------
+// Global shortcuts & start
+// ---------------------------------------------------------------------------
+window.addEventListener("keydown", (ev) => {
+  if (WINDOW_VIEW !== "main" || !state.snapshot) return;
+  if (ev.key === "Escape" && !state.confirmation) {
+    if (state.view !== "chat") switchView("chat");
+  }
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+    ev.preventDefault();
+    ($(".sidebar-search input") as HTMLInputElement | null)?.focus();
+  }
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "n") {
+    ev.preventDefault();
+    newChat();
+  }
+  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "e") {
+    ev.preventDefault();
+    void api.emergencyStop();
+  }
+  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "l") {
+    ev.preventDefault();
+    switchView("live");
+  }
+});
+if (window.matchMedia) {
+  window.matchMedia("(prefers-color-scheme: light)").addEventListener?.("change", () => {
+    if (state.snapshot?.settings.execution.theme === "system") applyAppearance();
+  });
+}
+void bootstrap();

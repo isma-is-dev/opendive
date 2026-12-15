@@ -1,4 +1,4 @@
-//! Voice Mode engine for OpenCode Companion.
+//! Voice Mode engine for OpenDive.
 //!
 //! This crate owns everything between the microphone and a transcript, and
 //! between an assistant reply and the speakers:

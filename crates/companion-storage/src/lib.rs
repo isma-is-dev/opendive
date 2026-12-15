@@ -1,4 +1,4 @@
-//! Local-first SQLite persistence for OpenCode Companion.
+//! Local-first SQLite persistence for OpenDive.
 //!
 //! This crate owns the durable state of the assistant: chat sessions and their
 //! messages, key/value settings, the action audit log and long-term memories.

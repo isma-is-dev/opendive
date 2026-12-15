@@ -1,6 +1,6 @@
 [package]
 name = "companion-task"
-description = "Task state machine, generation-based cancellation and progress/loop tracking for OpenCode Companion"
+description = "Task state machine, generation-based cancellation and progress/loop tracking for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

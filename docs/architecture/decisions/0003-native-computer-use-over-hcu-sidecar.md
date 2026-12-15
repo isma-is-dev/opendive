@@ -4,7 +4,7 @@
 - Context: Microsoft Hybrid Computer Use (Go MCP server, C#/.NET 8 FlaUI
   provider on Windows) is a strong semantic+GUI reference, but has only a
   Linux amd64 release asset, Windows preview-build issues, ~172 MB unpacked
-  footprint and needs Go/.NET/PowerShell 7 toolchains to build. Companion must
+  footprint and needs Go/.NET/PowerShell 7 toolchains to build. OpenDive must
   ship on Windows 11 without requiring those toolchains.
 - Decision: Implement `PlatformBackend` natively in Rust using the `windows`
   crate: UI Automation for semantic trees/actions, Win32 window management,

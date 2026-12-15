@@ -1,6 +1,6 @@
 [package]
 name = "companion-platform"
-description = "Platform backend trait and capability contracts for OpenCode Companion"
+description = "Platform backend trait and capability contracts for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

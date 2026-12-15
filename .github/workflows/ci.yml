@@ -36,7 +36,7 @@ jobs:
       - name: Test
         run: cargo test --workspace --no-fail-fast
       - name: Build CLI
-        run: cargo build --release -p companion-cli
+        run: cargo build --release -p opendive-cli
 
   desktop:
     name: Desktop UI (${{ matrix.os }})

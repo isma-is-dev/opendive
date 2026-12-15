@@ -1,6 +1,6 @@
 [package]
 name = "companion-macos"
-description = "Experimental macOS platform adapter (AppleScript/CLI) for OpenCode Companion"
+description = "Experimental macOS platform adapter (AppleScript/CLI) for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

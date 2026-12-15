@@ -1,4 +1,4 @@
-# OpenCode Companion — Threat Model
+# OpenDive — Threat Model
 
 Status: living document, last reviewed 2026-12-15. This model describes the
 trust boundaries and mitigations implemented in this repository. Where a
@@ -31,7 +31,7 @@ mitigation is partial or planned, it is marked honestly.
    the only instruction followed. Voice transcripts are treated as user intent
    only for the local emergency matcher and for creating objectives; they are
    never allowed to grant permissions.
-4. **The OS user account is the security boundary.** Companion runs with the
+4. **The OS user account is the security boundary.** OpenDive runs with the
    privileges of the logged-in user. It does not attempt to bypass OS
    permissions (UAC, macOS TCC, Wayland portals).
 5. **The local OS account, the OpenCode server and model providers are
@@ -131,11 +131,11 @@ mitigation is partial or planned, it is marked honestly.
 
 ### T9. IPC / local server exposure
 - **Mitigations:** Tauri command handlers are explicit and typed; CSP restricts
-  the webview; no network listener is opened by Companion itself; the OpenCode
+  the webview; no network listener is opened by OpenDive itself; the OpenCode
   client only talks to configured loopback/remote servers and validates
   identifiers interpolated into paths; Basic auth password not logged.
 - **Residual risk:** a local malicious process running as the same user can
-  read the SQLite database or environment. Companion does not attempt to
+  read the SQLite database or environment. OpenDive does not attempt to
   defend against same-user malware.
 
 ### T10. Supply chain and updates

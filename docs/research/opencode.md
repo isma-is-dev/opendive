@@ -1,6 +1,6 @@
 # OpenCode integration research
 
-Research date: 2026-12-15. Scope: how OpenCode Companion (Rust/Tauri) can discover, drive and observe an OpenCode server as its coding engine, plus the surrounding CLI, SDK and config surface.
+Research date: 2026-12-15. Scope: how OpenDive (Rust/Tauri) can discover, drive and observe an OpenCode server as its coding engine, plus the surrounding CLI, SDK and config surface.
 
 ## Verification legend
 
@@ -103,7 +103,7 @@ Useful payloads **[V-spec]**:
 - `permission.asked`: `{id, sessionID, action, resources[], save[], metadata, source, message}`; `permission.replied`: `{sessionID, requestID, reply}`.
 - `server.connected`: `{stream: string|null}`. Locally it was the first event on a filtered subscription **[V-local]**.
 
-**Rust client notes (reqwest + SSE) [Inferred].** Use `reqwest::Client` with per-request `.basic_auth("opencode", Some(password))` or a prebuilt `Authorization` header (Rune builds `Basic base64("opencode:<password>")` and only ever puts it in the Authorization header). For SSE, send `Accept: text/event-stream`, check status 200 and that `Content-Type` starts with `text/event-stream`, then consume `bytes_stream()` with an incremental UTF-8/line buffer and emit on blank-line boundaries; handle multiple `data:` lines, ignore `:` comments, and keep a bounded frame buffer (Rune errors on oversized frames and reconnects). On disconnect, reconnect with backoff and resync state by reading the session/messages, because events are volatile and not replayed. Rune's own client skips proxies on loopback, uses `ureq` blocking HTTP plus a hand-written HTTP/1.1 chunked+SSE decoder on worker threads (not a runtime dependency suitable for direct reuse), and wakes its UI through `rune::Waker` **[V-rune]** — for Companion, code against reqwest/tokio directly.
+**Rust client notes (reqwest + SSE) [Inferred].** Use `reqwest::Client` with per-request `.basic_auth("opencode", Some(password))` or a prebuilt `Authorization` header (Rune builds `Basic base64("opencode:<password>")` and only ever puts it in the Authorization header). For SSE, send `Accept: text/event-stream`, check status 200 and that `Content-Type` starts with `text/event-stream`, then consume `bytes_stream()` with an incremental UTF-8/line buffer and emit on blank-line boundaries; handle multiple `data:` lines, ignore `:` comments, and keep a bounded frame buffer (Rune errors on oversized frames and reconnects). On disconnect, reconnect with backoff and resync state by reading the session/messages, because events are volatile and not replayed. Rune's own client skips proxies on loopback, uses `ureq` blocking HTTP plus a hand-written HTTP/1.1 chunked+SSE decoder on worker threads (not a runtime dependency suitable for direct reuse), and wakes its UI through `rune::Waker` **[V-rune]** — for OpenDive, code against reqwest/tokio directly.
 
 ## Permissions (`[V-docs]`, `[V-spec]`)
 
@@ -171,7 +171,7 @@ Verified implementation details in `crates/opencode-kit` and `crates/opencode-se
 - `opencode-servers/src/health.rs`: probes `/api/info` per listed server (every 10 s while any server has an endpoint); `probe.rs` treats 401/403 and SSO/login-wall redirects as auth failure.
 - `Cargo.toml` dependencies include `ureq`, `tungstenite` (with rustls), `polling`, `socket2`, `zstd`. The crate description mentions WS (WebSocket) support; `tungstenite` is present, but the specific WebSocket endpoints used were not traced here **[Unverified]**.
 
-**Implication for Companion [Inferred].** Rune's client is the best available official reference for the exact wire behaviour expected by OpenCode (auth, service discovery, idempotent prompt admission, SSE resync, permission handling). Its crates are internal workspace members (whether `opencode-kit` is published to crates.io is **[Unverified]**) and depend on Rune's `rune-core`/`Waker` runtime, so reusing the code directly is likely impractical; porting its protocol rules onto reqwest/tokio is the lower-risk path.
+**Implication for OpenDive [Inferred].** Rune's client is the best available official reference for the exact wire behaviour expected by OpenCode (auth, service discovery, idempotent prompt admission, SSE resync, permission handling). Its crates are internal workspace members (whether `opencode-kit` is published to crates.io is **[Unverified]**) and depend on Rune's `rune-core`/`Waker` runtime, so reusing the code directly is likely impractical; porting its protocol rules onto reqwest/tokio is the lower-risk path.
 
 ## Integration notes and open issues
 

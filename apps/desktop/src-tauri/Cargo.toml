@@ -1,0 +1,37 @@
+[package]
+name = "opendive-desktop"
+description = "OpenDive desktop app"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Ismael Martín García and OpenDive contributors"]
+
+[lib]
+name = "opendive_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "opendive-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+companion-runtime = { path = "../../../crates/companion-runtime" }
+companion-protocol = { path = "../../../crates/companion-protocol" }
+companion-storage = { path = "../../../crates/companion-storage" }
+companion-security = { path = "../../../crates/companion-security" }
+companion-models = { path = "../../../crates/companion-models" }
+companion-opencode = { path = "../../../crates/companion-opencode" }
+companion-platform = { path = "../../../crates/companion-platform" }
+companion-plugins = { path = "../../../crates/companion-plugins" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -1,4 +1,4 @@
-//! Versioned data contracts shared by every OpenCode Companion subsystem.
+//! Versioned data contracts shared by every OpenDive subsystem.
 //!
 //! Everything that crosses a subsystem, IPC or persistence boundary is defined
 //! here so that UI, runtime, planner, executor and platform adapters agree on

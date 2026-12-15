@@ -1,6 +1,6 @@
 # Architecture Overview
 
-OpenCode Companion is a Rust workspace with a Tauri v2 desktop shell and a CLI,
+OpenDive is a Rust workspace with a Tauri v2 desktop shell and a CLI,
 sharing one runtime used by every interaction mode.
 
 ```text

@@ -1,15 +1,15 @@
-# Rune desktop stack and Hex voice stack — research for OpenCode Companion
+# Rune desktop stack and Hex voice stack — research for OpenDive
 
-Date of verification: **2026-12-15**. Companion context (from this worktree's `README.md` / `ROADMAP.md`): an independent, local-first, open-source desktop companion — talk to the computer, control it, and pair with OpenCode, with any model including local/free ones; desktop foundation is Phase 1, voice is Phase 4.
+Date of verification: **2026-12-15**. OpenDive context (from this worktree's `README.md` / `ROADMAP.md`): an independent, local-first, open-source desktop companion — talk to the computer, control it, and pair with OpenCode, with any model including local/free ones; desktop foundation is Phase 1, voice is Phase 4.
 
 ## TL;DR recommendation
 
-1. **Do not fork `opencode-rune` as the Companion base, and do not build the
-   first Companion release on Rune.** Both are real, public and actively developed, but Rune is self-declared pre-release, consumed by exact `dev` git revision plus copied `[patch.crates-io]` entries, several `opencode-rune` crates are `publish = false`, and that repo has a stated no-automated-tests policy (see §3–§4). That is a poor foundation for a Phase 1 deliverable owned by a small team.
+1. **Do not fork `opencode-rune` as the OpenDive base, and do not build the
+   first OpenDive release on Rune.** Both are real, public and actively developed, but Rune is self-declared pre-release, consumed by exact `dev` git revision plus copied `[patch.crates-io]` entries, several `opencode-rune` crates are `publish = false`, and that repo has a stated no-automated-tests policy (see §3–§4). That is a poor foundation for a Phase 1 deliverable owned by a small team.
 2. **Build Phase 1 as an independent Tauri app** talking to a running OpenCode
    service over its documented HTTP client surface. You rebuild chat UI, themes, i18n and storage — real work, listed in §7 — in exchange for a stable, mainstream toolchain and no daemon/version-lock coupling.
 3. **For voice (Phase 4), integrate Hex as an external local service; do not
-   reimplement ASR.** Prefer the running-Hex local API (the pattern the official `hex-client` crate uses) or, if Companion must own the microphone permission identity, `hex service --embedded`. Treat embedded distribution as **unverified** until a packaging/signing spike passes (§5, §8).
+   reimplement ASR.** Prefer the running-Hex local API (the pattern the official `hex-client` crate uses) or, if OpenDive must own the microphone permission identity, `hex service --embedded`. Treat embedded distribution as **unverified** until a packaging/signing spike passes (§5, §8).
 4. **Keep a Rune spike alive, off the critical path:** a throwaway window
    embedding `session-view` + `opencode-kit` at a pinned rev, to price the upgrade if Tauri/WebView performance or polish becomes the bottleneck.
 5. **Upstream contribution is a low-bandwidth channel.** Rune and Hex READMEs
@@ -99,7 +99,7 @@ Run commands from the README: `cargo run -p opencode-desktop -- --live` against 
 | i18n | `opencode-i18n`: the app's strings plus 63 locales "synced from the opencode repo", compile-time keys via `rune-i18n` codegen; locale files under `crates/opencode-i18n/locales/fill/*.json`; README claims RTL | Synced to upstream OpenCode catalogs; value depends on staying in sync |
 | Storage | `opencode-storage`: native SQLite (bundled rusqlite, FTS5 search, write-behind, mmap draft journal per README); browser storage on wasm32 | No `publish = false` seen, but crates.io presence **unverified** (only some crates were probed) |
 | Themes | `rune-theme-opencode` tokens + `opencode-ui` primitives (palette/themes/dialog/popover/keymap/widgets) | `opencode-ui` is `publish = false` |
-| Connection mgmt | `opencode-servers` multi-server registry/health/controller/Home/tabs state machines; discovery via `<XDG_STATE_HOME or ~/.local/state>/opencode/service.json`; packaged builds copy a bundled `opencode-cli` to `<app data>/cli/<version>-<arch>/` and (outside `beta`) require an exact version match with the shared background daemon, replacing mismatched daemons | Strongly opinionated: Companion's "any model / pair with your OpenCode" model must be designed against this, see [docs/trying-opencode-rune.md](https://github.com/anomalyco/opencode-rune/blob/dev/docs/trying-opencode-rune.md) |
+| Connection mgmt | `opencode-servers` multi-server registry/health/controller/Home/tabs state machines; discovery via `<XDG_STATE_HOME or ~/.local/state>/opencode/service.json`; packaged builds copy a bundled `opencode-cli` to `<app data>/cli/<version>-<arch>/` and (outside `beta`) require an exact version match with the shared background daemon, replacing mismatched daemons | Strongly opinionated: OpenDive's "any model / pair with your OpenCode" model must be designed against this, see [docs/trying-opencode-rune.md](https://github.com/anomalyco/opencode-rune/blob/dev/docs/trying-opencode-rune.md) |
 | Terminal/code/browser/office | Ghostty-VT pane (`terminal`), virtualized highlighted code + split diffs (`opencode-code-view`), lazy CEF browser sidecar, lazy Office-engine sidecar, generative ```` ```ui ```` blocks (`rune-parts`) | Each is real scope; adopting the app means adopting its surface area |
 
 Two structural facts dominate any reuse decision:
@@ -107,7 +107,7 @@ Two structural facts dominate any reuse decision:
 - **Distribution:** `session-view`, `opencode-ui`, `opencode-runtime`,
   `opencode-servers` and the `features/*` crates declare `publish = false` (verified in their `Cargo.toml` files); crates.io lookups for `session-view`, `hex-client` and `opencode-kit` returned 404 on 2026-12-15. Embedding therefore means git-rev dependencies pinned in lockstep with Rune's rev — the README's own embedding snippet says exactly that: pin both repos to matching revs.
 - **No automated tests, by policy.** `AGENTS.md` states: "Application code
-  only. This repo has no automated tests of any kind, and none get added back… 'Application code is truth, tests are a poor replica'." Verification is headless rendering (`--snap` PNG, `--tree`, `--script`) plus guardrail scripts (`scripts/guardrails.sh`) and Clippy. That may suit its authors; for Companion it means upstream regressions arrive without a failing test to point at, and safety must be bought with your own harness. The repo does have a performance culture: `docs/memory-and-performance.md` sets live memory invariants (≤200 MB active, ~100 MB idle targets across OS metrics) and `perf/` uses the `strobe` bench harness — targets and harness verified, achieved numbers **unverified** here. Release builds are heavy: the README warns a plain `cargo build --release` takes ~25–60 minutes and ~10 GB RAM for one `rustc` (fat LTO + PGO profiles are the shipped path).
+  only. This repo has no automated tests of any kind, and none get added back… 'Application code is truth, tests are a poor replica'." Verification is headless rendering (`--snap` PNG, `--tree`, `--script`) plus guardrail scripts (`scripts/guardrails.sh`) and Clippy. That may suit its authors; for OpenDive it means upstream regressions arrive without a failing test to point at, and safety must be bought with your own harness. The repo does have a performance culture: `docs/memory-and-performance.md` sets live memory invariants (≤200 MB active, ~100 MB idle targets across OS metrics) and `perf/` uses the `strobe` bench harness — targets and harness verified, achieved numbers **unverified** here. Release builds are heavy: the README warns a plain `cargo build --release` takes ~25–60 minutes and ~10 GB RAM for one `rustc` (fat LTO + PGO profiles are the shipped path).
 
 ## 5. Hex — local voice dictation
 
@@ -122,19 +122,19 @@ Repo: <https://github.com/anomalyco/hex> ("Local voice dictation for mac, window
 - Model catalog (README + `src/transcription/models.rs` enum, verified):
   Parakeet Unified EN / v2 / v3 (25 European languages), Cohere Transcribe 2 (and Nano), Whisper large-v3-turbo, Qwen3-ASR 0.6B and 1.7B, Nemotron 3.5 ASR, Granite Speech 5.0, GigaAM v3, NB-Whisper, KB-Whisper, ivrit.ai Whisper, QwenCleo-ASR, Orukeet, FluidSpeechPro, Parakeet Ultra, Underdog Bark, plus user-imported GGUF files and compatible Hugging Face-cache finds. An `AppleSpeech` model id also exists in the enum; its runtime role here is **unverified**.
 - **Licence trap:** the app is MIT, but weights are downloaded on demand, not
-  shipped, and carry their own licences per model — `THIRD_PARTY_NOTICES.md` lists e.g. CC BY 4.0 and CC BY-SA 4.0 conversions. Companion must audit the specific model it offers; "Hex is MIT" does not license the weights.
+  shipped, and carry their own licences per model — `THIRD_PARTY_NOTICES.md` lists e.g. CC BY 4.0 and CC BY-SA 4.0 conversions. OpenDive must audit the specific model it offers; "Hex is MIT" does not license the weights.
 
 ### 5.2 Audio capture and VAD
 
 - Capture lives in `src/audio.rs` + `src/audio/*` (dozens of modules:
-  devices/routes/recovery, `wasapi_capture` on Windows, CoreAudio/HAL and AirPods-stereo handling on macOS, PipeWire/Hex microphone on Linux, `cpal` as the cross-platform dependency, resampling via `rubato`). Device enumeration, reopen/recovery and OS route-change handling are first-class — this is the hard part Companion would otherwise own.
+  devices/routes/recovery, `wasapi_capture` on Windows, CoreAudio/HAL and AirPods-stereo handling on macOS, PipeWire/Hex microphone on Linux, `cpal` as the cross-platform dependency, resampling via `rubato`). Device enumeration, reopen/recovery and OS route-change handling are first-class — this is the hard part OpenDive would otherwise own.
 - **VAD is Silero**, via transcribe.cpp's `VadSession`
   ([src/transcription/speech_detector.rs](https://github.com/anomalyco/hex/blob/dev/src/transcription/speech_detector.rs)):
   threshold 0.4, minimum speech 160 ms, optional (downloads in background; falls back to a level-only/digital-silence check, peak < 1e-4). The embedded service "skips silence" per piece and only a wholly speechless file answers `no-speech` (exit 4) — see [docs/cli.md](https://github.com/anomalyco/hex/blob/dev/docs/cli.md).
 
 ### 5.3 IPC interfaces (three distinct surfaces)
 
-1. **Running-app local API (primary for Companion).** Owner-only discovery
+1. **Running-app local API (primary for OpenDive).** Owner-only discovery
    file `local-api.json` (in `~/Library/Application Support/hex`, `~/.local/share/hex`, or `%APPDATA%\hex`) containing `port`, bearer `token`, `apiVersion`; all calls go to `http://127.0.0.1:<port>` with `Authorization: Bearer <token>`. Surfaces documented in [docs/cli.md](https://github.com/anomalyco/hex/blob/dev/docs/cli.md), [docs/streams.md](https://github.com/anomalyco/hex/blob/dev/docs/streams.md) and [docs/specs/local-transcription-service.md](https://github.com/anomalyco/hex/blob/dev/docs/specs/local-transcription-service.md):
    `POST /control` (the `hex` CLI), `POST /transcriptions` (WAV in → transcript), `/streams` (live partials/segments/final on 16 kHz mono `f32le`/`s16le`, one stream at a time, 10 s lease/heartbeat — available **only** in the running app, not in `hex service`), `/dictations` capture API (Hex records from the mic chosen in Hex), `/meetings/events` SSE, `/capabilities`. Capability differences are reported at runtime (`hex status --json`), and unsupported-on-OS commands answer `unsupported` rather than disappearing.
 2. **Embedded service (host owns the microphone).** `hex service --embedded`
@@ -148,11 +148,11 @@ Repo: <https://github.com/anomalyco/hex> ("Local voice dictation for mac, window
 - **Hex → OpenCode (rewrite step):** Hex never runs, starts or probes for an
   OpenCode executable ([docs/opencode-compatibility.md](https://github.com/anomalyco/hex/blob/dev/docs/opencode-compatibility.md)). It reads the bounded `service.json` registrations (stable/beta/dev channels) under `$XDG_STATE_HOME/opencode` / `~/.local/state/opencode`, talks only to an already-running loopback V2 service, selects models by catalog `id`, and calls one-shot generation (`/api/experimental/generate/text` with documented fallbacks) for its optional "OpenCode rewrite" output step. WSL-on-Windows discovery is also documented there.
 - **OpenCode (Rune) → Hex (composer dictation):** the `hex-client` crate
-  ([crates/hex-client/README.md](https://github.com/anomalyco/opencode-rune/blob/dev/crates/hex-client/README.md)) is "a lightweight local HTTP client for driving Hex voice dictation from Rune applications": it connects via Hex's `local-api.json`, prefers the capture API (Hex records; partials where offered), falls back to a live `/streams` session with app-side WASAPI capture on older Windows Hex without `serviceCapture`, and can detect/launch Hex or offer its download (`install.rs`). `features/dictation` adds the state machine, presence watcher and composer controls. **This crate + feature pair is the reference integration pattern for Companion**, whichever shell Companion ships in.
+  ([crates/hex-client/README.md](https://github.com/anomalyco/opencode-rune/blob/dev/crates/hex-client/README.md)) is "a lightweight local HTTP client for driving Hex voice dictation from Rune applications": it connects via Hex's `local-api.json`, prefers the capture API (Hex records; partials where offered), falls back to a live `/streams` session with app-side WASAPI capture on older Windows Hex without `serviceCapture`, and can detect/launch Hex or offer its download (`install.rs`). `features/dictation` adds the state machine, presence watcher and composer controls. **This crate + feature pair is the reference integration pattern for OpenDive**, whichever shell OpenDive ships in.
 
 ### 5.5 Performance (what is and is not evidenced)
 
-Hex is benchmarked with the same `strobe` harness (`perf/idle|launch| dictation|listening|interaction.bench.ts`, methodology in [docs/perf.md](https://github.com/anomalyco/hex/blob/dev/docs/perf.md)) and its model list exposes a `realtime` speed field — the docs' "~33×" is a schema example, not a measured claim this research can endorse. No latency, WER, CPU or RAM numbers for Companion's target hardware were measured or are asserted here: **unverified** until a spike measures them (§8).
+Hex is benchmarked with the same `strobe` harness (`perf/idle|launch| dictation|listening|interaction.bench.ts`, methodology in [docs/perf.md](https://github.com/anomalyco/hex/blob/dev/docs/perf.md)) and its model list exposes a `realtime` speed field — the docs' "~33×" is a schema example, not a measured claim this research can endorse. No latency, WER, CPU or RAM numbers for OpenDive's target hardware were measured or are asserted here: **unverified** until a spike measures them (§8).
 
 ## 6. Registries and OpenCode docs check
 
@@ -165,15 +165,15 @@ Hex is benchmarked with the same `strobe` harness (`perf/idle|launch| dictation|
 | npm `@opencode/client` | Present, latest 2.5.1; `@opencode-ai/client` also resolves (0.0.0) — registry existence only, API shape not assessed here |
 | [opencode.ai docs](https://opencode.ai/docs/) (`llms.txt` fetched: 4,773 chars of text) | No rune/hex/dictation mentions in fetched text; these stacks are currently **undocumented** there |
 
-## 7. Options for Companion, with tradeoffs
+## 7. Options for OpenDive, with tradeoffs
 
 ### 7.1 Reuse Rune / `opencode-rune` crates directly (Tauri-less, native Rune app)
 
-Pros: native GPU rendering and text quality; `session-view` chat UI, 63-locale i18n, SQLite storage, multi-server connection state machines and the `hex-client` pattern already exist; MIT-licensed; same stack as the upstream OpenCode desktop direction, so fixes upstream compound. Cons: pre-release rev+patch pinning across two repos (plus Rune's own vendored forks); `publish = false` on the key crates; no-automated-tests upstream; heavy release builds; opinionated service.json/daemon version-match behaviour that fights Companion's "pair with the OpenCode you already run, any model" pitch; adopting `session-view` pulls `opencode-kit`/`opencode-runtime`/ `opencode-ui`/`rune-parts` transitively. You also inherit upstream's roadmap gravity (CEF browser, Office sidecars, terminal, plugin VM) — scope Companion explicitly does not need in Phase 1.
+Pros: native GPU rendering and text quality; `session-view` chat UI, 63-locale i18n, SQLite storage, multi-server connection state machines and the `hex-client` pattern already exist; MIT-licensed; same stack as the upstream OpenCode desktop direction, so fixes upstream compound. Cons: pre-release rev+patch pinning across two repos (plus Rune's own vendored forks); `publish = false` on the key crates; no-automated-tests upstream; heavy release builds; opinionated service.json/daemon version-match behaviour that fights OpenDive's "pair with the OpenCode you already run, any model" pitch; adopting `session-view` pulls `opencode-kit`/`opencode-runtime`/ `opencode-ui`/`rune-parts` transitively. You also inherit upstream's roadmap gravity (CEF browser, Office sidecars, terminal, plugin VM) — scope OpenDive explicitly does not need in Phase 1.
 
 ### 7.2 Fork `opencode-rune` and rebrand
 
-Pros: everything in §7.1 plus the full desktop shell, updater and packaging. Cons: maximum divergence from a fast-moving `dev` branch; you own merge conflicts against a repo whose verification style (no tests, headless snaps) makes conflicts hard to adjudicate; product identity mismatch (it is an OpenCode Desktop replacement, Companion is a voice/control companion that *pairs* with OpenCode). Recommendation: **no.**
+Pros: everything in §7.1 plus the full desktop shell, updater and packaging. Cons: maximum divergence from a fast-moving `dev` branch; you own merge conflicts against a repo whose verification style (no tests, headless snaps) makes conflicts hard to adjudicate; product identity mismatch (it is an OpenCode Desktop replacement, OpenDive is a voice/control companion that *pairs* with OpenCode). Recommendation: **no.**
 
 ### 7.3 Independent Tauri app (recommended for Phase 1)
 
@@ -182,28 +182,28 @@ catalog, sessions, SSE/streaming, reconnect) behind your own small Rust/TS modul
 
 ### 7.4 Contribute upstream instead of carrying a fork
 
-Reality check: Rune's README and Hex's README both state "We don't take pull requests" — open an issue describing the bug/idea and their agents usually respond; diagnoses and redacted logs are welcomed and credited. (OpenCode (Rune) does publish per-PR side-by-side builds, per its trying-it doc, but its `AGENTS.md` testing policy still shapes what lands.) So: file precise issues, keep Companion changes downstream as pinned revs, and treat any upstreamed fix as a bonus. **Unverified:** maintainer appetite for Companion-specific features (global voice control, computer-use tools) — those are off-roadmap for a chat desktop and for a dictation app, and should be assumed downstream.
+Reality check: Rune's README and Hex's README both state "We don't take pull requests" — open an issue describing the bug/idea and their agents usually respond; diagnoses and redacted logs are welcomed and credited. (OpenCode (Rune) does publish per-PR side-by-side builds, per its trying-it doc, but its `AGENTS.md` testing policy still shapes what lands.) So: file precise issues, keep OpenDive changes downstream as pinned revs, and treat any upstreamed fix as a bonus. **Unverified:** maintainer appetite for OpenDive-specific features (global voice control, computer-use tools) — those are off-roadmap for a chat desktop and for a dictation app, and should be assumed downstream.
 
 ### 7.5 Voice-specific recommendation
 
-Ship Phase 4 in two steps. **Step A:** integrate a running Hex via its local API exactly like `hex-client` (discovery file → bearer token → capabilities → capture or `/streams` fallback), with graceful "install Hex" guidance; this buys capture, Silero VAD, model management and streaming partials without owning any of it. **Step B (only if product needs it):** evaluate `hex service --embedded` + `@kitlangton/hex` so Companion owns the mic prompt under its own signed identity, gated on a packaging spike proving helper distribution on Windows/macOS/Linux. Do not bundle speech-model weights without a per-model licence audit (§5.1). If Hex-as-dependency fails the spike, the fallback is Companion-owned capture + `POST /transcriptions` (final-only) against the same embedded service — the contract was designed for exactly that split ("host owns recording; service owns models").
+Ship Phase 4 in two steps. **Step A:** integrate a running Hex via its local API exactly like `hex-client` (discovery file → bearer token → capabilities → capture or `/streams` fallback), with graceful "install Hex" guidance; this buys capture, Silero VAD, model management and streaming partials without owning any of it. **Step B (only if product needs it):** evaluate `hex service --embedded` + `@kitlangton/hex` so OpenDive owns the mic prompt under its own signed identity, gated on a packaging spike proving helper distribution on Windows/macOS/Linux. Do not bundle speech-model weights without a per-model licence audit (§5.1). If Hex-as-dependency fails the spike, the fallback is OpenDive-owned capture + `POST /transcriptions` (final-only) against the same embedded service — the contract was designed for exactly that split ("host owns recording; service owns models").
 
 ## 8. Unverified items and the spike that settles each
 
 | Claim | Status | Settling spike |
 | --- | --- | --- |
 | Rune crates.io snapshots (`rune-ui` 0.0.0-dev.N) | 404 on 2026-12-15 despite README | Re-check registry; until then git-rev only |
-| Rune/opencode-rune performance & memory targets (10–100×; ≤200 MB active) | Project claims/targets, not measured here | `strobe` runs on Companion hardware; Tauri comparison build |
+| Rune/opencode-rune performance & memory targets (10–100×; ≤200 MB active) | Project claims/targets, not measured here | `strobe` runs on OpenDive hardware; Tauri comparison build |
 | Hex latency/WER/RAM, "~33× realtime" | Schema example only | Record fixtures; measure partial latency + final latency per model |
 | Hex embedded-service consumer distribution (signed helper) | Spec says unverified | Package `hex service --embedded` beside a signed Tauri build per OS; test mic-permission identity |
 | `rune-i18n` locale depth; Rune iOS/Android production readiness | Examples exist; depth unmeasured | Build the mobile examples; audit locale files |
 | `AppleSpeech` model runtime role in Hex | Enum member seen; usage not traced | Trace `src/apple_speech.rs` call sites |
 | `opencode-storage` crates.io availability | Not probed beyond a few names | Registry probe if it becomes a dependency candidate |
-| Upstream appetite for Companion features | READMEs say issues, no PRs (Rune, Hex) | File one precise issue per feature; observe response before planning on it |
+| Upstream appetite for OpenDive features | READMEs say issues, no PRs (Rune, Hex) | File one precise issue per feature; observe response before planning on it |
 
 ## 9. Bottom line
 
-All three repositories exist, are public, MIT-licensed, Rust-based and were pushed to on 2026-12-15. The technology is real and, in Hex's case, shipping at 3.x. But "exists and is impressive" is not "cheap to build on": Rune asks for exact-rev pinning plus patch-block stewardship, OpenCode (Rune) adds `publish = false` crates and a no-tests policy, and Hex's cleanest integration is as an external local service, not a library. Companion should therefore **ship Phase 1 as an independent Tauri app, integrate Hex externally for Phase 4, keep a pinned Rune/`session-view` spike off the critical path, and engage upstream through issues** — revisiting this decision only when a spike (§8) produces measurements, not enthusiasm.
+All three repositories exist, are public, MIT-licensed, Rust-based and were pushed to on 2026-12-15. The technology is real and, in Hex's case, shipping at 3.x. But "exists and is impressive" is not "cheap to build on": Rune asks for exact-rev pinning plus patch-block stewardship, OpenCode (Rune) adds `publish = false` crates and a no-tests policy, and Hex's cleanest integration is as an external local service, not a library. OpenDive should therefore **ship Phase 1 as an independent Tauri app, integrate Hex externally for Phase 4, keep a pinned Rune/`session-view` spike off the critical path, and engage upstream through issues** — revisiting this decision only when a spike (§8) produces measurements, not enthusiasm.
 
 ## Sources
 

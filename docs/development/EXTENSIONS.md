@@ -64,7 +64,7 @@ Rules enforced by `companion-plugins`:
 
 ## MCP protocol
 
-Companion spawns `entry.command entry.args` and speaks newline-delimited
+OpenDive spawns `entry.command entry.args` and speaks newline-delimited
 JSON-RPC 2.0 (MCP stdio transport):
 
 1. `initialize` → result, then notification `notifications/initialized`

@@ -1,7 +1,7 @@
 # Accessibility
 
 Accessibility is a core requirement: a person who cannot use a mouse or
-keyboard must be able to use OpenCode Companion end to end (after OS-level
+keyboard must be able to use OpenDive end to end (after OS-level
 permission prompts). We target **WCAG 2.2 AA** for the web UI and native
 accessibility semantics on Windows.
 

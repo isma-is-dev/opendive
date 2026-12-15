@@ -135,7 +135,7 @@ FROM memories
 ORDER BY created_at DESC, rowid DESC
 ";
 
-/// SQLite-backed persistence handle for OpenCode Companion.
+/// SQLite-backed persistence handle for OpenDive.
 ///
 /// `Storage` wraps a single mutex-guarded connection. It is `Send + Sync`, so
 /// it can be shared across threads (typically via `Arc`) and called from async

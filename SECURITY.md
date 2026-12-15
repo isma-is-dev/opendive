@@ -1,12 +1,12 @@
 # Security Policy
 
-OpenCode Companion can observe your screen, listen to your voice and control
+OpenDive can observe your screen, listen to your voice and control
 your desktop. We take security reports seriously.
 
 ## Reporting a vulnerability
 
 - Preferred: open a private GitHub security advisory at
-  <https://github.com/isma-is-dev/opencode-companion/security/advisories/new>
+  <https://github.com/isma-is-dev/opendive/security/advisories/new>
   (do not open a public issue for exploitable bugs).
 - Include: affected version/commit, platform, reproduction steps, impact and
   any proof of concept. Please allow up to 7 days for an initial response.

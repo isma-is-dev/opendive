@@ -9,10 +9,10 @@ Tools and WebView2 (preinstalled on Windows 11); Linux needs `libasound2-dev`,
 `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`; macOS needs Xcode command line tools.
 
 ```bash
-git clone https://github.com/isma-is-dev/opencode-companion
-cd opencode-companion
-cargo build --release -p companion-cli
-cargo run -p companion-cli -- doctor
+git clone https://github.com/isma-is-dev/opendive
+cd opendive
+cargo build --release -p opendive-cli
+cargo run -p opendive-cli -- doctor
 cd apps/desktop && pnpm install && pnpm tauri build
 ```
 
@@ -22,7 +22,7 @@ Never treat an unsigned build as verified.
 ## 2. Choose a profile
 
 Open Settings → General → Execution profile (or edit the config file; run
-`companion config path` to locate it).
+`opendive config path` to locate it).
 
 | Profile | What it allows |
 |---|---|
@@ -41,7 +41,7 @@ Open Settings → General → Execution profile (or edit the config file; run
 
 **Free models via OpenCode provider:**
 - Add an OpenAI-compatible provider pointing at your configured endpoint (or
-  run `opencode serve` and enable the OpenCode provider). Companion's built-in
+  run `opencode serve` and enable the OpenCode provider). OpenDive's built-in
   catalog lists free OpenCode models (`opencode/*-free`); availability can
   change, and the router falls back to another configured model with a clear
   message when one disappears.
@@ -82,12 +82,12 @@ Open Voice, pick microphone/input language, push-to-talk or hands-free.
 Windows SAPI speaks out of the box. For local speech recognition configure an
 OpenAI-compatible `/v1/audio/transcriptions` endpoint (whisper.cpp server,
 faster-whisper-server, speaches) in Settings → Voice. Say "para", "detente",
-"cancela", "stop" to cancel locally; speaking while Companion is talking
+"cancela", "stop" to cancel locally; speaking while OpenDive is talking
 interrupts speech (barge-in).
 
 ## 8. Guide Mode
 
-Ask "enséñame cómo..." or open Guide, type an instruction, and Companion
+Ask "enséñame cómo..." or open Guide, type an instruction, and OpenDive
 draws highlights/arrows on the overlay without controlling the computer. It
 follows the target element when windows move or monitors change; if the
 element disappears the annotation is marked stale.
@@ -100,8 +100,8 @@ session/agent/model and send a prompt. Progress streams from `/api/event`.
 
 ## 10. Troubleshooting
 
-- `companion doctor` prints platform capabilities, provider reachability,
+- `opendive doctor` prints platform capabilities, provider reachability,
   voice engines, OpenCode availability and permission state.
-- Permissions: `companion permissions list`, `companion permissions revoke-all`.
-- Data: `companion data export > backup.json`, `companion data delete`.
+- Permissions: `opendive permissions list`, `opendive permissions revoke-all`.
+- Data: `opendive data export > backup.json`, `opendive data delete`.
 - Logs: `RUST_LOG=info` (secret-looking values are redacted by the app).

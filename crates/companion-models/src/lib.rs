@@ -1,4 +1,4 @@
-//! companion-models — the provider-neutral model layer of OpenCode Companion.
+//! companion-models — the provider-neutral model layer of OpenDive.
 //!
 //! Everything inference-shaped lives behind [`ModelProvider`]: OpenAI-
 //! compatible endpoints (Ollama, llama.cpp, LM Studio, vLLM, OpenCode,

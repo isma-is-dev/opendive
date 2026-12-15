@@ -4,7 +4,7 @@ The project is built in the phases described in the architecture documents under
 
 - Phase 0 — Research and Architecture
 - Phase 1 — Desktop Foundation
-- Phase 2 — Global Companion
+- Phase 2 — Global OpenDive
 - Phase 3 — Intelligence Integration
 - Phase 4 — Voice
 - Phase 5 — Semantic Computer Use

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-OpenCode Companion is local-first software. This document describes what data
+OpenDive is local-first software. This document describes what data
 the application processes and where it goes. There is no server operated by
 the project, no telemetry and no account requirement.
 
@@ -14,9 +14,9 @@ the project, no telemetry and no account requirement.
   processed in memory; screenshots are discarded after hashing/OCR unless you
   explicitly export them.
 - **Conversation history is stored locally** in a SQLite database under your
-  user profile (`%APPDATA%/opencode-companion` on Windows, the platform
+  user profile (`%APPDATA%/opendive` on Windows, the platform
   equivalent elsewhere, or `COMPANION_HOME` if set). You can export or delete
-  it from Settings or the CLI (`companion sessions`, `companion data delete`).
+  it from Settings or the CLI (`opendive sessions`, `opendive data delete`).
 - **Ephemeral chats** are kept in memory for the current session and are not
   written to disk.
 - **Action log:** summaries of executed/denied actions are stored locally for
@@ -46,12 +46,12 @@ use.
 
 Permissions are granted by you (once, per task, per session, globally or for a
 directory/application) and can be revoked from Settings or
-`companion permissions revoke-all`. Always-blocked capabilities (capturing
+`opendive permissions revoke-all`. Always-blocked capabilities (capturing
 credentials, disabling security controls) cannot be granted at all.
 
 ## Deleting your data
 
-- `companion data delete` / Settings → Delete all local data removes sessions,
+- `opendive data delete` / Settings → Delete all local data removes sessions,
   messages, settings, action log and memories from the local database.
 - Deleting the database file has the same effect.
 - Logs may contain redacted technical messages; secret-looking values are
@@ -59,7 +59,7 @@ credentials, disabling security controls) cannot be granted at all.
 
 ## Your responsibilities
 
-You are responsible for the data you ask Companion to read, summarize or send
+You are responsible for the data you ask OpenDive to read, summarize or send
 to third-party providers, and for complying with applicable laws.
 
 _Last updated: 2026-12-15._

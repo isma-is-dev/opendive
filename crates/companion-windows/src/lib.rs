@@ -1,4 +1,4 @@
-//! Windows 11 platform backend for OpenCode Companion.
+//! Windows 11 platform backend for OpenDive.
 //!
 //! Implements [`PlatformBackend`] with native Win32 APIs:
 //! - Window enumeration/management via `user32` + DWM cloaking checks.

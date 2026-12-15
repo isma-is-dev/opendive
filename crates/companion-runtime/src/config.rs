@@ -226,15 +226,15 @@ pub fn resolve_base_dir(home_override: Option<PathBuf>) -> PathBuf {
     if let Some(dir) = home_override {
         return dir;
     }
-    if let Ok(dir) = std::env::var("COMPANION_HOME") {
+    if let Ok(dir) = std::env::var("OPENDIVE_HOME").or_else(|_| std::env::var("COMPANION_HOME")) {
         if !dir.trim().is_empty() {
             return PathBuf::from(dir);
         }
     }
     let base = dirs::data_dir()
         .or_else(dirs::config_dir)
-        .unwrap_or_else(|| std::env::temp_dir().join("opencode-companion"));
-    base.join("opencode-companion")
+        .unwrap_or_else(|| std::env::temp_dir().join("opendive"));
+    base.join("opendive")
 }
 
 impl CompanionConfig {

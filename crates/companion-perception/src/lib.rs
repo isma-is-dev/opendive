@@ -1,4 +1,4 @@
-//! Visual perception for OpenCode Companion.
+//! Visual perception for OpenDive.
 //!
 //! This crate is deliberately tiered: the cheapest, most deterministic work
 //! happens first and no screenshot is ever persisted.

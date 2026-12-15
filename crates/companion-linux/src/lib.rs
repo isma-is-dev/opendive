@@ -1,4 +1,4 @@
-//! Linux platform adapter for OpenCode Companion.
+//! Linux platform adapter for OpenDive.
 //!
 //! The adapter shells out to the usual X11/Wayland desktop tools (`wmctrl`,
 //! `xdotool`, `grim`, `import`, `wl-copy`, `ydotool`, `wtype`, ...). It detects

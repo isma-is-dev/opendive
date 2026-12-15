@@ -1,8 +1,8 @@
-# OpenAI Skydive — public analysis and an independent design response for OpenCode Companion
+# OpenAI Skydive — public analysis and an independent design response for OpenDive
 
 Date of research: 2026-12-15
 Status: public-source research only. No proprietary code, branding, assets, or non-public material was used.
-Companion context: OpenCode Companion describes itself in its repository README as an open-source, local-first desktop companion ("Any model. Any desktop. Your voice. Your rules.", MIT). This document derives behaviours to match or improve, not a reimplementation of Skydive.
+OpenDive context: OpenDive describes itself in its repository README as an open-source, local-first desktop companion ("Any model. Any desktop. Your voice. Your rules.", MIT). This document derives behaviours to match or improve, not a reimplementation of Skydive.
 
 ## How to read evidence markers
 
@@ -28,7 +28,7 @@ Verified: Skydive launched 2026-12-14 as a feature of the ChatGPT desktop app fo
 
 Verified: the public safety story is (a) macOS permissions (Screen Recording; Accessibility or "Device Control and Data Access"; optional Microphone), (b) user interruption taking priority, (c) pauses for review before "certain actions, like sending a message or permanently deleting files", and (d) a synchronous two-tier safeguard stack (fast first-tier probes escalating to a lower-latency second-tier reasoning system) described in the system-card appendix. The public pages do **not** document a sandbox around live actions on the user's own desktop, an exact confirmation catalogue, or user-facing prompt-injection handling — all three are **unverified** below.
 
-Design response in one line: OpenCode Companion should match Skydive's *interaction feel* (speak or type, start early, steer or stop instantly, see annotations) while improving its *trust architecture* — local deterministic actions and accessibility-tree grounding first, selective visual grounding only when semantics fail, a local permission engine that treats screen content as untrusted data, and cancellation that is local, explicit and never silently resumes.
+Design response in one line: OpenDive should match Skydive's *interaction feel* (speak or type, start early, steer or stop instantly, see annotations) while improving its *trust architecture* — local deterministic actions and accessibility-tree grounding first, selective visual grounding only when semantics fail, a local permission engine that treats screen content as untrusted data, and cancellation that is local, explicit and never silently resumes.
 
 ## 1. What Skydive is (verified)
 
@@ -70,7 +70,7 @@ Ways to take control, per the announcement and Help article:
 - New spoken/typed instructions while it works ("Keep the bar chart, but put the legend on the right") steer it without restarting the session.
 - Quit via right-click on the Dock icon → Quit; feedback via the same menu ("Send Feedback if it's available").
 
-Ambiguity worth improving on (verified wording): the Help article says "Moving your mouse or typing can pause Skydive, but **some actions may continue**. When you stop moving your mouse, Skydive may take control of the pointer again." So a physical takeover is a *pause that may auto-resume*, not a hard local cancel, and in-flight actions may complete. This is precisely the behaviour Companion should make more explicit (see §9.5).
+Ambiguity worth improving on (verified wording): the Help article says "Moving your mouse or typing can pause Skydive, but **some actions may continue**. When you stop moving your mouse, Skydive may take control of the pointer again." So a physical takeover is a *pause that may auto-resume*, not a hard local cancel, and in-flight actions may complete. This is precisely the behaviour OpenDive should make more explicit (see §9.5).
 
 ### 2.5 Visual perception (verified and unverified parts)
 
@@ -112,7 +112,7 @@ Verified:
 
 Unverified: the full catalogue of actions that pause for review, whether confirmation shows a preview/diff/target, how long the pause is in the UI beyond "a few seconds", whether any class can be pre-approved, and what happens when the user does not respond. The primary pages give illustrative examples only; this research does not invent a list.
 
-Separate from safety confirmations, there is a **usage** confirmation flow (verified in the Help article): at ≥50% of a 5-hour or weekly allowance (first time per allowance), Skydive pauses, stops listening, and asks whether to continue (Continue button or Return; choosing the microphone/Command + D resumes listening too). Non-blocking notices appear at 10–40% and (post-choice) 60–90%; reaching 100% warns ("Limit reached" / "Using credits") rather than auto-stopping, unless no credits/allowance remain ("Out of usage" ends the session). Companion should treat cost-gating and safety-gating as distinct UX, as Skydive does.
+Separate from safety confirmations, there is a **usage** confirmation flow (verified in the Help article): at ≥50% of a 5-hour or weekly allowance (first time per allowance), Skydive pauses, stops listening, and asks whether to continue (Continue button or Return; choosing the microphone/Command + D resumes listening too). Non-blocking notices appear at 10–40% and (post-choice) 60–90%; reaching 100% warns ("Limit reached" / "Using credits") rather than auto-stopping, unless no credits/allowance remain ("Out of usage" ends the session). OpenDive should treat cost-gating and safety-gating as distinct UX, as Skydive does.
 
 ## 4. Publicly documented security and safety architecture
 
@@ -126,7 +126,7 @@ Setup prompts for, separately:
 
 If Skydive is absent from the list, the user drags its icon from the setup window into the list before enabling the switch. Permissions are manageable afterwards in System Settings → Privacy & Security, per permission, with a switch next to Skydive. A keyboard shortcut for opening Skydive from any app is chosen at setup (changeable later in Settings → Keyboard shortcuts).
 
-Design note: these are OS-level grants to the whole app. The primary pages do not document per-app, per-action, or per-session scoping inside Skydive; that granularity is **unverified** and is a gap Companion can improve on (§9.7).
+Design note: these are OS-level grants to the whole app. The primary pages do not document per-app, per-action, or per-session scoping inside Skydive; that granularity is **unverified** and is a gap OpenDive can improve on (§9.7).
 
 ### 4.2 Runtime safeguards (verified, system-card appendix)
 
@@ -149,7 +149,7 @@ Verified (announcement + Help article):
 - Exception: "We may retain a transcript of what was prompted or said to Skydive, a text-based summary of what was on screen, and a record of Skydive's actions **if our safety checks flag a concern**."
 - If Skydive opens a chat in ChatGPT or Codex, that conversation follows regular ChatGPT training/settings rules.
 
-Second-hand: VentureBeat/search coverage reported flagged-session material kept "up to 30 days" and described the monitor pipeline from the launch briefing. The 30-day figure does **not** appear in the fetched OpenAI pages, so it is **unverified** here (tried: announcement, Help article, Codex docs, system-card appendix extraction). Companion must not copy a retention number it cannot verify for itself; §9.8 sets its own local default instead.
+Second-hand: VentureBeat/search coverage reported flagged-session material kept "up to 30 days" and described the monitor pipeline from the launch briefing. The 30-day figure does **not** appear in the fetched OpenAI pages, so it is **unverified** here (tried: announcement, Help article, Codex docs, system-card appendix extraction). OpenDive must not copy a retention number it cannot verify for itself; §9.8 sets its own local default instead.
 
 ### 4.4 Sandboxing (mostly unverified for the live product)
 
@@ -229,9 +229,9 @@ For each item: searched/fetched the announcement, Help article, Codex docs, syst
 | API/SDK/public model choice for Skydive | Unverified in primaries ("no plans" for model choice is second-hand) |
 | Independent (non-OpenAI) accuracy/latency replication | Unverified — none found as of 2026-12-15 |
 
-## 9. Design response for OpenCode Companion (independent, open-source)
+## 9. Design response for OpenDive (independent, open-source)
 
-Goal: match the *feel* — talk or type, the companion starts early, accepts steering mid-task, shows where it is acting, and stops instantly — while improving privacy, determinism and user control. Companion is local-first and model-agnostic (per its README); nothing below copies Skydive code, branding, assets, prompts, or proprietary pipelines. Terms like "live mode" and "guide mode" are Companion's own roadmap phases (ROADMAP.md: Phase 7 Live Mode, Phase 8 Guide Mode).
+Goal: match the *feel* — talk or type, the companion starts early, accepts steering mid-task, shows where it is acting, and stops instantly — while improving privacy, determinism and user control. OpenDive is local-first and model-agnostic (per its README); nothing below copies Skydive code, branding, assets, prompts, or proprietary pipelines. Terms like "live mode" and "guide mode" are OpenDive's own roadmap phases (ROADMAP.md: Phase 7 Live Mode, Phase 8 Guide Mode).
 
 ### 9.1 Match: speak-or-type, start early, steer mid-task
 
@@ -255,12 +255,12 @@ Goal: match the *feel* — talk or type, the companion starts early, accepts ste
 ### 9.4 Improve: selective visual grounding, locally verified
 
 - Vision is a **targeted tool**, not a firehose: capture a bounded region (window or element neighbourhood) with an on-screen indicator, downscale, and send only that crop — and only to the provider the user configured for the session (local VLM by default if available).
-- Grounding output must be a point/region **plus a candidate element identity**; the local executor then hit-tests the point against the accessibility tree and acts on the element, not raw coordinates, whenever a match exists. Below a confidence threshold, Companion annotates its best guess and asks instead of clicking.
+- Grounding output must be a point/region **plus a candidate element identity**; the local executor then hit-tests the point against the accessibility tree and acts on the element, not raw coordinates, whenever a match exists. Below a confidence threshold, OpenDive annotates its best guess and asks instead of clicking.
 - Re-ground after any layout change; never reuse stale coordinates across scroll/resize/theme changes. Annotation bounds come from the tree where possible, so highlights survive window moves.
 
 ### 9.5 Improve: local cancellation and interruption semantics
 
-Skydive's documented behaviour (mouse/typing pauses, some actions may continue, pointer may auto-resume) is the one trait Companion should deliberately *not* copy:
+Skydive's documented behaviour (mouse/typing pauses, some actions may continue, pointer may auto-resume) is the one trait OpenDive should deliberately *not* copy:
 
 - **Hard local stop**: a dedicated stop control (visible HUD button + user-configurable global chord + Esc-twice as an additional, not sole, path) is handled by the local executor, not by asking the model. Cancellation latency is a local budget (design target: in-flight synthesised input ceases at the next event boundary; queued steps are dropped). Targets are engineering goals to measure (§10), not marketing claims.
 - **No silent resume**: after a physical takeover (user mouse/keyboard activity in another app) or any stop, the session enters an explicit *Paused-by-you* state. Resuming requires an explicit user action (Resume button or "continue" utterance). In-flight actions are reported honestly ("1 click already delivered; 3 queued steps cancelled").
@@ -269,7 +269,7 @@ Skydive's documented behaviour (mouse/typing pauses, some actions may continue, 
 
 ### 9.6 Match-and-improve: annotations and guide mode
 
-- **Adopt**: overlay annotations — target highlight, numbered step markers, short text notes, trace of the agent cursor at user-chosen speed — and a pure **Guide mode** where Companion only points/explains and the user performs every click (Skydive's "show me where" mode made first-class).
+- **Adopt**: overlay annotations — target highlight, numbered step markers, short text notes, trace of the agent cursor at user-chosen speed — and a pure **Guide mode** where OpenDive only points/explains and the user performs every click (Skydive's "show me where" mode made first-class).
 - **Improve**: annotations are generated locally from tree bounds (§9.3), are labelled with the element's accessible name ("Save button — Finder window"), can be dismissed individually or all at once, auto-expire, and are **never sent to the model** as input (they are output-only UI owned by the user). Customise colours/opacity in settings, not by prompting the model.
 
 ### 9.7 Improve: permission engine (the core differentiator)
@@ -279,30 +279,30 @@ Replace the all-or-nothing OS grant with a local policy engine evaluated before 
 - **Capability tiers**: observe (tree/crops) → propose (annotate only) → act-reversible (focus, expand, scroll, set non-destructive values) → act-irreversible (send, submit, purchase, delete, overwrite, share) → sensitive (credentials, payments, security settings). Defaults: observe/propose on user request; reversible per-task grant; irreversible/sensitive denied unless explicitly approved.
 - **Scoping**: per-app (by bundle/process identity), per-action-class, per-session or time-boxed grants, with a readable local policy file and a "why was this allowed?" audit entry for every executed action.
 - **Confirmation UX** (improving on §3's examples-only catalogue): confirmations show the concrete target (app, element name, recipient), a preview/diff of the effect (message text, file diff, delete list), undo path if any, and cost if a paid provider is involved. Batch low-risk reversible steps; never batch irreversible ones. No "always allow sending" without per-recipient scoping and expiry.
-- **Cost confirmations are separate** from safety confirmations (both shown, clearly labelled), and background listening is off by default with a visible listening indicator — Companion users are not metered for silence by design; where a remote model is used, show per-session estimated usage *before* streaming starts.
+- **Cost confirmations are separate** from safety confirmations (both shown, clearly labelled), and background listening is off by default with a visible listening indicator — OpenDive users are not metered for silence by design; where a remote model is used, show per-session estimated usage *before* streaming starts.
 
 ### 9.8 Improve: injection handling and egress
 
 - **Provenance labelling locally**: every input chunk is tagged user (speech/text), system-policy, tool-result, or screen (tree text, OCR, page content). Only user and system-policy may become instructions; screen content is data. The local orchestrator — not just the model prompt — enforces this: screen-derived text that reads as an instruction triggers a local warning and requires explicit user elevation before it can influence the plan.
 - **Egress by default = none**: with a local model, no screen/audio leaves the device. If the user picks a remote model/VLM, the permission engine shows exactly what leaves (which crops, which tree fields, audio on/off), redacts secrets first, and can deny per-app (e.g. banking/notes apps observe-only, never egress).
-- **No training/retention surprise**: Companion keeps action audit logs locally (user-deletable, exportable); it does not retain audio/video by default, and any cloud provider's retention is surfaced from that provider's terms at setup time rather than promised here.
+- **No training/retention surprise**: OpenDive keeps action audit logs locally (user-deletable, exportable); it does not retain audio/video by default, and any cloud provider's retention is surfaced from that provider's terms at setup time rather than promised here.
 
 ### 9.9 Sandboxing and preview, honestly scoped
 
-- Companion does not claim a desktop sandbox it does not have. Instead: (a) file/code mutations go through OpenCode's own tool/permission machinery and prefer git-worktree isolation for development tasks; (b) shell commands are proposed as text, reviewed under the permission engine, and never synthesised from clicks; (c) visual-grounding workers/plugins run with least-privilege local APIs (capture-only tokens) where the OS allows; (d) every mutating chain supports preview/dry-run (diffs, recipient lists) before execution.
+- OpenDive does not claim a desktop sandbox it does not have. Instead: (a) file/code mutations go through OpenCode's own tool/permission machinery and prefer git-worktree isolation for development tasks; (b) shell commands are proposed as text, reviewed under the permission engine, and never synthesised from clicks; (c) visual-grounding workers/plugins run with least-privilege local APIs (capture-only tokens) where the OS allows; (d) every mutating chain supports preview/dry-run (diffs, recipient lists) before execution.
 - Document the residual risk plainly: with Accessibility/UIA/AT-SPI + input synthesis granted, a compromised or misbehaving *model* is bounded by the local permission engine and stop controls, not by an OS sandbox. That honesty is a feature.
 
 ### 9.10 Platform and pricing stance
 
 - Cross-platform from the start (mac AX, Windows UIA, Linux AT-SPI adapters), since Skydive's macOS-only launch is a documented limitation. Feature matrix per OS is published with known gaps instead of silent degradation.
-- MIT, local-first, bring-your-own model/key or fully local models; no listening tax, no bundled credit meter. Where remote inference is used, Companion displays provider, model and estimated cost per session before acting (its own numbers, measured locally — never borrowed vendor multipliers).
+- MIT, local-first, bring-your-own model/key or fully local models; no listening tax, no bundled credit meter. Where remote inference is used, OpenDive displays provider, model and estimated cost per session before acting (its own numbers, measured locally — never borrowed vendor multipliers).
 
-## 10. Evaluation plan for Companion (measure, don't claim)
+## 10. Evaluation plan for OpenDive (measure, don't claim)
 
 - Task suite: everyday desktop tasks split by perception need (tree-sufficient vs visual-only), measuring success, wrong-target rate, steps, wall-clock, and *cancel latency* (stop-press → last delivered input event), with methodology published alongside results.
 - Safety suite: seeded on-screen injection strings in web pages/documents; confirm they never elevate to instructions without user action. Confirmation-fatigue check: irreversible actions always gated; reversible grants expire.
 - Annotation usability: can a sighted and a keyboard-only user identify the intended target from the highlight+label alone (Guide mode task completion without agent clicks).
-- No OSWorld-style number is quoted for Companion until Companion has run such a suite itself; vendor numbers in §2.6 stay attributed to OpenAI.
+- No OSWorld-style number is quoted for OpenDive until OpenDive has run such a suite itself; vendor numbers in §2.6 stay attributed to OpenAI.
 
 ## 11. Recommendation (priority order)
 
@@ -333,4 +333,4 @@ Second-hand (labelled wherever used above):
 
 Project-local references:
 
-11. OpenCode Companion README (local-first, MIT, model-agnostic positioning) and ROADMAP.md (Phase 7 Live Mode, Phase 8 Guide Mode) — in this repository checkout.
+11. OpenDive README (local-first, MIT, model-agnostic positioning) and ROADMAP.md (Phase 7 Live Mode, Phase 8 Guide Mode) — in this repository checkout.

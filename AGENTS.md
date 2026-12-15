@@ -1,6 +1,6 @@
 # AGENTS.md — Contributor and coding-agent guide
 
-This file tells humans and AI coding agents how to work on OpenCode Companion.
+This file tells humans and AI coding agents how to work on OpenDive.
 Public project documentation is in English; Spanish is supported in the app.
 
 ## What this project is

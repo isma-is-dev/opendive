@@ -1,13 +1,25 @@
 [package]
-name = "companion-cli"
-description = "Command line interface for OpenCode Companion"
+name = "opendive-cli"
+description = "Command line interface for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "companion"
+name = "opendive"
 path = "src/main.rs"
 
 [dependencies]
+companion-protocol = { path = "../../crates/companion-protocol" }
+companion-runtime = { path = "../../crates/companion-runtime" }
+companion-models = { path = "../../crates/companion-models" }
+companion-security = { path = "../../crates/companion-security" }
+companion-task = { path = "../../crates/companion-task" }
+companion-computer = { path = "../../crates/companion-computer" }
+companion-planner = { path = "../../crates/companion-planner" }
+companion-platform = { path = "../../crates/companion-platform" }
+clap.workspace = true
+tempfile.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

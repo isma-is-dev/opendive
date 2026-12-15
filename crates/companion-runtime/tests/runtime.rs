@@ -619,7 +619,7 @@ async fn doctor_reports_capabilities_and_paths() {
     assert_eq!(report.platform.backend, "mock");
     assert!(report.checks.iter().any(|c| c.name == "storage" && c.ok));
     assert!(report.checks.iter().any(|c| c.name == "provider:mockllm"));
-    assert!(report.storage_path.contains("companion.db"));
+    assert!(report.storage_path.contains("opendive.db"));
     assert_eq!(report.profile, "Offline");
     assert!(report.version.len() >= 5);
 }

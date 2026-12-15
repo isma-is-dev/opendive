@@ -1,6 +1,6 @@
 [package]
 name = "companion-storage"
-description = "SQLite-backed local persistence for OpenCode Companion"
+description = "SQLite-backed local persistence for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

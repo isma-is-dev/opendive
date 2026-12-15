@@ -1,4 +1,4 @@
-//! macOS platform adapter for OpenCode Companion.
+//! macOS platform adapter for OpenDive.
 //!
 //! The adapter drives public macOS command line tools (`osascript` with
 //! System Events, `open`, `screencapture`, `pbcopy`/`pbpaste` and `cliclick`

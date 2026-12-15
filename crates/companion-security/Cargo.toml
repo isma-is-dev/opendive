@@ -1,6 +1,6 @@
 [package]
 name = "companion-security"
-description = "Permission engine, emergency stop, prompt-injection screening and redaction for OpenCode Companion"
+description = "Permission engine, emergency stop, prompt-injection screening and redaction for OpenDive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

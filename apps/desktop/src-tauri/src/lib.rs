@@ -1,0 +1,860 @@
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use companion_protocol::{
+    Attachment, CompanionEvent, ConfirmationRequest, GuideSession, ModelInfo, ModelRef,
+    PermissionGrant, PlatformCapabilities, ProviderConfig, ProviderStatus, SessionDetail,
+    SessionSummary, TaskInfo, TaskState, VoiceMode,
+};
+use companion_runtime::{
+    ActionLogEntry, ChatSendRequest, Companion, DoctorReport, LiveStartInfo,
+    OpenCodeConnectRequest, OpenCodePromptInput, OpenCodeStatus, PreviewResult, SettingsPatch,
+    SettingsSnapshot,
+};
+use serde::{Deserialize, Serialize};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindowBuilder,
+};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
+
+struct HotkeyState {
+    current: String,
+    registered: bool,
+    error: Option<String>,
+}
+
+struct AppState {
+    companion: Arc<Companion>,
+    hotkey: Mutex<HotkeyState>,
+    overlay_pinned: AtomicBool,
+    guide_windows: Mutex<Vec<String>>,
+    shutting_down: AtomicBool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceSnapshot {
+    state: String,
+    listening: bool,
+    partial: String,
+    last_transcript: String,
+    speaking: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppSnapshot {
+    settings: SettingsSnapshot,
+    session: Option<SessionDetail>,
+    sessions: Vec<SessionSummary>,
+    models: Vec<ModelInfo>,
+    providers: Vec<ProviderStatus>,
+    platform: PlatformCapabilities,
+    permissions: Vec<PermissionGrant>,
+    pending_confirmations: Vec<ConfirmationRequest>,
+    active_task: Option<TaskInfo>,
+    guide: Option<GuideSession>,
+    opencode: OpenCodeStatus,
+    emergency_active: bool,
+    voice: VoiceSnapshot,
+    version: String,
+    hotkey_registered: bool,
+    hotkey_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsUpdateResult {
+    settings: SettingsSnapshot,
+    hotkey_registered: bool,
+    hotkey_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowMode {
+    overlay_visible: bool,
+    pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ActionLogPage {
+    actions: Vec<ActionLogEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct GuideStartResult {
+    guide: GuideSession,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatAttachmentInput {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    mime: String,
+    #[serde(default)]
+    size_bytes: u64,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    data_base64: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatSendInput {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    attachments: Vec<ChatAttachmentInput>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    ephemeral: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceStartInput {
+    #[serde(default = "default_voice_mode")]
+    mode: String,
+    #[serde(default)]
+    language: Option<String>,
+}
+
+fn default_voice_mode() -> String {
+    "push_to_talk".into()
+}
+
+fn err_str(err: impl std::fmt::Display) -> String {
+    err.to_string()
+}
+
+fn parse_mode(raw: &str) -> VoiceMode {
+    match raw.replace('-', "_").to_ascii_lowercase().as_str() {
+        "hands_free" | "handsfree" => VoiceMode::HandsFree,
+        _ => VoiceMode::PushToTalk,
+    }
+}
+
+fn overlay_mode(app: &AppHandle) -> WindowMode {
+    let overlay_visible = app
+        .get_webview_window("overlay")
+        .map(|w| w.is_visible().unwrap_or(false))
+        .unwrap_or(false);
+    let pinned = app
+        .try_state::<AppState>()
+        .map(|s| s.overlay_pinned.load(Ordering::SeqCst))
+        .unwrap_or(false);
+    WindowMode { overlay_visible, pinned }
+}
+
+fn toggle_overlay_window(app: &AppHandle) -> WindowMode {
+    if let Some(win) = app.get_webview_window("overlay") {
+        let visible = win.is_visible().unwrap_or(false);
+        if visible {
+            let _ = win.hide();
+        } else {
+            if let Ok(Some(monitor)) = win.current_monitor() {
+                let scale = monitor.scale_factor();
+                let msize = monitor.size();
+                let mpos = monitor.position();
+                let wsize = win.outer_size().unwrap_or(PhysicalSize::new(580, 420));
+                let x = mpos.x + (msize.width as i32 - wsize.width as i32).max(0) / 2;
+                let y = mpos.y + (56.0 * scale) as i32;
+                let _ = win.set_position(PhysicalPosition::new(x, y));
+            }
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    }
+    overlay_mode(app)
+}
+
+fn register_hotkey(app: &AppHandle, hotkey: &str) -> (bool, Option<String>) {
+    let state = app.state::<AppState>();
+    let old = { state.hotkey.lock().unwrap_or_else(|e| e.into_inner()).current.clone() };
+    if !old.is_empty() {
+        if let Ok(shortcut) = old.parse::<Shortcut>() {
+            let _ = app.global_shortcut().unregister(shortcut);
+        }
+    }
+    let parsed = match hotkey.parse::<Shortcut>() {
+        Ok(shortcut) => shortcut,
+        Err(err) => {
+            let message = format!("invalid shortcut '{hotkey}': {err}");
+            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+            hk.registered = false;
+            hk.error = Some(message.clone());
+            return (false, Some(message));
+        }
+    };
+    match app.global_shortcut().register(parsed) {
+        Ok(()) => {
+            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+            hk.current = hotkey.to_string();
+            hk.registered = true;
+            hk.error = None;
+            (true, None)
+        }
+        Err(err) => {
+            let message = format!("shortcut '{hotkey}' could not be registered (it may be reserved by the system or another app): {err}");
+            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+            hk.registered = false;
+            hk.error = Some(message.clone());
+            (false, Some(message))
+        }
+    }
+}
+
+fn apply_autostart(enabled: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let value = format!("\"{}\"", exe.display());
+            let _ = std::process::Command::new("reg")
+                .args(["add", key, "/v", "OpenDive", "/t", "REG_SZ", "/d", &value, "/f"])
+                .status();
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", key, "/v", "OpenDive", "/f"])
+                .status();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+    }
+}
+
+async fn sync_guide_windows(app: &AppHandle, guide: GuideSession) {
+    let state = app.state::<AppState>();
+    let companion = state.companion.clone();
+    let monitors = if guide.active {
+        companion.backend().monitors().await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut labels = state.guide_windows.lock().unwrap_or_else(|e| e.into_inner());
+    if !guide.active {
+        for label in labels.drain(..) {
+            if let Some(w) = app.get_webview_window(&label) {
+                let _ = w.hide();
+            }
+        }
+        return;
+    }
+    let mut new_labels = Vec::new();
+    for monitor in &monitors {
+        let label = format!("guide-{}", monitor.id);
+        new_labels.push(label.clone());
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.set_position(PhysicalPosition::new(monitor.bounds.x, monitor.bounds.y));
+            let _ = w.show();
+        } else {
+            let url = format!(
+                "index.html?view=guide&monitor={}&mx={}&my={}&mw={}&mh={}&scale={}",
+                monitor.id, monitor.bounds.x, monitor.bounds.y, monitor.bounds.width, monitor.bounds.height, monitor.scale_factor
+            );
+            let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+                .title("OpenDive Guide")
+                .decorations(false)
+                .transparent(true)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .shadow(false)
+                .resizable(false)
+                .focused(false)
+                .visible(false);
+            match builder.build() {
+                Ok(w) => {
+                    let _ = w.set_position(PhysicalPosition::new(monitor.bounds.x, monitor.bounds.y));
+                    let _ = w.set_size(PhysicalSize::new(monitor.bounds.width.max(1) as u32, monitor.bounds.height.max(1) as u32));
+                    let _ = w.set_ignore_cursor_events(true);
+                    let _ = w.show();
+                }
+                Err(err) => tracing::warn!(error = %err, "could not create guide overlay window"),
+            }
+        }
+    }
+    let stale: Vec<String> = labels.iter().filter(|l| !new_labels.contains(l)).cloned().collect();
+    for label in stale {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.hide();
+        }
+    }
+    *labels = new_labels;
+}
+
+async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnapshot {
+    let settings = companion.settings_snapshot();
+    let models = companion.list_models_cached();
+    let providers = companion.providers_status();
+    let platform = companion.capabilities();
+    let permissions = companion.list_grants();
+    let pending_confirmations = companion.pending_confirmations().await;
+    let tasks = companion.tasks().list().await;
+    let active_task = tasks
+        .iter()
+        .rev()
+        .find(|t| !matches!(t.state, TaskState::Completed | TaskState::Failed | TaskState::Cancelled))
+        .cloned()
+        .or_else(|| tasks.last().cloned());
+    let guide = companion.current_guide().await;
+    let opencode = match tokio::time::timeout(Duration::from_millis(450), companion.opencode_status()).await {
+        Ok(status) => status,
+        Err(_) => OpenCodeStatus { available: false, base_url: None, detail: "checking OpenCode server…".into(), cli_version: None },
+    };
+    let (vstate, listening, partial, last_transcript, speaking) = companion.voice_snapshot().await;
+    let voice = VoiceSnapshot {
+        state: serde_json::to_value(vstate).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "idle".into()),
+        listening: listening || matches!(vstate, companion_protocol::VoiceState::Listening | companion_protocol::VoiceState::Capturing),
+        partial,
+        last_transcript,
+        speaking,
+    };
+    let (hotkey_registered, hotkey_error) = {
+        let state = app.state::<AppState>();
+        let hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+        (hk.registered, hk.error.clone())
+    };
+    AppSnapshot {
+        settings,
+        session: None,
+        sessions: companion.list_sessions(None, 120).unwrap_or_default(),
+        models,
+        providers,
+        platform,
+        permissions,
+        pending_confirmations,
+        active_task,
+        guide,
+        opencode,
+        emergency_active: companion.emergency().is_triggered(),
+        voice,
+        version: companion_runtime::VERSION.to_string(),
+        hotkey_registered,
+        hotkey_error,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Commands — read/snapshot
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn get_snapshot(app: AppHandle, state: State<'_, AppState>) -> Result<AppSnapshot, String> {
+    Ok(build_snapshot(&state.companion, &app).await)
+}
+
+#[tauri::command]
+async fn list_sessions(state: State<'_, AppState>, query: Option<String>, limit: Option<u32>) -> Result<Vec<SessionSummary>, String> {
+    state.companion.list_sessions(query.as_deref(), limit.unwrap_or(100)).map_err(err_str)
+}
+
+#[tauri::command]
+async fn create_session(state: State<'_, AppState>, title: Option<String>, ephemeral: Option<bool>) -> Result<SessionSummary, String> {
+    state.companion.create_session(title.as_deref(), ephemeral.unwrap_or(false), None).map_err(err_str)
+}
+
+#[tauri::command]
+async fn get_session(state: State<'_, AppState>, id: String) -> Result<Option<SessionDetail>, String> {
+    state.companion.get_session(&id).map_err(err_str)
+}
+
+#[tauri::command]
+async fn rename_session(state: State<'_, AppState>, id: String, title: String) -> Result<(), String> {
+    state.companion.rename_session(&id, &title).map_err(err_str).map(|_| ())
+}
+
+#[tauri::command]
+async fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.companion.delete_session(&id).map_err(err_str).map(|_| ())
+}
+
+#[tauri::command]
+async fn pin_session(state: State<'_, AppState>, id: String, pinned: bool) -> Result<(), String> {
+    state.companion.pin_session(&id, pinned).map_err(err_str).map(|_| ())
+}
+
+#[tauri::command]
+async fn send_chat(state: State<'_, AppState>, request: ChatSendInput) -> Result<companion_runtime::ChatSendResponse, String> {
+    let model = match request.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(ModelRef::parse(raw).map_err(err_str)?),
+        None => None,
+    };
+    let attachments = request
+        .attachments
+        .into_iter()
+        .map(|a| Attachment {
+            id: companion_protocol::new_id("att"),
+            name: a.name,
+            mime: if a.mime.is_empty() { "application/octet-stream".into() } else { a.mime },
+            size_bytes: a.size_bytes,
+            path: a.path,
+            data_base64: a.data_base64,
+        })
+        .collect();
+    state
+        .companion
+        .send_chat(ChatSendRequest {
+            session_id: request.session_id,
+            content: request.content,
+            attachments,
+            model,
+            ephemeral: request.ephemeral,
+        })
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn cancel_generation(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    state.companion.cancel_generation(&session_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_models(state: State<'_, AppState>, refresh: Option<bool>) -> Result<Vec<ModelInfo>, String> {
+    Ok(state.companion.list_models(refresh.unwrap_or(false)).await)
+}
+
+#[tauri::command]
+async fn list_providers(state: State<'_, AppState>) -> Result<Vec<ProviderStatus>, String> {
+    Ok(state.companion.providers_status())
+}
+
+#[tauri::command]
+async fn save_provider(state: State<'_, AppState>, config: ProviderConfig) -> Result<ProviderStatus, String> {
+    state.companion.save_provider(config).map_err(err_str)
+}
+
+#[tauri::command]
+async fn remove_provider(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.companion.remove_provider(&id).map_err(err_str)
+}
+
+#[tauri::command]
+async fn test_provider(state: State<'_, AppState>, id: String) -> Result<ProviderStatus, String> {
+    state.companion.test_provider(&id).await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn get_settings(state: State<'_, AppState>) -> Result<SettingsSnapshot, String> {
+    Ok(state.companion.settings_snapshot())
+}
+
+#[tauri::command]
+async fn update_settings(app: AppHandle, state: State<'_, AppState>, patch: SettingsPatch) -> Result<SettingsUpdateResult, String> {
+    let old = state.companion.config();
+    let settings = state.companion.update_settings(patch).map_err(err_str)?;
+    if old.execution.hotkey != settings.execution.hotkey {
+        let (registered, error) = register_hotkey(&app, &settings.execution.hotkey);
+        if registered {
+            let _ = app.notification().builder().title("OpenDive").body(format!("Overlay shortcut set to {}", settings.execution.hotkey)).show();
+        }
+        return Ok(SettingsUpdateResult { settings, hotkey_registered: registered, hotkey_error: error });
+    }
+    if old.execution.autostart != settings.execution.autostart {
+        apply_autostart(settings.execution.autostart);
+    }
+    let (registered, error) = {
+        let st = app.state::<AppState>();
+        let hk = st.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+        (hk.registered, hk.error.clone())
+    };
+    Ok(SettingsUpdateResult { settings, hotkey_registered: registered, hotkey_error: error })
+}
+
+#[tauri::command]
+async fn list_grants(state: State<'_, AppState>) -> Result<Vec<PermissionGrant>, String> {
+    Ok(state.companion.list_grants())
+}
+
+#[tauri::command]
+async fn revoke_grant(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.companion.revoke_grant(&id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn revoke_all_grants(state: State<'_, AppState>) -> Result<(), String> {
+    state.companion.revoke_all_grants();
+    Ok(())
+}
+
+#[tauri::command]
+async fn pending_confirmations(state: State<'_, AppState>) -> Result<Vec<ConfirmationRequest>, String> {
+    Ok(state.companion.pending_confirmations().await)
+}
+
+#[tauri::command]
+async fn respond_confirmation(state: State<'_, AppState>, id: String, approved: bool, scope: Option<String>) -> Result<(), String> {
+    state.companion.respond_confirmation(&id, approved, scope.as_deref()).await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn start_live(state: State<'_, AppState>, objective: String, session_id: Option<String>) -> Result<LiveStartInfo, String> {
+    state.companion.start_live(session_id, objective).await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn cancel_live(state: State<'_, AppState>) -> Result<(), String> {
+    state.companion.cancel_live().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn start_guide(state: State<'_, AppState>, instruction: String) -> Result<GuideStartResult, String> {
+    let guide = state.companion.start_guide(instruction).await.map_err(err_str)?;
+    Ok(GuideStartResult { guide })
+}
+
+#[tauri::command]
+async fn stop_guide(state: State<'_, AppState>) -> Result<(), String> {
+    state.companion.stop_guide().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn advance_guide(state: State<'_, AppState>) -> Result<bool, String> {
+    state.companion.advance_guide().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn voice_start(state: State<'_, AppState>, request: VoiceStartInput) -> Result<(), String> {
+    state.companion.voice_start(parse_mode(&request.mode), request.language).await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn voice_stop(state: State<'_, AppState>) -> Result<(), String> {
+    state.companion.voice_stop().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn voice_push(state: State<'_, AppState>, pressed: bool) -> Result<(), String> {
+    state.companion.voice_push(pressed).await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn speak(state: State<'_, AppState>, text: String) -> Result<(), String> {
+    let companion = state.companion.clone();
+    tokio::spawn(async move {
+        let _ = companion.speak_text(text).await;
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn voice_devices(state: State<'_, AppState>) -> Result<companion_runtime::VoiceDevices, String> {
+    Ok(state.companion.voice_devices())
+}
+
+#[tauri::command]
+async fn opencode_status(state: State<'_, AppState>) -> Result<OpenCodeStatus, String> {
+    Ok(state.companion.opencode_status().await)
+}
+
+#[tauri::command]
+async fn opencode_connect(state: State<'_, AppState>, request: OpenCodeConnectRequest) -> Result<OpenCodeStatus, String> {
+    state.companion.opencode_connect(request).await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_sessions(state: State<'_, AppState>) -> Result<Vec<companion_opencode::OpenCodeSession>, String> {
+    state.companion.opencode_sessions().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_create_session(state: State<'_, AppState>, title: Option<String>) -> Result<companion_opencode::OpenCodeSession, String> {
+    state.companion.opencode_create_session(title).await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_messages(state: State<'_, AppState>, session_id: String) -> Result<Vec<companion_opencode::OpenCodeMessage>, String> {
+    state.companion.opencode_messages(&session_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_prompt(state: State<'_, AppState>, request: OpenCodePromptInput) -> Result<(), String> {
+    state.companion.opencode_prompt(request).await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_interrupt(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    state.companion.opencode_interrupt(&session_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_agents(state: State<'_, AppState>) -> Result<Vec<companion_opencode::OpenCodeAgent>, String> {
+    state.companion.opencode_agents().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_models(state: State<'_, AppState>) -> Result<Vec<companion_opencode::OpenCodeModel>, String> {
+    state.companion.opencode_models().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn opencode_providers(state: State<'_, AppState>) -> Result<companion_opencode::OpenCodeProviders, String> {
+    state.companion.opencode_providers().await.map_err(err_str)
+}
+
+// ---------------------------------------------------------------------------
+// Commands — windows / system
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn toggle_overlay(app: AppHandle) -> Result<WindowMode, String> {
+    Ok(toggle_overlay_window(&app))
+}
+
+#[tauri::command]
+async fn set_overlay_pinned(app: AppHandle, state: State<'_, AppState>, pinned: bool) -> Result<WindowMode, String> {
+    state.overlay_pinned.store(pinned, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window("overlay") {
+        win.set_always_on_top(pinned).map_err(err_str)?;
+    }
+    Ok(overlay_mode(&app))
+}
+
+#[tauri::command]
+async fn expand_overlay(app: AppHandle) -> Result<(), String> {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.hide();
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn hide_overlay(app: AppHandle) -> Result<(), String> {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn capture_preview(state: State<'_, AppState>) -> Result<PreviewResult, String> {
+    Ok(state.companion.capture_preview().await)
+}
+
+#[tauri::command]
+async fn emergency_stop(state: State<'_, AppState>) -> Result<(), String> {
+    state.companion.emergency_stop();
+    Ok(())
+}
+
+#[tauri::command]
+async fn clear_emergency(state: State<'_, AppState>) -> Result<(), String> {
+    state.companion.clear_emergency();
+    Ok(())
+}
+
+#[tauri::command]
+async fn export_data(state: State<'_, AppState>) -> Result<String, String> {
+    state.companion.export_data().map_err(err_str)
+}
+
+#[tauri::command]
+async fn delete_all_data(state: State<'_, AppState>) -> Result<(), String> {
+    state.companion.delete_all_data().map_err(err_str)
+}
+
+#[tauri::command]
+async fn action_log(state: State<'_, AppState>, session_id: Option<String>, limit: Option<u32>) -> Result<ActionLogPage, String> {
+    let actions = state.companion.action_log(session_id.as_deref(), limit.unwrap_or(50)).map_err(err_str)?;
+    Ok(ActionLogPage { actions })
+}
+
+#[tauri::command]
+async fn run_doctor(state: State<'_, AppState>) -> Result<DoctorReport, String> {
+    Ok(state.companion.doctor().await)
+}
+
+#[tauri::command]
+async fn open_config_path(path: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer").arg(&path).spawn().map_err(err_str)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(&path).spawn().map_err(err_str)?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(&path).spawn().map_err(err_str)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")))
+        .init();
+
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let _ = toggle_overlay_window(app);
+                    }
+                })
+                .build(),
+        )
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let companion = Companion::open(None).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("failed to start runtime: {e}")))?;
+            let initial_hotkey = companion.config().execution.hotkey.clone();
+            let state = AppState {
+                companion: companion.clone(),
+                hotkey: Mutex::new(HotkeyState { current: initial_hotkey.clone(), registered: false, error: None }),
+                overlay_pinned: AtomicBool::new(false),
+                guide_windows: Mutex::new(Vec::new()),
+                shutting_down: AtomicBool::new(false),
+            };
+            app.manage(state);
+            let handle = app.handle().clone();
+            let (registered, error) = register_hotkey(&handle, &initial_hotkey);
+            {
+                let st = handle.state::<AppState>();
+                let mut hk = st.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+                hk.registered = registered;
+                hk.error = error;
+            }
+            if companion.config().execution.autostart {
+                apply_autostart(true);
+            }
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+
+            // Tray icon & menu
+            let show_item = MenuItem::with_id(app, "show", "Show OpenDive", true, None::<&str>)?;
+            let overlay_item = MenuItem::with_id(app, "overlay", "Toggle Overlay", true, None::<&str>)?;
+            let emergency_item = MenuItem::with_id(app, "emergency", "Emergency stop", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(
+                app,
+                &[&show_item, &overlay_item, &PredefinedMenuItem::separator(app)?, &emergency_item, &PredefinedMenuItem::separator(app)?, &quit_item],
+            )?;
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("OpenDive")
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "overlay" => {
+                        let _ = toggle_overlay_window(app);
+                    }
+                    "emergency" => {
+                        app.state::<AppState>().companion.emergency_stop();
+                    }
+                    "quit" => {
+                        app.state::<AppState>().shutting_down.store(true, Ordering::SeqCst);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                        let app = tray.app_handle();
+                        if let Some(w) = app.get_webview_window("main") {
+                            if w.is_visible().unwrap_or(false) {
+                                let _ = w.hide();
+                            } else {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            tray_builder.build(app)?;
+
+            // Forward runtime events to all webviews.
+            let bus = companion.events().clone();
+            let mut rx = bus.subscribe();
+            let forward_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match rx.recv().await {
+                        Ok(envelope) => {
+                            let guide = match &envelope.event {
+                                CompanionEvent::GuideUpdated { guide } => Some(guide.clone()),
+                                _ => None,
+                            };
+                            if let CompanionEvent::EmergencyStop { active: true, reason } = &envelope.event {
+                                let _ = forward_handle
+                                    .notification()
+                                    .builder()
+                                    .title("OpenDive — Emergency stop")
+                                    .body(reason.clone())
+                                    .show();
+                            }
+                            let _ = forward_handle.emit("opendive://event", &envelope);
+                            if let Some(guide) = guide {
+                                sync_guide_windows(&forward_handle, guide).await;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if let Some(state) = app.try_state::<AppState>() {
+                    if !state.shutting_down.load(Ordering::SeqCst) && window.label() == "main" {
+                        // Closing the main window hides it to the tray; quit from the tray menu.
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot, list_sessions, create_session, get_session, rename_session, delete_session, pin_session,
+            send_chat, cancel_generation, list_models, list_providers, save_provider, remove_provider, test_provider,
+            get_settings, update_settings, list_grants, revoke_grant, revoke_all_grants, pending_confirmations, respond_confirmation,
+            start_live, cancel_live, start_guide, stop_guide, advance_guide,
+            voice_start, voice_stop, voice_push, speak, voice_devices,
+            opencode_status, opencode_connect, opencode_sessions, opencode_create_session, opencode_messages,
+            opencode_prompt, opencode_interrupt, opencode_agents, opencode_models, opencode_providers,
+            toggle_overlay, set_overlay_pinned, expand_overlay, hide_overlay,
+            capture_preview, emergency_stop, clear_emergency, export_data, delete_all_data, action_log, run_doctor, open_config_path,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running OpenDive");
+}
+
