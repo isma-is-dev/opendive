@@ -2419,6 +2419,48 @@ async function initOverlay(): Promise<void> {
       updateOverlayChrome();
     },
   }, "/vision") as HTMLButtonElement;
+  // Keep the user's draft independent from a clarification. Sending a
+  // clarification must never submit a new objective or approve an action.
+  let questionId: string | null = null;
+  let questionRevision = 0;
+  const questionText = h("label", { for: "live-answer" });
+  const answer = h("input", {
+    id: "live-answer", type: "text", class: "input", autocomplete: "off",
+    placeholder: t("questionType"), maxlength: "1000",
+  }) as HTMLInputElement;
+  const answerBtn = h("button", { class: "btn btn-primary", type: "submit" }, t("questionReply")) as HTMLButtonElement;
+  const answerForm = h("form", { class: "live-answer hidden" },
+    questionText, h("div", { class: "row" }, answer, answerBtn));
+  function displayQuestion(ev: Record<string, unknown>): void {
+    const id = String(ev.questionId ?? "");
+    if (!id || (!ev.active && questionId !== id)) return;
+    questionRevision++;
+    if (ev.active && id === questionId) return;
+    questionId = ev.active ? id : null;
+    answer.value = "";
+    answerBtn.disabled = false;
+    questionText.textContent = questionId ? String(ev.question ?? "") : "";
+    answerForm.classList.toggle("hidden", !questionId);
+    shell.querySelector(".overlay-composer")?.classList.toggle("hidden", Boolean(questionId));
+    if (document.hasFocus() && !state.confirmation) (questionId ? answer : textarea).focus();
+  }
+  answerForm.addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const id = questionId;
+    const value = answer.value.trim();
+    if (!id || !value || answerBtn.disabled || state.confirmation) return;
+    answerBtn.disabled = true;
+    try {
+      await releaseOverlayFocus();
+      if (id === questionId) await api.answerLiveQuestion(id, value);
+    } catch (err) {
+      if (questionId === id) {
+        answerBtn.disabled = false;
+        await reveal().catch(() => {});
+        toast(errorMessage(err), "error");
+      }
+    }
+  });
   const shell = h("div", { class: "overlay-shell" },
     h("div", { class: "overlay-bar", "data-tauri-drag-region": "" },
       cursorMarkSvg("brand-mark cursor-mark"),
@@ -2429,6 +2471,7 @@ async function initOverlay(): Promise<void> {
     strip,
     messages,
     activity,
+    answerForm,
     h("div", { class: "overlay-composer" },
       textarea,
       h("div", { class: "row" },
@@ -2447,7 +2490,7 @@ async function initOverlay(): Promise<void> {
     await win.setFocus();
   };
   window.addEventListener("focus", () => {
-    if (!state.confirmation) textarea.focus();
+    if (!state.confirmation) (questionId ? answer : textarea).focus();
   });
   updateVoiceStrip();
   renderOverlayMessages();
@@ -2526,7 +2569,7 @@ async function initOverlay(): Promise<void> {
 
   async function submit(command?: string, background = false): Promise<void> {
     const text = command ?? textarea.value.trim();
-    if (!text || starting || running || cancelling || state.overlay.streaming || state.dictation.active || state.confirmation) return;
+    if (!text || questionId || starting || running || cancelling || state.overlay.streaming || state.dictation.active || state.confirmation) return;
     starting = true;
     early = [];
     const draft = textarea.value;
@@ -2582,6 +2625,7 @@ async function initOverlay(): Promise<void> {
   });
   document.addEventListener("keydown", (ev) => {
     if (state.confirmation || ev.defaultPrevented || ev.isComposing) return;
+    if (questionId && ev.key !== "Escape") return;
     if (ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "m") {
       ev.preventDefault();
       if (!ev.repeat && !micBtn.disabled) void toggleHexDictation();
@@ -2596,6 +2640,10 @@ async function initOverlay(): Promise<void> {
   });
   updateOverlayChrome();
   await onEvent(receive);
+  const initialRevision = questionRevision;
+  void api.getLastAgentQuestion().then(q => {
+    if (q?.active && questionRevision === initialRevision) displayQuestion(q);
+  }).catch(() => {});
   void api.hexStatus().then((status) => {
     snap.hex = status;
     hexChecked = true;
@@ -2643,8 +2691,8 @@ async function initOverlay(): Promise<void> {
       renderOverlayMessages();
     } else if (ev.type === "dictation") {
       if (ev.scope === "overlay") handleDictationEvent(ev);
-    } else if (ev.type === "agent_question" || ev.type === "agent_cursor") {
-      // rendered by the Live HUD overlay windows
+    } else if (ev.type === "agent_question") {
+      displayQuestion(ev);
     } else if (ev.type === "confirmation_requested") {
       const restore = sentInBackground && (starting || running?.id === ev.request.taskId);
       if (restore) void reveal().catch(() => {});
@@ -2703,7 +2751,7 @@ async function initOverlay(): Promise<void> {
     }
     if (follow) messages.scrollTop = messages.scrollHeight;
   }
-  setTimeout(() => { textarea.focus(); updateOverlayChrome(); }, 60);
+  setTimeout(() => { (questionId ? answer : textarea).focus(); updateOverlayChrome(); }, 60);
 }
 
 // ---------------------------------------------------------------------------
@@ -2854,7 +2902,7 @@ async function initLiveHud(): Promise<void> {
       questionPos = anchor;
       caption.className = "hud-caption";
       showCursor(true);
-      renderQuestion(activeQuestionText, t("questionListening"), "listening");
+      renderQuestion(activeQuestionText, t(ev.error ? "questionType" : "questionListening"), ev.error ? "typing" : "listening");
     } else if (ev.questionId === activeQuestionId) {
       if (ev.answer) {
         updateQuestionStatus(t("questionYou") + ": " + ev.answer, "answer");

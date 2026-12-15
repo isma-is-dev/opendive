@@ -1380,12 +1380,12 @@ async fn get_last_agent_question(
 }
 
 #[tauri::command]
-async fn answer_live_question(state: State<'_, AppState>, text: String) -> Result<(), String> {
-    state
-        .companion
-        .answer_live_question(text)
-        .await
-        .map_err(err_str)
+async fn answer_live_question(
+    state: State<'_, AppState>,
+    question_id: String,
+    text: String,
+) -> Result<(), String> {
+    state.companion.answer_question_by_id(&question_id, text).map_err(err_str)
 }
 
 // ---------------------------------------------------------------------------

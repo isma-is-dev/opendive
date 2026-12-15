@@ -861,3 +861,10 @@ body.orb-body #app { display: flex; align-items: center; justify-content: center
 .vision-toggle:is(:hover, :focus-visible, [aria-pressed="true"]) {
   background: var(--bg-hover); color: var(--accent);
 }
+
+.live-answer {
+  padding: 12px 14px; display: grid; gap: 10px;
+  border-top: 1px solid var(--border-subtle); background: var(--bg);
+}
+.live-answer label { max-height: 5em; overflow-y: auto; overflow-wrap: anywhere; user-select: text; }
+.live-answer .input { flex: 1; min-width: 0; }

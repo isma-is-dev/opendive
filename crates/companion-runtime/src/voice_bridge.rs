@@ -762,6 +762,7 @@ async fn voice_capture_loop(
     // Cancellation token of the turn currently being transcribed/answered.
     // A new user utterance cancels it so continuous mode stays interruptible.
     let mut current_turn: Option<CancellationToken> = None;
+    let mut question_at_onset: Option<String> = None;
 
     loop {
         tokio::select! {
@@ -785,7 +786,7 @@ async fn voice_capture_loop(
                         let finished = std::mem::take(&mut segment);
                         if finished.len() >= 1600 {
                             if let Some(companion) = &companion {
-                                spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn);
+                                spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn, question_at_onset.take());
                             }
                         }
                     }
@@ -832,8 +833,11 @@ async fn voice_capture_loop(
                     // thinking/transcribing/speaking, cancel it (barge-in) and
                     // steer to the new utterance. Capture keeps running so the
                     // always-listening mode never blocks on a reply.
-                    if let Some(turn) = current_turn.take() {
-                        turn.cancel();
+                    question_at_onset = companion.as_ref().and_then(|owner| owner.pending_question_id());
+                    if question_at_onset.is_none() {
+                        if let Some(turn) = current_turn.take() {
+                            turn.cancel();
+                        }
                     }
                     if let Some(companion) = &companion {
                         let (was_speaking, was_thinking, speaking_token) = {
@@ -847,7 +851,7 @@ async fn voice_capture_loop(
                         if let Some(token) = speaking_token {
                             token.cancel();
                         }
-                        if was_speaking || was_thinking {
+                        if was_speaking || (was_thinking && question_at_onset.is_none()) {
                             events.publish_voice(VoiceEvent::SpeechInterrupted {
                                 reason: if was_speaking {
                                     "barge-in: user started speaking".into()
@@ -914,7 +918,7 @@ async fn voice_capture_loop(
                     if finished.len() >= 1600 {
                         events.publish_voice(VoiceEvent::EndOfTurn);
                         if let Some(companion) = &companion {
-                            spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn);
+                            spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn, question_at_onset.take());
                         }
                     }
                 }
@@ -936,7 +940,52 @@ fn spawn_voice_segment(
     sample_rate: u32,
     cancel: &CancellationToken,
     current_turn: &mut Option<CancellationToken>,
+    question_id: Option<String>,
 ) {
+    if let Some(id) = question_id {
+        // This is a reply to the existing task. Never reclassify late audio
+        // as a new desktop command or as the answer to a later question.
+        let owner = companion.clone();
+        let language = settings.language.clone();
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            let asr = {
+                let mut voice = owner.voice.lock().await;
+                if cancel.is_cancelled() || !voice.active {
+                    return;
+                }
+                voice.state = VoiceState::Listening;
+                owner.events.publish_voice(VoiceEvent::StateChanged {
+                    state: voice.state,
+                    mode: voice.mode.unwrap_or(VoiceMode::HandsFree),
+                });
+                voice.asr.clone()
+            };
+            if owner.pending_question_id().as_ref() != Some(&id) {
+                return;
+            }
+            let Some(asr) = asr else { return };
+            let options = AsrOptions { language: Some(language), partial: false };
+            let controller = VoiceController::new(asr, None);
+            let result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                res = controller.transcribe_segment(&segment, sample_rate, &options, &owner.emergency) => res,
+            };
+            if cancel.is_cancelled() { return; }
+            match result {
+                Ok(TurnOutcome::UserUtterance { text, .. }) if !owner.emergency.is_triggered() => {
+                    let _ = owner.answer_question_by_id(&id, text);
+                }
+                Ok(TurnOutcome::Emergency { phrase, raw_text }) => {
+                    owner.events.publish_voice(VoiceEvent::EmergencyCommand { phrase, raw_text });
+                }
+                Err(err) => owner.events.publish_voice(VoiceEvent::Error { message: err.to_string() }),
+                _ => {}
+            }
+        });
+        return;
+    }
     let turn_cancel = cancel.child_token();
     *current_turn = Some(turn_cancel.clone());
     let companion = companion.clone();

@@ -106,7 +106,7 @@ export const api = {
   dictationCancel: () => call<void>("dictation_cancel"),
   getLastAgentCursor: () => call<Record<string, unknown> | null>("get_last_agent_cursor"),
   getLastAgentQuestion: () => call<Record<string, unknown> | null>("get_last_agent_question"),
-  answerLiveQuestion: (text: string) => call<void>("answer_live_question", { text }),
+  answerLiveQuestion: (questionId: string, text: string) => call<void>("answer_live_question", { questionId, text }),
   // OpenCode
   opencodeStatus: () => call<OpenCodeStatus>("opencode_status"),
   opencodeConnect: (request: OpenCodeConnectRequest) => call<OpenCodeStatus>("opencode_connect", { request }),
