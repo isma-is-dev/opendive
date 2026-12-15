@@ -407,19 +407,25 @@ impl Companion {
     /// Stable conversation session for continuous voice interactions, so
     /// follow-up utterances ("mejor LinkedIn", "no, en verde") stay in the
     /// same DesktopInteractionSession instead of spawning a new chat each time.
-    pub(crate) async fn voice_live_session_id(&self) -> Option<String> {
-        let existing = { self.voice.lock().await.voice_session_id.clone() };
-        if let Some(id) = existing {
-            if self.get_session(&id).ok().flatten().is_some() {
-                return Some(id);
+    async fn voice_live_session_id(&self) -> RuntimeResult<String> {
+        let ephemeral = self.config().execution.ephemeral_by_default;
+        let mut voice = self.voice.lock().await;
+        if let Some(id) = &voice.voice_session_id {
+            let exists = if ephemeral {
+                self.ephemeral_sessions
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(id)
+            } else {
+                self.storage.session_exists(id)?
+            };
+            if exists {
+                return Ok(id.clone());
             }
         }
-        let summary = self.create_session(Some("Voice"), false, None).ok()?;
-        let mut v = self.voice.lock().await;
-        if v.voice_session_id.is_none() {
-            v.voice_session_id = Some(summary.id.clone());
-        }
-        Some(v.voice_session_id.clone().unwrap_or(summary.id))
+        let summary = self.create_session(Some("Voice"), ephemeral, None)?;
+        voice.voice_session_id = Some(summary.id.clone());
+        Ok(summary.id)
     }
 
     pub async fn voice_push(&self, pressed: bool) -> RuntimeResult<()> {
@@ -612,19 +618,7 @@ impl Companion {
     }
 
     async fn run_voice_chat(self: &Arc<Self>, text: &str) -> RuntimeResult<Option<String>> {
-        let session_id = {
-            let v = self.voice.lock().await;
-            v.voice_session_id.clone()
-        };
-        let session_id = match session_id {
-            Some(id) => id,
-            None => {
-                let summary = self.create_session(Some("Voice"), false, None)?;
-                let mut v = self.voice.lock().await;
-                v.voice_session_id = Some(summary.id.clone());
-                summary.id
-            }
-        };
+        let session_id = self.voice_live_session_id().await?;
         let mut rx = self.events.subscribe();
         // Spoken action requests ("abre infojobs", "metete en infojobs",
         // "lee la pantalla"...) run through the same desktop agent as the main
@@ -1032,8 +1026,11 @@ async fn handle_voice_segment(
                     // Minimal companion mode: talk to the desktop, not a chat,
                     // preserving the same interaction session across utterances.
                     let _ = companion.cancel_live().await;
-                    let session_id = companion.voice_live_session_id().await;
-                    if let Err(err) = companion.start_live(session_id, utterance).await {
+                    let result = match companion.voice_live_session_id().await {
+                        Ok(id) => companion.start_live(Some(id), utterance).await,
+                        Err(err) => Err(err),
+                    };
+                    if let Err(err) = result {
                         events.publish_voice(VoiceEvent::Error {
                             message: err.to_string(),
                         });
