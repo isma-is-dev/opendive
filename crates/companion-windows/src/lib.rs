@@ -1732,12 +1732,11 @@ fn capture_screen(request: &CaptureRequest) -> PlatformResult<ScreenFrame> {
         return Err(backend_err("GetDIBits failed"));
     }
     // BGRA -> RGBA (alpha forced opaque; GDI leaves it undefined).
-    let mut rgba = vec![0u8; bgra.len()];
-    for i in (0..bgra.len()).step_by(4) {
-        rgba[i] = bgra[i + 2];
-        rgba[i + 1] = bgra[i + 1];
-        rgba[i + 2] = bgra[i];
-        rgba[i + 3] = 255;
+    // Reuse the GDI buffer instead of allocating another full desktop frame.
+    let mut rgba = bgra;
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
     }
     let hash = Sha256::digest(&rgba);
     Ok(ScreenFrame {
