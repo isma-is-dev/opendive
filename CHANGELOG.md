@@ -245,7 +245,11 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
   `POST /transcriptions` correctly (previously it defaulted to port 7777 with
   no token/model, so Hex was incompatible and continuous voice showed "choose
   Hex, whisper.cpp or an OpenAI-compatible ASR"). The ASR error text now
-  mentions Hex auto-detection.
+  mentions Hex auto-detection. Locale tags such as `en-US`/`es-ES` are reduced
+  to Hex's primary language codes (`en`/`es`), and if Hex still answers
+  `unsupported-model` for a language/model combination the request is retried
+  without the language hint (with a clear error if the model itself is
+  rejected).
 - **Logs & UI cleanup:** the desktop app writes tracing logs to
   `<data dir>/opendive.log` (capped at ~2 MB) and Settings → Doctor shows the
   path with an "Open folder" button. The redundant Chat nav button is gone, the

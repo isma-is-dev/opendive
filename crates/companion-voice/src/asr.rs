@@ -240,44 +240,47 @@ impl AsrEngine for HexServiceAsr {
         sample_rate: u32,
         options: &AsrOptions,
     ) -> Result<Transcript, VoiceError> {
-        let _ = options; // Hex picks the model/language from its own settings.
         let wav = encode_wav(&to_16k_mono(pcm, sample_rate), 16000)?;
         let url = format!("{}/transcriptions", self.base_url);
-        let mut query: Vec<(&str, String)> = Vec::new();
+        let mut base_query: Vec<(&str, String)> = Vec::new();
         if let Some(model) = &self.model {
-            query.push(("model", model.clone()));
+            base_query.push(("model", model.clone()));
         }
-        if let Some(language) = options
-            .language
-            .as_deref()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-        {
-            query.push(("language", language.to_string()));
+        let language = options.language.as_deref().and_then(hex_language);
+        let mut query = base_query.clone();
+        if let Some(lang) = &language {
+            query.push(("language", lang.clone()));
         }
-        let mut request = self
-            .client
-            .post(&url)
-            .query(&query)
-            .header(reqwest::header::CONTENT_TYPE, "audio/wav")
-            .body(wav);
-        if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
+        let (mut status, mut body) = post_hex_transcription(
+            &self.client,
+            &url,
+            self.token.as_deref(),
+            &query,
+            wav.clone(),
+        )
+        .await?;
+        // Hex returns {"code":"unsupported-model"} when the model/language
+        // combination is rejected (e.g. parakeet with "en-US" instead of "en").
+        // Retry without the language hint so Hex uses its own saved language.
+        if status == 400 && body.contains("unsupported-model") && language.is_some() {
+            (status, body) =
+                post_hex_transcription(&self.client, &url, self.token.as_deref(), &base_query, wav)
+                    .await?;
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| VoiceError::Provider(format!("POST {url} failed: {e}")))?;
-        let status = response.status();
-        let body = response
-            .text()
-            .await
-            .map_err(|e| VoiceError::Provider(format!("reading Hex response failed: {e}")))?;
-        if !status.is_success() {
-            return Err(VoiceError::Provider(format!(
-                "Hex service returned HTTP {status}: {}",
-                truncate_for_error(&body)
-            )));
+        if !(200..300).contains(&status) {
+            let detail = if body.contains("unsupported-model") {
+                format!(
+                    "Hex rejected the transcription model '{}' (HTTP {status}: {}). Select an installed model in Hex (hex model list) or update Hex.",
+                    self.model.as_deref().unwrap_or("(none)"),
+                    truncate_for_error(&body)
+                )
+            } else {
+                format!(
+                    "Hex service returned HTTP {status}: {}",
+                    truncate_for_error(&body)
+                )
+            };
+            return Err(VoiceError::Provider(detail));
         }
         let (text, language) = parse_hex_body(&body);
         Ok(Transcript {
@@ -286,6 +289,44 @@ impl AsrEngine for HexServiceAsr {
             duration_ms: audio_duration_ms(pcm.len(), sample_rate),
         })
     }
+}
+
+/// Hex accepts primary language tags (e.g. "en", "es") and rejects locales
+/// like "en-US" with a misleading "unsupported-model" error.
+fn hex_language(raw: &str) -> Option<String> {
+    let primary = raw.trim().split(['-', '_']).next().unwrap_or("").trim();
+    if primary.is_empty() || primary.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        Some(primary.to_ascii_lowercase())
+    }
+}
+
+async fn post_hex_transcription(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+    query: &[(&str, String)],
+    wav: Vec<u8>,
+) -> Result<(u16, String), VoiceError> {
+    let mut request = client
+        .post(url)
+        .query(query)
+        .header(reqwest::header::CONTENT_TYPE, "audio/wav")
+        .body(wav);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|e| VoiceError::Provider(format!("POST {url} failed: {e}")))?;
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .await
+        .map_err(|e| VoiceError::Provider(format!("reading Hex response failed: {e}")))?;
+    Ok((status, body))
 }
 
 fn parse_hex_body(body: &str) -> (String, Option<String>) {
@@ -784,6 +825,69 @@ mod tests {
             matches!(err, VoiceError::Provider(ref m) if m.contains("503")),
             "got {err:?}"
         );
+    }
+
+    #[test]
+    fn hex_language_reduces_locales_to_primary_subtag() {
+        assert_eq!(hex_language("en-US"), Some("en".into()));
+        assert_eq!(hex_language("es_ES"), Some("es".into()));
+        assert_eq!(hex_language(" ES "), Some("es".into()));
+        assert_eq!(hex_language("auto"), None);
+        assert_eq!(hex_language(""), None);
+    }
+
+    #[tokio::test]
+    async fn hex_service_sends_primary_language_and_retries_without_language_hint() {
+        #[derive(Clone, Default)]
+        struct State {
+            queries: Arc<Mutex<Vec<String>>>,
+        }
+        let state = State::default();
+        let app =
+            Router::new()
+                .route(
+                    "/transcriptions",
+                    post(
+                        |axum::extract::State(s): axum::extract::State<State>,
+                         uri: axum::http::Uri| async move {
+                            let query = uri.query().unwrap_or("").to_string();
+                            s.queries.lock().unwrap().push(query.clone());
+                            if query.contains("language=") {
+                                // Simulate Hex rejecting e.g. a language/model mismatch.
+                                (
+                                    axum::http::StatusCode::BAD_REQUEST,
+                                    Json(serde_json::json!({"code":"unsupported-model"})),
+                                )
+                            } else {
+                                (
+                                    axum::http::StatusCode::OK,
+                                    Json(serde_json::json!({"transcript":"hola","language":"es"})),
+                                )
+                            }
+                        },
+                    ),
+                )
+                .with_state(state.clone());
+        let base = spawn_mock(app).await;
+        let asr = HexServiceAsr::new(base, None).with_model(Some("parakeet_v3".into()));
+        let out = asr
+            .transcribe(
+                &pcm_100ms(),
+                16000,
+                &AsrOptions {
+                    language: Some("es-ES".into()),
+                    partial: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.text, "hola");
+        let queries = state.queries.lock().unwrap().clone();
+        assert_eq!(queries.len(), 2, "queries: {queries:?}");
+        assert!(queries[0].contains("model=parakeet_v3"), "{:?}", queries[0]);
+        assert!(queries[0].contains("language=es"), "{:?}", queries[0]);
+        assert!(!queries[0].contains("es-ES"), "{:?}", queries[0]);
+        assert_eq!(queries[1], "model=parakeet_v3");
     }
 
     #[test]
