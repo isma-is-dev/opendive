@@ -32,7 +32,7 @@ authors = ["Ismael Martín García and OpenDive contributors"]
 
 [workspace.dependencies]
 async-trait = "0.1"
-axum = "0.7"
+axum = "0.8"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 cpal = "0.15"
