@@ -1,9 +1,41 @@
 [package]
 name = "companion-runtime"
-description = "companion-runtime"
+description = "Facade wiring sessions, models, voice, perception, computer use, guidance and OpenCode"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+companion-protocol = { path = "../companion-protocol" }
+companion-events = { path = "../companion-events" }
+companion-security = { path = "../companion-security" }
+companion-storage = { path = "../companion-storage" }
+companion-task = { path = "../companion-task" }
+companion-models = { path = "../companion-models" }
+companion-opencode = { path = "../companion-opencode" }
+companion-computer = { path = "../companion-computer" }
+companion-platform = { path = "../companion-platform" }
+companion-perception = { path = "../companion-perception" }
+companion-planner = { path = "../companion-planner" }
+companion-voice = { path = "../companion-voice" }
+companion-plugins = { path = "../companion-plugins" }
+companion-windows = { path = "../companion-windows" }
+companion-macos = { path = "../companion-macos" }
+companion-linux = { path = "../companion-linux" }
+async-trait.workspace = true
+base64.workspace = true
+dirs.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true

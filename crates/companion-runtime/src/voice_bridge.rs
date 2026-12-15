@@ -1,0 +1,658 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use companion_protocol::{
+    AsrOptions, CompanionEvent, MessageRole, TtsOptions, VoiceEvent, VoiceMode, VoiceState,
+};
+use companion_security::match_emergency;
+use companion_voice::{
+    start_capture, AsrEngine, CaptureConfig, CaptureHandle, EnergyVad, EspeakTts, HexServiceAsr,
+    MacSayTts, OpenAiCompatibleAsr, OpenAiCompatibleTts, PiperTts, Playback, PlaybackOutcome,
+    StreamingTranscriber, TtsEngine, TurnOutcome, VadConfig, VadEvent, VoiceController,
+    WakeWordMatcher, WhisperCliAsr, WindowsSapiTts,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::{ChatSendRequest, Companion, RuntimeError, RuntimeResult, VoiceSettings};
+
+/// Publish a voice protocol event wrapped in the unified event enum.
+trait PublishVoiceEvent {
+    fn publish_voice(&self, event: VoiceEvent);
+}
+
+impl PublishVoiceEvent for companion_events::EventBus {
+    fn publish_voice(&self, event: VoiceEvent) {
+        self.publish(CompanionEvent::Voice { event });
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceDevices {
+    pub inputs: Vec<VoiceDevice>,
+    pub outputs: Vec<VoiceDevice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum VoiceTurnResult {
+    Emergency { phrase: String },
+    Reply { text: String },
+    Empty,
+}
+
+pub(crate) struct VoiceRuntime {
+    pub mode: Option<VoiceMode>,
+    pub active: bool,
+    pub state: VoiceState,
+    pub partial: String,
+    pub last_transcript: String,
+    pub asr: Option<Arc<dyn AsrEngine>>,
+    pub tts: Option<Arc<dyn TtsEngine>>,
+    pub playback: Arc<dyn Playback>,
+    pub capture: Option<CaptureHandle>,
+    pub cancel: Option<CancellationToken>,
+    pub gate: Arc<AtomicBool>,
+    pub speaking: bool,
+    pub speak_cancel: Option<CancellationToken>,
+    pub voice_session_id: Option<String>,
+    pub wake: Option<WakeWordMatcher>,
+}
+
+impl Default for VoiceRuntime {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            active: false,
+            state: VoiceState::Idle,
+            partial: String::new(),
+            last_transcript: String::new(),
+            asr: None,
+            tts: None,
+            playback: Arc::new(companion_voice::RodioPlayback::new()),
+            capture: None,
+            cancel: None,
+            gate: Arc::new(AtomicBool::new(false)),
+            speaking: false,
+            speak_cancel: None,
+            voice_session_id: None,
+            wake: None,
+        }
+    }
+}
+
+fn env_key(var: &Option<String>) -> Option<String> {
+    let name = var.clone().unwrap_or_default();
+    if name.is_empty() {
+        return None;
+    }
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+pub(crate) fn build_asr(settings: &VoiceSettings, offline: bool) -> RuntimeResult<Arc<dyn AsrEngine>> {
+    match settings.asr_engine.as_str() {
+        "openai_compatible" => {
+            let base = settings
+                .asr_base_url
+                .clone()
+                .ok_or_else(|| RuntimeError::Message("ASR endpoint (asrBaseUrl) is not configured in Settings → Voice".into()))?;
+            if offline && !companion_models::url_is_local(&base) {
+                return Err("the Offline profile only allows local (loopback) ASR endpoints".into());
+            }
+            let model = settings.asr_model.clone().unwrap_or_else(|| "whisper-1".into());
+            let key = env_key(&settings.asr_api_key_env).or_else(|| std::env::var("OPENAI_API_KEY").ok().filter(|v| !v.is_empty()));
+            Ok(Arc::new(OpenAiCompatibleAsr::new(base, key, model)))
+        }
+        "whisper_cli" => {
+            let binary = settings.whisper_binary.clone().unwrap_or_else(|| "whisper-cli".into());
+            let model = settings
+                .whisper_model_path
+                .clone()
+                .ok_or_else(|| RuntimeError::Message("whisperModelPath is not configured in Settings → Voice".into()))?;
+            Ok(Arc::new(WhisperCliAsr::new(binary, model)))
+        }
+        "hex" => {
+            let base = settings.asr_base_url.clone().unwrap_or_else(|| "http://127.0.0.1:7777".into());
+            if offline && !companion_models::url_is_local(&base) {
+                return Err("the Offline profile only allows local ASR endpoints".into());
+            }
+            let token = env_key(&settings.asr_api_key_env);
+            Ok(Arc::new(HexServiceAsr::new(base, token)))
+        }
+        "none" => Err("Speech recognition is not configured. Choose an ASR engine in Settings → Voice.".into()),
+        other => Err(format!("unknown ASR engine '{other}'").into()),
+    }
+}
+
+pub(crate) fn build_tts(settings: &VoiceSettings) -> RuntimeResult<Arc<dyn TtsEngine>> {
+    match settings.tts_engine.as_str() {
+        "windows_sapi" => {
+            if !WindowsSapiTts::available() {
+                return Err("Windows SAPI is not available on this system".into());
+            }
+            Ok(Arc::new(WindowsSapiTts::new()))
+        }
+        "openai_compatible" => {
+            let base = settings
+                .tts_base_url
+                .clone()
+                .ok_or_else(|| RuntimeError::Message("TTS endpoint (ttsBaseUrl) is not configured in Settings → Voice".into()))?;
+            let model = settings.tts_model.clone().unwrap_or_else(|| "tts-1".into());
+            let key = env_key(&settings.tts_api_key_env);
+            Ok(Arc::new(OpenAiCompatibleTts::new(base, key, model)))
+        }
+        "say" => Ok(Arc::new(MacSayTts::new())),
+        "espeak" => Ok(Arc::new(EspeakTts::new())),
+        "piper" => {
+            let model = settings
+                .tts_model
+                .clone()
+                .ok_or_else(|| RuntimeError::Message("piper requires ttsModel to contain the path to the .onnx voice model".into()))?;
+            Ok(Arc::new(PiperTts::new(model)))
+        }
+        "none" => Err("Speech output is disabled (ttsEngine = none)".into()),
+        other => Err(format!("unknown TTS engine '{other}'").into()),
+    }
+}
+
+impl Companion {
+    pub async fn voice_start(&self, mode: VoiceMode, language: Option<String>) -> RuntimeResult<()> {
+        let config = self.config();
+        let offline = config.execution.profile == companion_protocol::ExecutionProfile::Offline;
+        let asr = build_asr(&config.voice, offline)?;
+        let tts = build_tts(&config.voice).ok();
+        let wake = if config.voice.wake_word_enabled { Some(WakeWordMatcher::new(None)) } else { None };
+        self.voice_stop().await.ok();
+        let (tx, rx) = mpsc::channel::<Vec<f32>>(64);
+        let cancel = CancellationToken::new();
+        let capture = start_capture(
+            CaptureConfig { device_name: config.voice.microphone.clone(), target_sample_rate: 16000 },
+            tx,
+            cancel.clone(),
+        )
+        .map_err(|e| RuntimeError::Message(format!("microphone error: {e}")))?;
+        let gate = Arc::new(AtomicBool::new(mode == VoiceMode::HandsFree));
+        {
+            let mut v = self.voice.lock().await;
+            v.asr = Some(asr);
+            v.tts = tts;
+            v.mode = Some(mode);
+            v.active = true;
+            v.state = VoiceState::Listening;
+            v.cancel = Some(cancel.clone());
+            v.capture = Some(capture);
+            v.gate = gate.clone();
+            v.wake = wake;
+            v.partial.clear();
+        }
+        if let Some(lang) = language {
+            if !lang.trim().is_empty() {
+                let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
+                cfg.voice.language = lang;
+                let _ = cfg.save(&self.config_path);
+            }
+        }
+        self.events.publish_voice(VoiceEvent::StateChanged { state: VoiceState::Listening, mode });
+        // The capture loop calls back into the runtime on final transcripts.
+        let companion_arc = self
+            .self_arc()
+            .ok_or_else(|| RuntimeError::Message("voice mode requires the runtime to be held in an Arc".into()))?;
+        let events = self.events.clone();
+        let emergency = self.emergency.clone();
+        tokio::spawn(async move {
+            voice_capture_loop(
+                events,
+                emergency,
+                Some(companion_arc),
+                mode,
+                rx,
+                cancel,
+                gate,
+                config.voice,
+            )
+            .await;
+        });
+        Ok(())
+    }
+
+    pub async fn voice_stop(&self) -> RuntimeResult<()> {
+        let (handle, mode) = {
+            let mut v = self.voice.lock().await;
+            v.active = false;
+            if let Some(cancel) = v.cancel.take() {
+                cancel.cancel();
+            }
+            if let Some(speak) = v.speak_cancel.take() {
+                speak.cancel();
+            }
+            v.speaking = false;
+            v.gate.store(false, Ordering::SeqCst);
+            v.state = VoiceState::Idle;
+            let handle = v.capture.take();
+            let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
+            (handle, mode)
+        };
+        if let Some(handle) = handle {
+            let _ = tokio::task::spawn_blocking(move || handle.stop()).await;
+        }
+        self.events.publish_voice(VoiceEvent::StateChanged { state: VoiceState::Idle, mode });
+        Ok(())
+    }
+
+    pub async fn voice_push(&self, pressed: bool) -> RuntimeResult<()> {
+        let mut v = self.voice.lock().await;
+        if !v.active {
+            return Err("voice mode is not active".into());
+        }
+        v.gate.store(pressed, Ordering::SeqCst);
+        if pressed {
+            v.state = VoiceState::Listening;
+            let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
+            drop(v);
+            self.events.publish_voice(VoiceEvent::StateChanged { state: VoiceState::Listening, mode });
+        }
+        Ok(())
+    }
+
+    pub fn voice_devices(&self) -> VoiceDevices {
+        let inputs = companion_voice::list_input_devices()
+            .map(|list| {
+                list.into_iter()
+                    .map(|d| VoiceDevice { id: d.name.clone(), name: d.name, is_default: d.is_default })
+                    .collect()
+            })
+            .unwrap_or_default();
+        VoiceDevices { inputs, outputs: Vec::new() }
+    }
+
+    pub async fn voice_snapshot(&self) -> (VoiceState, bool, String, String, bool) {
+        let v = self.voice.lock().await;
+        (v.state, v.active, v.partial.clone(), v.last_transcript.clone(), v.speaking)
+    }
+
+    /// Cancel any ongoing speech playback (barge-in or emergency stop).
+    pub(crate) async fn cancel_speaking(&self) {
+        let token = {
+            let mut v = self.voice.lock().await;
+            let t = v.speak_cancel.take();
+            if v.speaking {
+                v.speaking = false;
+            }
+            t
+        };
+        if let Some(token) = token {
+            token.cancel();
+        }
+    }
+
+    pub async fn speak_text(self: &Arc<Self>, text: String) -> RuntimeResult<()> {
+        let trimmed: String = text.trim().chars().take(1500).collect();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let config = self.config();
+        let tts = {
+            let v = self.voice.lock().await;
+            v.tts.clone()
+        };
+        let tts = match tts {
+            Some(t) => t,
+            None => build_tts(&config.voice)?,
+        };
+        let playback = {
+            let v = self.voice.lock().await;
+            v.playback.clone()
+        };
+        self.cancel_speaking().await;
+        let token = CancellationToken::new();
+        {
+            let mut v = self.voice.lock().await;
+            v.speak_cancel = Some(token.clone());
+            v.speaking = true;
+            v.state = VoiceState::Speaking;
+        }
+        self.events.publish_voice(VoiceEvent::SpeakingStarted { text: trimmed.clone() });
+        let options = TtsOptions {
+            voice: config.voice.tts_voice.clone(),
+            language: Some(config.voice.language.clone()),
+            rate: config.voice.speech_rate,
+        };
+        let result = companion_voice::speak_with_barge_in(tts.as_ref(), playback.as_ref(), &trimmed, &options, token.clone()).await;
+        {
+            let mut v = self.voice.lock().await;
+            v.speaking = false;
+            v.speak_cancel = None;
+            if v.active {
+                v.state = VoiceState::Listening;
+            } else {
+                v.state = VoiceState::Idle;
+            }
+        }
+        match result {
+            Ok(PlaybackOutcome::Finished) => self.events.publish_voice(VoiceEvent::SpeakingFinished),
+            Ok(PlaybackOutcome::Interrupted) => self.events.publish_voice(VoiceEvent::SpeechInterrupted { reason: "interrupted".into() }),
+            Err(err) => self.events.publish_voice(VoiceEvent::Error { message: err.to_string() }),
+        }
+        Ok(())
+    }
+
+    /// Called after a chat assistant message completes. Speaks it only when
+    /// Voice Mode is active and the user enabled spoken replies.
+    pub(crate) async fn maybe_speak_chat_reply(self: &Arc<Self>, session_id: &str, message_id: &str) {
+        let config = self.config();
+        if !config.voice.speak_responses {
+            return;
+        }
+        let active = { self.voice.lock().await.active };
+        if !active {
+            return;
+        }
+        let content = match self.get_session(session_id) {
+            Ok(Some(detail)) => detail
+                .messages
+                .into_iter()
+                .find(|m| m.id == message_id)
+                .map(|m| m.content)
+                .unwrap_or_default(),
+            _ => return,
+        };
+        if content.trim().is_empty() {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let _ = this.speak_text(content).await;
+        });
+    }
+
+    /// Process a final transcript (from the microphone pipeline or a text
+    /// simulation). Emergency phrases are matched locally before any model.
+    pub async fn process_voice_transcript(self: &Arc<Self>, text: &str) -> RuntimeResult<VoiceTurnResult> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(VoiceTurnResult::Empty);
+        }
+        if let Some(phrase) = match_emergency(trimmed) {
+            self.emergency.trigger(format!("voice: {phrase}"));
+            self.events.publish_voice(VoiceEvent::EmergencyCommand {
+                phrase: phrase.to_string(),
+                raw_text: trimmed.to_string(),
+            });
+            return Ok(VoiceTurnResult::Emergency { phrase: phrase.to_string() });
+        }
+        match self.run_voice_chat(trimmed).await? {
+            Some(reply) => Ok(VoiceTurnResult::Reply { text: reply }),
+            None => Ok(VoiceTurnResult::Empty),
+        }
+    }
+
+    async fn run_voice_chat(self: &Arc<Self>, text: &str) -> RuntimeResult<Option<String>> {
+        let session_id = {
+            let v = self.voice.lock().await;
+            v.voice_session_id.clone()
+        };
+        let session_id = match session_id {
+            Some(id) => id,
+            None => {
+                let summary = self.create_session(Some("Voice"), false, None)?;
+                let mut v = self.voice.lock().await;
+                v.voice_session_id = Some(summary.id.clone());
+                summary.id
+            }
+        };
+        let mut rx = self.events.subscribe();
+        let response = self
+            .send_chat(ChatSendRequest {
+                session_id: Some(session_id.clone()),
+                content: text.to_string(),
+                attachments: Vec::new(),
+                model: None,
+                ephemeral: false,
+            })
+            .await?;
+        let _ = response;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                self.events.publish_voice(VoiceEvent::Error { message: "timed out waiting for reply".into() });
+                return Ok(None);
+            }
+            match tokio::time::timeout(remaining, rx.recv()).await {
+                Err(_) => continue,
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => return Ok(None),
+                Ok(Ok(envelope)) => match envelope.event {
+                    CompanionEvent::MessageCompleted { session_id: sid, content, .. } if sid == session_id => {
+                        return Ok(Some(content));
+                    }
+                    CompanionEvent::MessageFailed { session_id: sid, error, .. } if sid == session_id => {
+                        self.events.publish_voice(VoiceEvent::Error { message: error });
+                        return Ok(None);
+                    }
+                    CompanionEvent::GenerationCancelled { session_id: sid, .. } if sid == session_id => {
+                        return Ok(None);
+                    }
+                    CompanionEvent::EmergencyStop { active: true, .. } => return Ok(None),
+                    _ => {}
+                },
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn voice_capture_loop(
+    events: companion_events::EventBus,
+    emergency: companion_security::EmergencyStop,
+    companion: Option<Arc<Companion>>,
+    mode: VoiceMode,
+    mut rx: mpsc::Receiver<Vec<f32>>,
+    cancel: CancellationToken,
+    gate: Arc<AtomicBool>,
+    settings: VoiceSettings,
+) {
+    let mut vad = EnergyVad::new(VadConfig::default());
+    let mut segment: Vec<f32> = Vec::new();
+    let mut speech_active = false;
+    let mut level_counter: u32 = 0;
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break,
+            frame = rx.recv() => {
+                let Some(frame) = frame else { break };
+                level_counter += 1;
+                if level_counter >= 12 {
+                    level_counter = 0;
+                    let level = companion_voice::rms(&frame);
+                    events.publish_voice(VoiceEvent::AudioLevel { rms: level, peak: level.min(1.0) });
+                }
+                if !gate.load(Ordering::SeqCst) {
+                    if speech_active {
+                        speech_active = false;
+                        let finished = std::mem::take(&mut segment);
+                        if finished.len() >= 1600 {
+                            if let Some(companion) = &companion {
+                                handle_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel).await;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let frame_events = vad.push_frame(&frame);
+                let mut started = false;
+                let mut ended = false;
+                for ev in frame_events {
+                    match ev {
+                        VadEvent::SpeechStart => started = true,
+                        VadEvent::SpeechEnd { .. } => ended = true,
+                    }
+                }
+                if started {
+                    speech_active = true;
+                    segment.clear();
+                    segment.extend_from_slice(&frame);
+                    if let Some(companion) = &companion {
+                        let speaking_token = {
+                            let mut v = companion.voice.lock().await;
+                            v.state = VoiceState::Capturing;
+                            if v.speaking { v.speak_cancel.take() } else { None }
+                        };
+                        if let Some(token) = speaking_token {
+                            token.cancel();
+                            events.publish_voice(VoiceEvent::SpeechInterrupted { reason: "barge-in: user started speaking".into() });
+                        }
+                    }
+                    events.publish_voice(VoiceEvent::SpeechStarted);
+                } else if speech_active {
+                    segment.extend_from_slice(&frame);
+                }
+                if ended && speech_active {
+                    speech_active = false;
+                    let finished = std::mem::take(&mut segment);
+                    if finished.len() >= 1600 {
+                        events.publish_voice(VoiceEvent::EndOfTurn);
+                        if let Some(companion) = &companion {
+                            handle_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _ = mode;
+    let _ = companion;
+}
+
+async fn handle_voice_segment(
+    companion: &Arc<Companion>,
+    events: &companion_events::EventBus,
+    emergency: &companion_security::EmergencyStop,
+    settings: &VoiceSettings,
+    segment: Vec<f32>,
+    sample_rate: u32,
+    cancel: &CancellationToken,
+) {
+    let asr = { companion.voice.lock().await.asr.clone() };
+    let Some(asr) = asr else {
+        events.publish_voice(VoiceEvent::Error { message: "no ASR engine configured".into() });
+        return;
+    };
+    {
+        let mut v = companion.voice.lock().await;
+        v.state = VoiceState::Transcribing;
+        v.partial.clear();
+    }
+    let options = AsrOptions { language: Some(settings.language.clone()).filter(|s| !s.trim().is_empty()), partial: true };
+    let chunk_size = (sample_rate as usize / 10).max(160); // 100 ms chunks for partials
+    let chunks: Vec<Vec<f32>> = segment.chunks(chunk_size).map(|c| c.to_vec()).collect();
+    let chunk_count = chunks.len();
+
+    // Use the controller for a clean single-shot path when there is only one
+    // chunk, otherwise stream partials through the transcriber.
+    let outcome = if chunk_count <= 1 || cancel.is_cancelled() {
+        let controller = VoiceController::new(asr.clone(), None);
+        controller.transcribe_segment(&segment, sample_rate, &options, emergency).await
+    } else {
+        let transcriber = StreamingTranscriber::new(asr.clone(), settings.partial_interval_ms.max(100));
+        let events_partial = events.clone();
+        transcriber
+            .transcribe_streaming(
+                chunks,
+                sample_rate,
+                &options,
+                move |partial| {
+                    events_partial.publish_voice(VoiceEvent::PartialTranscript { text: partial.to_string(), latency_ms: 0 });
+                },
+                emergency,
+            )
+            .await
+    };
+
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            events.publish_voice(VoiceEvent::Error { message: err.to_string() });
+            let mut v = companion.voice.lock().await;
+            if v.active {
+                v.state = VoiceState::Listening;
+                let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
+                drop(v);
+                events.publish_voice(VoiceEvent::StateChanged { state: VoiceState::Listening, mode });
+            }
+            return;
+        }
+    };
+
+    match outcome {
+        TurnOutcome::Emergency { phrase, raw_text } => {
+            // The transcriber already triggered the emergency latch.
+            let _ = emergency;
+            events.publish_voice(VoiceEvent::EmergencyCommand { phrase: phrase.clone(), raw_text });
+            let _ = companion.voice_stop().await;
+        }
+        TurnOutcome::Empty => {
+            let mut v = companion.voice.lock().await;
+            if v.active {
+                v.state = VoiceState::Listening;
+                let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
+                drop(v);
+                events.publish_voice(VoiceEvent::StateChanged { state: VoiceState::Listening, mode });
+            }
+        }
+        TurnOutcome::UserUtterance { text, language } => {
+            events.publish_voice(VoiceEvent::FinalTranscript { text: text.clone(), language });
+            {
+                let mut v = companion.voice.lock().await;
+                v.last_transcript = text.clone();
+                v.partial.clear();
+                if v.active {
+                    v.state = VoiceState::Thinking;
+                }
+            }
+            // Wake-word gating when enabled (the streaming path bypasses the
+            // controller's wake filter, so apply it here as well).
+            let gated = {
+                let v = companion.voice.lock().await;
+                match &v.wake {
+                    Some(wake) => match wake.detect(&text) {
+                        companion_voice::WakeWordResult::Detected { remainder } if !remainder.is_empty() => Some(remainder),
+                        _ => None,
+                    },
+                    None => Some(text.clone()),
+                }
+            };
+            if let Some(utterance) = gated {
+                if let Some(phrase) = match_emergency(&utterance) {
+                    companion.emergency.trigger(format!("voice: {phrase}"));
+                    events.publish_voice(VoiceEvent::EmergencyCommand { phrase: phrase.to_string(), raw_text: utterance });
+                    let _ = companion.voice_stop().await;
+                    return;
+                }
+                if let Err(err) = companion.run_voice_chat(&utterance).await {
+                    events.publish_voice(VoiceEvent::Error { message: err.to_string() });
+                }
+            }
+            let mut v = companion.voice.lock().await;
+            if v.active && !v.speaking {
+                v.state = VoiceState::Listening;
+                let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
+                drop(v);
+                events.publish_voice(VoiceEvent::StateChanged { state: VoiceState::Listening, mode });
+            }
+        }
+    }
+}
