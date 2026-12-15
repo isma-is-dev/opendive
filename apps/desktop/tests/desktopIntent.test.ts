@@ -15,6 +15,9 @@ test("action requests in Spanish and English route to the desktop agent", () => 
     "haz clic en el botón de guardar",
     "Can you open chrome and search for weather?",
     "cierra la ventana",
+    "LinkedIn.",
+    "infojobs.net",
+    "https://www.linkedin.com/in/ismadev/",
   ]) {
     assert.equal(looksLikeDesktopAction(text), true, text);
   }

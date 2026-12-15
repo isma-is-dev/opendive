@@ -467,6 +467,24 @@ async fn deterministic_live_intents_run_without_calling_a_model() {
         .opened_apps()
         .iter()
         .any(|a| a == "path:https://www.infojobs.net/"));
+    // Bare website follow-up ("LinkedIn.") opens the canonical URL directly.
+    let mut rx = h.companion.events().subscribe();
+    let started = h
+        .companion
+        .start_live(None, "LinkedIn.".into())
+        .await
+        .unwrap();
+    assert!(started.direct);
+    wait_for(&mut rx, 5_000, |ev| {
+        matches!(ev, CompanionEvent::TaskFinished { .. })
+    })
+    .await
+    .expect("task finished");
+    assert!(h
+        .platform
+        .opened_apps()
+        .iter()
+        .any(|a| a == "path:https://www.linkedin.com/"));
     assert_eq!(h.llm.request_count(), 0);
 }
 

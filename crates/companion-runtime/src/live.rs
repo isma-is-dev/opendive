@@ -263,6 +263,9 @@ impl Companion {
                 summary.id
             }
         };
+        // Recent turns in the same interaction session give the planner
+        // continuity for follow-ups and corrections ("mejor en verde").
+        let prior_context = self.recent_session_context(&session_id, 6);
         let _ = self.add_message_internal(&session_id, MessageRole::User, &objective, None, None);
 
         if IntentRouter::parse(&objective).is_some() {
@@ -331,14 +334,20 @@ impl Companion {
         let sid = session_id.clone();
         let task_id = info.id.clone();
         let runtime = self.clone();
-        let objective_clone = objective.clone();
+        let planner_objective = if prior_context.is_empty() {
+            objective.clone()
+        } else {
+            format!(
+                "{objective}\n\nRecent conversation context (for continuity; resolve references and corrections, do not repeat old tasks):\n{prior_context}"
+            )
+        };
         let task_for_job = task.clone();
         let task_id_for_job = task_id.clone();
         let model_for_job = model_ref.clone();
         let handle = tokio::spawn(async move {
             let cancel = task_for_job.cancellation();
             let outcome = planner
-                .run_task(&sid, task_for_job.clone(), &objective_clone, cancel)
+                .run_task(&sid, task_for_job.clone(), &planner_objective, cancel)
                 .await;
             let summary = outcome.summary();
             let _ = runtime.add_message_internal(
@@ -372,6 +381,33 @@ impl Companion {
             });
         }
         Ok(())
+    }
+
+    fn recent_session_context(&self, session_id: &str, max_messages: usize) -> String {
+        let Ok(Some(detail)) = self.get_session(session_id) else {
+            return String::new();
+        };
+        let mut lines: Vec<String> = detail
+            .messages
+            .iter()
+            .filter(|m| !m.content.trim().is_empty())
+            .rev()
+            .take(max_messages)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|m| {
+                let role = match m.role {
+                    MessageRole::User => "User",
+                    MessageRole::Assistant => "Assistant",
+                    _ => "Context",
+                };
+                let text: String = m.content.trim().chars().take(500).collect();
+                format!("{role}: {text}")
+            })
+            .collect();
+        lines.retain(|l| !l.is_empty());
+        lines.join("\n")
     }
 
     async fn resolve_direct_action(

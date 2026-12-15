@@ -404,6 +404,24 @@ impl Companion {
         self.voice.lock().await.live_commands = enabled;
     }
 
+    /// Stable conversation session for continuous voice interactions, so
+    /// follow-up utterances ("mejor LinkedIn", "no, en verde") stay in the
+    /// same DesktopInteractionSession instead of spawning a new chat each time.
+    pub(crate) async fn voice_live_session_id(&self) -> Option<String> {
+        let existing = { self.voice.lock().await.voice_session_id.clone() };
+        if let Some(id) = existing {
+            if self.get_session(&id).ok().flatten().is_some() {
+                return Some(id);
+            }
+        }
+        let summary = self.create_session(Some("Voice"), false, None).ok()?;
+        let mut v = self.voice.lock().await;
+        if v.voice_session_id.is_none() {
+            v.voice_session_id = Some(summary.id.clone());
+        }
+        Some(v.voice_session_id.clone().unwrap_or(summary.id))
+    }
+
     pub async fn voice_push(&self, pressed: bool) -> RuntimeResult<()> {
         let mut v = self.voice.lock().await;
         if !v.active {
@@ -1007,9 +1025,11 @@ async fn handle_voice_segment(
                 companion.cancel_all_chat_generations().await;
                 let live_commands = companion.voice.lock().await.live_commands;
                 if live_commands {
-                    // Minimal companion mode: talk to the desktop, not a chat.
+                    // Minimal companion mode: talk to the desktop, not a chat,
+                    // preserving the same interaction session across utterances.
                     let _ = companion.cancel_live().await;
-                    if let Err(err) = companion.start_live(None, utterance).await {
+                    let session_id = companion.voice_live_session_id().await;
+                    if let Err(err) = companion.start_live(session_id, utterance).await {
                         events.publish_voice(VoiceEvent::Error {
                             message: err.to_string(),
                         });

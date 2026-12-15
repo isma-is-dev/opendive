@@ -15,3 +15,23 @@ The project is built in the phases described in the architecture documents under
 - Phase 10 — Cross-platform
 - Phase 11 — Hardening and Performance
 - Phase 12 — Open Source Release
+
+## OpenDive v0.2 — Real-Time Desktop Intelligence (2026-12-15)
+
+Goal: evolve from turn-based chat-with-tools into a continuous, minimal desktop
+capability. Detailed specification is kept in the project task notes; status is
+tracked honestly here and in `STATUS.md`.
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Audit, baseline tests, Skydive research | In progress (existing research in `docs/research/skydive-analysis.md`; baseline tests green) |
+| 1 | Unified minimal experience (capsule, cursor, contextual questions) | Partial: single Chat surface, top status pill, cursor mark/icons and orb exist; capsule text input / real mic-activity wave not yet redesigned |
+| 2 | User control and safety (InputArbiter, global emergency stop, contextual policy) | Partial: Stop/emergency phrases, double-Esc in focused window, permissions/confirmations exist; global OS input arbiter and contextual action-risk engine **not implemented** |
+| 3 | Persistent desktop session (context, corrections, references) | Partial: companion voice now reuses one session and passes recent context to the planner; full `DesktopInteractionSession` world state is pending |
+| 4 | Real multimodal computer use (images in planner, grounding, adaptive capture) | Partial: OCR/grounding/capture infrastructure exists; planner still receives no image payloads |
+| 5 | Real-time voice (native streaming ASR, adaptive end-of-turn, AEC, wake word) | Partial: continuous VAD capture, barge-in, companion orb and Hex auto-detection; still segmented ASR, no native streaming decoder/AEC/wake model |
+| 6 | Incremental intelligence (partial intent, action scheduler, streaming tools, fast path) | Partial: deterministic intent fast path (incl. websites/URLs) and planner; incremental/tool streaming scheduler pending |
+| 7 | Visual collaboration (natural annotations, dynamic anchoring) | Partial: Guide annotations + stale detection exist; natural agent-driven teach/do transitions pending |
+| 8 | Local and free experience (capability routing, onboarding, hardware profiles) | Partial: OpenCode/Go + local providers, offline profile, model discovery; simplified Free/Local/BYOM onboarding pending |
+| 9 | Hardening, real desktop benchmarks, accessibility | Partial: unit/integration/a11y/axe checks and mock plus sandboxed D6 pass; real VM/OSWorld runs and manual screen-reader passes pending |
+| 10 | Public release candidate (installer, docs, checksums, landing material) | In progress: unsigned Windows NSIS installer, docs and release notes exist; public GitHub Release and signed artifacts pending owner approval |

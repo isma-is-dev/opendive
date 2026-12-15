@@ -229,6 +229,20 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
 
 ### Fixed
 
+- **Raw DSML/tool commands printed in chat:** DeepSeek/OpenCode models can emit
+  full-width DSML (`<｜DSML｜calls><｜DSML｜invoke name="...">...</｜DSML｜invoke></｜DSML｜calls>`)
+  or XML tool markup even in plain chat. The provider now parses full-width
+  DSML invokes/parameters as tool calls in Live/planner mode, strips all
+  DSML/XML blocks from planner prose, and runs a streaming `MarkupFilter` in
+  chat mode so raw tool markup never reaches the UI (normal text still streams).
+- **Bare website/URL follow-ups:** `LinkedIn`, `infojobs.net` or a pasted URL
+  now resolve deterministically to `OpenWebsite` (frontend and backend), so a
+  short reply to "¿qué link abro?" opens the site instead of falling into chat
+  and answering that no desktop tool is active.
+- **Continuous interaction session:** companion/orb voice keeps the same voice
+  session across utterances (instead of `start_live(None, ...)` creating a new
+  chat per phrase), and `start_live` passes the recent conversation context to
+  the planner so follow-ups/corrections keep continuity.
 - **"provider 'opencode' is disabled" / network error on chat:** old configs
   saved the built-in OpenCode provider disabled while still discovering its
   models, and the legacy `http://127.0.0.1:4096/v1` placeholder overrode the

@@ -247,6 +247,11 @@ impl IntentRouter {
             return None;
         }
         let folded = normalize_utterance(&clean);
+        // A bare known website name or URL ("LinkedIn", "infojobs.net",
+        // "https://...") is an open-website request in this assistant.
+        if let Some(url) = resolve_website(&clean) {
+            return Some(DirectIntent::OpenWebsite { url });
+        }
 
         // --- Exact single-purpose commands -------------------------------
         if matches!(
@@ -550,7 +555,7 @@ fn known_website_alias(folded: &str) -> Option<&'static str> {
         "mercadolibre" | "mercadolibre.es" => Some("https://www.mercadolibre.es/"),
         "idealista" | "idealista.com" => Some("https://www.idealista.com/"),
         "milanuncios" | "milanuncios.com" => Some("https://www.milanuncios.com/"),
-        "x" | "twitter" | "twitter.com" | "x.com" => Some("https://x.com/"),
+        "twitter" | "twitter.com" | "x.com" => Some("https://x.com/"),
         _ => None,
     }
 }
@@ -841,6 +846,19 @@ mod tests {
             })
         );
         assert_eq!(IntentRouter::parse("abre infojobs y busca ofertas"), None);
+        assert_eq!(
+            IntentRouter::parse("LinkedIn."),
+            Some(DirectIntent::OpenWebsite {
+                url: "https://www.linkedin.com/".into()
+            })
+        );
+        assert_eq!(
+            IntentRouter::parse("https://www.linkedin.com/in/ismadev/"),
+            Some(DirectIntent::OpenWebsite {
+                url: "https://www.linkedin.com/in/ismadev/".into()
+            })
+        );
+        assert!(is_desktop_action_request("LinkedIn."));
         assert!(is_desktop_action_request("abre infojobs y busca ofertas"));
         assert!(is_desktop_action_request("metete en infojobs"));
         assert!(is_desktop_action_request("¿Qué ventanas tengo abiertas?"));

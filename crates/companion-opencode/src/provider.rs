@@ -359,6 +359,20 @@ fn strip_tool_results(text: &str) -> String {
     out
 }
 
+/// Remove blocks that start with `open` and end with `close` (dropping an
+/// unclosed trailing block once the stream has ended).
+fn remove_markup_block(out: &mut String, open: &str, close: &str) {
+    while let Some(start) = out.find(open) {
+        if let Some(rel_end) = out[start..].find(close) {
+            let end = start + rel_end + close.len();
+            out.replace_range(start..end, "");
+        } else {
+            out.truncate(start);
+            break;
+        }
+    }
+}
+
 /// Remove all DSML / XML tool-call markup from model prose so raw tags never
 /// reach the user or the planner summary.
 fn strip_tool_markup(text: &str) -> String {
@@ -367,16 +381,18 @@ fn strip_tool_markup(text: &str) -> String {
         ("<tool_call>", "</tool_call>"),
         ("<function=", "</function>"),
         ("<function ", "</function>"),
+        ("<｜DSML｜function_calls>", "</｜DSML｜function_calls>"),
+        ("<｜DSML｜calls>", "</｜DSML｜calls>"),
+        ("<｜DSML｜invoke", "</｜DSML｜invoke>"),
+        ("<｜DSML｜parameter", "</｜DSML｜parameter>"),
+        ("<｜tool_calls_begin｜>", "<｜tool_calls_end｜>"),
+        ("<｜tool_call_begin｜>", "<｜tool_call_end｜>"),
+        ("<|DSML|function_calls>", "</|DSML|function_calls>"),
+        ("<|DSML|calls>", "</|DSML|calls>"),
+        ("<|DSML|invoke", "</|DSML|invoke>"),
+        ("<|DSML|parameter", "</|DSML|parameter>"),
     ] {
-        while let Some(start) = out.find(open) {
-            if let Some(rel_end) = out[start..].find(close) {
-                let end = start + rel_end + close.len();
-                out.replace_range(start..end, "");
-            } else {
-                out.truncate(start);
-                break;
-            }
-        }
+        remove_markup_block(&mut out, open, close);
     }
     for tag in [
         "<tool_call>",
@@ -386,6 +402,24 @@ fn strip_tool_markup(text: &str) -> String {
         "</function>",
     ] {
         out = out.replace(tag, "");
+    }
+    // Drop stray DSML/special-token tags such as <｜DSML｜calls> or
+    // <｜tool_calls_end｜> that may remain after their content was removed.
+    for bar in ['｜', '|'] {
+        let open = format!("<{bar}");
+        let close = format!("{bar}>");
+        while let Some(start) = out.find(&open) {
+            if let Some(rel_end) = out[start..].find(&close) {
+                let end = start + rel_end + close.len();
+                let token = &out[start..end];
+                let lower = token.to_ascii_lowercase();
+                if lower.contains("dsml") || lower.contains("tool") {
+                    out.replace_range(start..end, "");
+                    continue;
+                }
+            }
+            break;
+        }
     }
     out.trim().to_string()
 }
@@ -440,10 +474,120 @@ fn parse_dsml_parameters(body: &str) -> Value {
     Value::Object(map)
 }
 
-/// Fallback parser for DeepSeek/DSML-style XML tool calls, e.g.
-/// `<tool_call><function=open_path><parameter=path>https://...</parameter></function></tool_call>`.
-fn parse_dsml_tool_calls(text: &str) -> Vec<ParsedToolCall> {
+fn attr_value(header: &str, key: &str) -> Option<String> {
+    let needle = format!("{key}=");
+    let idx = header.find(&needle)?;
+    let rest = header[idx + needle.len()..].trim_start();
+    let quote = rest.chars().next()?;
+    if quote == '"' || quote == '\'' {
+        let inner = &rest[1..];
+        let end = inner.find(quote)?;
+        Some(inner[..end].to_string())
+    } else {
+        Some(
+            rest.split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('/')
+                .to_string(),
+        )
+    }
+}
+
+fn parse_dsml_marker_value(raw: &str, force_string: bool) -> Value {
+    if force_string {
+        return Value::String(raw.to_string());
+    }
+    let looks_structured = raw.starts_with('{')
+        || raw.starts_with('[')
+        || raw == "true"
+        || raw == "false"
+        || raw == "null"
+        || raw.parse::<f64>().is_ok();
+    if looks_structured {
+        serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
+    } else {
+        Value::String(raw.to_string())
+    }
+}
+
+/// Parse DeepSeek full-width DSML tool calls, e.g.
+/// `<｜DSML｜calls><｜DSML｜invoke name="read_clipboard"></｜DSML｜invoke></｜DSML｜calls>`
+/// and `<｜DSML｜invoke name="open_path"><｜DSML｜parameter name="path" string="true">...</｜DSML｜parameter></｜DSML｜invoke>`.
+fn parse_dsml_marker_tool_calls(text: &str) -> Vec<ParsedToolCall> {
     let mut calls = Vec::new();
+    let mut rest = text;
+    loop {
+        let next = ["<｜DSML｜invoke", "<|DSML|invoke"]
+            .iter()
+            .filter_map(|pat| rest.find(pat).map(|pos| (pos, *pat)))
+            .min_by_key(|(pos, _)| *pos);
+        let Some((pos, open)) = next else { break };
+        let after = &rest[pos + open.len()..];
+        let Some(gt) = after.find('>') else { break };
+        let header = after[..gt].trim();
+        let name = attr_value(header, "name")
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches("functions.")
+            .trim_start_matches("tools.")
+            .to_string();
+        let body_start = pos + open.len() + gt + 1;
+        let close_candidates = ["</｜DSML｜invoke>", "</|DSML|invoke>"];
+        let close = close_candidates
+            .iter()
+            .filter_map(|c| rest[body_start..].find(c).map(|rel| (rel, *c)))
+            .min_by_key(|(rel, _)| *rel);
+        let Some((rel_end, close_tag)) = close else {
+            break;
+        };
+        let body = &rest[body_start..body_start + rel_end];
+        if !name.is_empty() {
+            let mut args = serde_json::Map::new();
+            let mut body_rest = body;
+            loop {
+                let param_open = ["<｜DSML｜parameter", "<|DSML|parameter"]
+                    .iter()
+                    .filter_map(|p| body_rest.find(p).map(|i| (i, *p)))
+                    .min_by_key(|(i, _)| *i);
+                let Some((p_pos, p_open)) = param_open else {
+                    break;
+                };
+                let p_after = &body_rest[p_pos + p_open.len()..];
+                let Some(p_gt) = p_after.find('>') else { break };
+                let p_header = p_after[..p_gt].trim();
+                let key = attr_value(p_header, "name").unwrap_or_default();
+                let force_string =
+                    p_header.contains("string=\"true\"") || p_header.contains("string='true'");
+                let p_val_start = p_pos + p_open.len() + p_gt + 1;
+                let p_close = ["</｜DSML｜parameter>", "</|DSML|parameter>"]
+                    .iter()
+                    .filter_map(|c| body_rest[p_val_start..].find(c).map(|rel| (rel, *c)))
+                    .min_by_key(|(rel, _)| *rel);
+                let Some((p_rel, p_close_tag)) = p_close else {
+                    break;
+                };
+                let raw_val = body_rest[p_val_start..p_val_start + p_rel].trim();
+                if !key.is_empty() {
+                    args.insert(key, parse_dsml_marker_value(raw_val, force_string));
+                }
+                body_rest = &body_rest[p_val_start + p_rel + p_close_tag.len()..];
+            }
+            calls.push(ParsedToolCall {
+                name,
+                arguments: Value::Object(args),
+            });
+        }
+        rest = &rest[body_start + rel_end + close_tag.len()..];
+    }
+    calls
+}
+
+/// Fallback parser for DeepSeek/DSML-style XML tool calls, e.g.
+/// `<tool_call><function=open_path><parameter=path>https://...</parameter></function></tool_call>`
+/// and the full-width DSML `<｜DSML｜invoke name="...">` format.
+fn parse_dsml_tool_calls(text: &str) -> Vec<ParsedToolCall> {
+    let mut calls = parse_dsml_marker_tool_calls(text);
     let mut rest = text;
     while let Some(pos) = rest.find("<function") {
         let after = &rest[pos + "<function".len()..];
@@ -509,6 +653,152 @@ fn parse_tool_calls(text: &str) -> Vec<ParsedToolCall> {
         }
     }
     calls
+}
+
+const MARKUP_STARTS: &[&str] = &[
+    "<｜DSML｜",
+    "</｜DSML｜",
+    "<|DSML|",
+    "</|DSML|",
+    "<tool_call>",
+    "<tool_result>",
+    "<function=",
+    "<function ",
+    "<parameter",
+    "<｜tool_calls_begin｜>",
+    "<｜tool_call_begin｜>",
+    "<|tool_calls_begin|>",
+    "<|tool_call_begin|>",
+];
+
+/// Streaming text filter that strips tool-call markup from chat replies even
+/// when the provider is used without OpenDive tools (plain chat mode). It emits
+/// normal text as it arrives and only holds back a short suffix when it could
+/// be the start of a markup tag.
+#[derive(Default)]
+struct MarkupFilter {
+    pending: String,
+}
+
+impl MarkupFilter {
+    fn push(&mut self, delta: &str) -> String {
+        self.pending.push_str(delta);
+        let mut out = String::new();
+        loop {
+            let Some(idx) = self.pending.match_indices('<').map(|(i, _)| i).find(|&i| {
+                let rest = &self.pending[i..];
+                MARKUP_STARTS.iter().any(|marker| {
+                    rest.starts_with(marker)
+                        || (rest.len() < marker.len() && marker.starts_with(rest))
+                })
+            }) else {
+                // No marker start; still hold a trailing partial token (e.g. "<" or "<｜").
+                let hold = trailing_marker_prefix_len(&self.pending);
+                let split = self.pending.len() - hold;
+                out.push_str(&self.pending[..split]);
+                self.pending = self.pending[split..].to_string();
+                return out;
+            };
+            let rest = &self.pending[idx..];
+            if MARKUP_STARTS.iter().any(|m| rest.starts_with(*m)) {
+                out.push_str(&self.pending[..idx]);
+                if let Some(consumed) = markup_block_len(rest) {
+                    self.pending = self.pending[idx + consumed..].to_string();
+                    continue;
+                }
+                // Partial block: keep from the marker start and wait for more deltas.
+                self.pending = self.pending[idx..].to_string();
+                return out;
+            }
+            // Partial marker prefix at the end of pending: emit text before it.
+            out.push_str(&self.pending[..idx]);
+            self.pending = self.pending[idx..].to_string();
+            return out;
+        }
+    }
+
+    fn finish(&mut self) -> String {
+        let mut out = self.push("");
+        out.push_str(&strip_tool_markup(&self.pending));
+        self.pending.clear();
+        out
+    }
+}
+
+/// Length of a suffix of `text` that is a prefix of one of the markup starts.
+fn trailing_marker_prefix_len(text: &str) -> usize {
+    let max = MARKUP_STARTS
+        .iter()
+        .map(|m| m.len())
+        .max()
+        .unwrap_or(0)
+        .min(text.len());
+    for len in (1..=max).rev() {
+        let boundary = text.len() - len;
+        if !text.is_char_boundary(boundary) {
+            continue;
+        }
+        let suffix = &text[boundary..];
+        if MARKUP_STARTS.iter().any(|m| m.starts_with(suffix)) {
+            return len;
+        }
+    }
+    0
+}
+
+/// If `rest` begins with a complete markup block, return its byte length.
+/// Returns None while the block is still incomplete.
+fn markup_block_len(rest: &str) -> Option<usize> {
+    let close_pairs: &[(&str, &str)] = &[
+        ("<｜DSML｜calls>", "</｜DSML｜calls>"),
+        ("<｜DSML｜function_calls>", "</｜DSML｜function_calls>"),
+        ("<｜DSML｜invoke", "</｜DSML｜invoke>"),
+        ("<｜DSML｜parameter", "</｜DSML｜parameter>"),
+        ("<|DSML|calls>", "</|DSML|calls>"),
+        ("<|DSML|function_calls>", "</|DSML|function_calls>"),
+        ("<|DSML|invoke", "</|DSML|invoke>"),
+        ("<|DSML|parameter", "</|DSML|parameter>"),
+        ("<tool_call>", "</tool_call>"),
+        ("<tool_result>", "</tool_result>"),
+        ("<function=", "</function>"),
+        ("<function ", "</function>"),
+        ("<parameter", "</parameter>"),
+        ("<｜tool_calls_begin｜>", "<｜tool_calls_end｜>"),
+        ("<｜tool_call_begin｜>", "<｜tool_call_end｜>"),
+        ("<|tool_calls_begin|>", "<|tool_calls_end|>"),
+        ("<|tool_call_begin|>", "<|tool_call_end|>"),
+    ];
+    // A closing tag (e.g. a stray `</｜DSML｜invoke>`) completes at its `>`.
+    if rest.starts_with("</") {
+        return rest.find('>').map(|gt| gt + 1);
+    }
+    if let Some((_, close)) = close_pairs.iter().find(|(open, _)| rest.starts_with(open)) {
+        // For invoke/calls/parameter/call tags, consume attributes up to `>`.
+        let open_end = rest.find('>').map(|gt| gt + 1)?;
+        let rel = rest[open_end..].find(close)?;
+        return Some(open_end + rel + close.len());
+    }
+    // Unknown DSML/special tag: drop the tag itself and keep waiting for more.
+    if rest.starts_with("<｜") || rest.starts_with("<|") {
+        return rest.find('>').map(|gt| gt + 1);
+    }
+    None
+}
+
+async fn flush_model_text(
+    tool_mode: bool,
+    buffered: &str,
+    filter: &mut MarkupFilter,
+    tx: &mpsc::Sender<Result<StreamEvent, ProviderError>>,
+) {
+    if tool_mode {
+        emit_buffered(tool_mode, buffered, tx).await;
+        return;
+    }
+    let tail = filter.finish();
+    if !tail.is_empty() {
+        let _ = tx.send(Ok(StreamEvent::TextDelta(tail))).await;
+    }
 }
 
 async fn emit_buffered(
@@ -650,6 +940,7 @@ impl ModelProvider for OpenCodeProvider {
         tokio::spawn(async move {
             let mut events = events;
             let mut buffered = String::new();
+            let mut filter = MarkupFilter::default();
             let sid = session_id.as_str();
             loop {
                 tokio::select! {
@@ -662,7 +953,7 @@ impl ModelProvider for OpenCodeProvider {
                     }
                     item = events.next() => match item {
                         None => {
-                            emit_buffered(tool_mode, &buffered, &tx).await;
+                            flush_model_text(tool_mode, &buffered, &mut filter, &tx).await;
                             let _ = tx.send(Ok(StreamEvent::Done { finish_reason: FinishReason::Stop })).await;
                             break;
                         }
@@ -685,8 +976,11 @@ impl ModelProvider for OpenCodeProvider {
                                         if !delta.is_empty() {
                                             if tool_mode {
                                                 buffered.push_str(delta);
-                                            } else if tx.send(Ok(StreamEvent::TextDelta(delta.to_string()))).await.is_err() {
-                                                break;
+                                            } else {
+                                                let clean = filter.push(delta);
+                                                if !clean.is_empty() && tx.send(Ok(StreamEvent::TextDelta(clean))).await.is_err() {
+                                                    break;
+                                                }
                                             }
                                         }
                                     }
@@ -707,7 +1001,7 @@ impl ModelProvider for OpenCodeProvider {
                                     break;
                                 }
                                 "session.execution.succeeded" | "session.idle" => {
-                                    emit_buffered(tool_mode, &buffered, &tx).await;
+                                    flush_model_text(tool_mode, &buffered, &mut filter, &tx).await;
                                     let _ = tx.send(Ok(StreamEvent::Done { finish_reason: FinishReason::Stop })).await;
                                     break;
                                 }
@@ -864,6 +1158,52 @@ mod tests {
         );
         assert_eq!(escaped.len(), 1);
         assert_eq!(escaped[0].arguments["keys"][0], "ctrl");
+    }
+
+    #[test]
+    fn parses_fullwidth_dsml_invoke_tool_calls() {
+        let raw = "Ábreme el link.\n<｜DSML｜calls>\n<｜DSML｜invoke name=\"read_clipboard\">\n</｜DSML｜invoke>\n</｜DSML｜calls>";
+        let calls = parse_tool_calls(raw);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_clipboard");
+        assert_eq!(calls[0].arguments, serde_json::json!({}));
+        assert_eq!(strip_tool_markup(raw), "Ábreme el link.");
+
+        let open = "<｜DSML｜calls><｜DSML｜invoke name=\"open_path\"><｜DSML｜parameter name=\"path\" string=\"true\">https://www.linkedin.com/in/ismadev/</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜calls>";
+        let calls = parse_tool_calls(open);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "open_path");
+        assert_eq!(
+            calls[0].arguments["path"],
+            "https://www.linkedin.com/in/ismadev/"
+        );
+        assert_eq!(strip_tool_markup(open), "");
+
+        let numeric = "<｜DSML｜invoke name=\"click\"><｜DSML｜parameter name=\"x\">42</｜DSML｜parameter><｜DSML｜parameter name=\"y\">7</｜DSML｜parameter></｜DSML｜invoke>";
+        let calls = parse_tool_calls(numeric);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].arguments["x"], 42);
+        assert_eq!(calls[0].arguments["y"], 7);
+    }
+
+    #[test]
+    fn streaming_markup_filter_never_emits_dsml_tags() {
+        let chunks = [
+            "Hola ",
+            "<｜DS",
+            "ML｜calls>\n<｜DSML｜invoke name=\"read_clipboard\">\n</｜DSML｜invoke>\n</｜DSML｜calls>",
+            " mundo",
+            " <tool_call><function=open_path><parameter=path>https://x.test/</parameter></function></tool_call>!",
+        ];
+        let mut filter = MarkupFilter::default();
+        let mut streamed = String::new();
+        for chunk in chunks {
+            streamed.push_str(&filter.push(chunk));
+            assert!(!streamed.contains("DSML"), "leaked markup: {streamed}");
+            assert!(!streamed.contains("tool_call"), "leaked markup: {streamed}");
+        }
+        streamed.push_str(&filter.finish());
+        assert_eq!(streamed, "Hola  mundo !");
     }
 
     #[test]
