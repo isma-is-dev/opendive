@@ -58,13 +58,30 @@ Anthropic), set its API key in the environment variable named in the config
 
 Press **Alt+Space** (configurable in Settings → Hotkeys; on macOS the default
 is ⌥Space-style local equivalent) to open the floating overlay over the active
-application. Type or dictate; results stream in place. Use the pin button to
-keep it above other windows, expand to move the conversation into the main
-window, and close it (`Esc`) without losing the session.
+application. The following controls are new and awaiting Windows verification.
+
+1. For a first run without a model, select **List open windows**. This and
+   the system and process shortcuts use the local executor and its normal
+   permission checks. If no local command matches, the shortcut stops.
+2. Type a request, or press **Ctrl+M** in the overlay to dictate via Hex.
+   Press it again to finish. Review the transcript before sending. Pressing
+   Enter during dictation finishes capture and leaves the text editable.
+3. **Enter** sends with the overlay open. **Ctrl+Enter** hides the overlay
+   before requesting a Live action. This allows Windows to return focus to
+   the previous application. It does not lock the target window. Check the
+   target before approving an action. If the overlay retains focus, the
+   request is cancelled. Background requests do not fall back to plain chat.
+4. Use **Alt+Space** to return. **Esc** in the overlay stops its current
+   task or generation when the composer is idle and no dialog is open.
+   The close button hides the overlay without stopping a running task.
+
+The time below a Live result runs from submission to receipt of the result
+in the overlay. It includes permission waits and excludes dictation time.
+**Local** marks a deterministic command. **Live** marks the planner path,
+which may use a local or remote model depending on your settings.
 
 ## 5. Try deterministic commands (no LLM needed)
 
-These run locally in milliseconds:
 - "Abre Firefox" / "Open notepad"
 - "Busca mi currículum en Descargas" / "Find report.pdf in downloads"
 - "¿Qué ventanas tengo abiertas?" / "List open windows"

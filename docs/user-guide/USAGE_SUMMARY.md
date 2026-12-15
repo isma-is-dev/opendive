@@ -164,13 +164,15 @@ microphone is also shown in Settings -> Voice with its live status
 ## 5. Keyboard shortcuts
 
 - `Enter` send message (composer and overlay), `Shift+Enter` new line.
-- `Alt+Space` toggle overlay.
+- `Alt+Space` toggle overlay. In the overlay, `Ctrl+M` toggles Hex dictation
+  and `Ctrl+Enter` sends a Live task after hiding the overlay. During
+  dictation, finish recording before sending.
 - `Ctrl+K` search chats, `Ctrl+N` new chat.
 - `Ctrl+Shift+E` Stop, `Ctrl+Shift+L` Live view, `Ctrl+Shift+V` toggle
   continuous always-listening voice, `Ctrl+Shift+M` enter minimal Companion orb mode.
 - **Esc twice within one second** (main or overlay window focused) triggers
   Stop and cancels Live/Guide/voice/dictation. A single Esc keeps its normal
-  behaviour (close modal, leave a view, hide overlay).
+  behaviour (close modal, finish dictation, stop the overlay task or hide an idle overlay).
 - Privacy: Windows accessibility tree reads never return password/secure field
   values; error messages are scrubbed of API keys/tokens (including echoed
   Authorization headers, query keys and JWTs).

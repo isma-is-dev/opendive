@@ -2382,7 +2382,7 @@ async function initOverlay(): Promise<void> {
         micBtn, listenBtn, modelSel, dictationEl,
         h("span", { class: "spacer" }),
         sendBtn),
-      h("div", { class: "overlay-hint" }, h("span", {}, t("overlayKeys")), h("span", {}, snap.settings.execution.profile)),
+      h("div", { class: "overlay-hint" }, h("span", {}, t("overlayKeys")), h("span", {}, profileLabel(snap.settings.execution.profile))),
     ),
   );
   $("#app")!.replaceChildren(shell, h("div", { id: "toast-stack", class: "toast-stack", "aria-live": "polite" }));
@@ -2516,7 +2516,7 @@ async function initOverlay(): Promise<void> {
   textarea.addEventListener("keydown", (ev) => {
     if (isSendEnter(ev.key, ev.shiftKey, ev.isComposing)) {
       ev.preventDefault();
-      if (ev.repeat) return;
+      if (ev.repeat || state.confirmation) return;
       if (state.dictation.active) void toggleHexDictation();
       else void submit(undefined, ev.ctrlKey);
     }
@@ -2540,10 +2540,16 @@ async function initOverlay(): Promise<void> {
   function receive(envelope: T.CompanionEventEnvelope): void {
     const ev = envelope.event as any;
     if (starting && ["task_state_changed", "task_finished", "message_started", "message_delta", "message_completed", "message_failed", "generation_cancelled"].includes(ev.type)) {
+      if (ev.sessionId && state.overlay.sessionId && ev.sessionId !== state.overlay.sessionId) return;
+      const previous = early[early.length - 1]?.event;
+      if (ev.type === "message_delta" && previous?.type === "message_delta" && previous.messageId === ev.messageId) {
+        previous.delta = String(previous.delta) + ev.delta;
+        return;
+      }
       early.push(envelope);
       return;
     }
-    if (ev.type === "message_started" && ev.sessionId === state.overlay.sessionId) {
+    if (ev.type === "message_started" && !running && ev.sessionId === state.overlay.sessionId) {
       state.overlay.messages.push({ id: ev.messageId, role: "assistant", content: "", attachments: [], toolCalls: [], createdAtUnixMs: Date.now(), model: ev.model ?? null });
       state.overlay.streaming = { messageId: ev.messageId, sessionId: ev.sessionId, text: "" };
       updateOverlayChrome();
@@ -2555,13 +2561,13 @@ async function initOverlay(): Promise<void> {
       const m = state.overlay.messages.find((x) => x.id === ev.messageId);
       if (m) m.content = streaming.text;
       paintOverlay();
-    } else if (ev.type === "message_completed" && ev.sessionId === state.overlay.sessionId) {
+    } else if (ev.type === "message_completed" && ev.messageId === state.overlay.streaming?.messageId && ev.sessionId === state.overlay.sessionId) {
       const m = state.overlay.messages.find((x) => x.id === ev.messageId);
       if (m) m.content = ev.content;
       state.overlay.streaming = null;
       updateOverlayChrome();
       renderOverlayMessages();
-    } else if (ev.type === "message_failed" && ev.sessionId === state.overlay.sessionId) {
+    } else if (ev.type === "message_failed" && ev.messageId === state.overlay.streaming?.messageId && ev.sessionId === state.overlay.sessionId) {
       state.overlay.streaming = null;
       const m = state.overlay.messages.find((x) => x.id === ev.messageId);
       if (m) m.content = m.content || `⚠︎ ${ev.error}`;
