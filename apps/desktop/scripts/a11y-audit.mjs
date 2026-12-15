@@ -12,8 +12,11 @@
 // controls, placeholder-only fields, duplicate ids and text contrast failures
 // (WCAG AA: 4.5:1 normal text, 3:1 large text). Exits non-zero on failures.
 
+import { readFileSync } from "node:fs";
 import { marked } from "marked";
 import hljs from "highlight.js/lib/common";
+
+const axeSource = readFileSync(new URL("./vendor/axe.min.js", import.meta.url), "utf8");
 
 // Real highlight.js token markup generated in Node and injected into the chat
 // DOM to audit Markdown/code-block/table/blockquote contrast in every theme.
@@ -223,6 +226,12 @@ if (!mainTarget) {
 }
 const main = await connect(mainTarget.webSocketDebuggerUrl);
 await sleep(500);
+await main.evaluate(axeSource + "; true;");
+const axeExpression = `(async () => {
+  if (!window.axe) return { violations: [{ id: "axe-missing", impact: "critical", help: "axe-core not loaded", nodes: 1, targets: [] }] };
+  const result = await window.axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } });
+  return { violations: result.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.length, targets: v.nodes.slice(0, 4).map((n) => n.target.join(" ")) })) };
+})()`;
 const themes = ["light", "contrast", "dark"];
 let failures = 0;
 let checks = 0;
@@ -247,7 +256,6 @@ for (const theme of themes) {
   if (!applied.ok) failures += 1;
   const plan = [
     ["chat", null],
-    ["live", null],
     ["guide", null],
     ["code", null],
     ["settings", ["General", "Models", "Voice", "Permissions", "Data & privacy", "Accessibility", "Doctor"]],
@@ -255,19 +263,29 @@ for (const theme of themes) {
   for (const [view, tabs] of plan) {
     if (view === "settings") {
       await main.evaluate(`(() => { [...document.querySelectorAll("button")].find((b) => (b.title || "").toLowerCase() === "settings")?.click(); return true; })()`);
+    } else if (view === "chat") {
+      await main.evaluate(`(() => { [...document.querySelectorAll(".nav-btn")].find((b) => (b.title || "").toLowerCase() === "chat")?.click(); return true; })()`);
     } else {
-      await main.evaluate(`(() => { [...document.querySelectorAll(".nav-btn")].find((b) => (b.title || "").toLowerCase() === ${JSON.stringify(view)})?.click(); return true; })()`);
+      await main.evaluate(`(() => { [...document.querySelectorAll("button")].find((b) => (b.title || "").toLowerCase() === "settings")?.click(); return true; })()`);
+      await sleep(300);
+      await main.evaluate(`(() => { [...document.querySelectorAll(".settings-tab")].find((b) => /general/i.test(b.textContent || ""))?.click(); return true; })()`);
+      await sleep(250);
+      await main.evaluate(`(() => { document.querySelector(${JSON.stringify(view === "guide" ? "#open-guide-panel" : "#open-code-panel")})?.click(); return true; })()`);
     }
     await sleep(view === "settings" ? 500 : 450);
     const viewSwitchOk = tabs
       ? true
-      : await main.evaluate(`[...document.querySelectorAll(".nav-btn.active")].some((b) => (b.title || "").toLowerCase() === ${JSON.stringify(view)})`);
+      : await main.evaluate(`document.querySelector("#topbar .topbar-title")?.textContent?.toLowerCase().includes(${JSON.stringify(view)}) || [...document.querySelectorAll(".nav-btn.active")].some((b) => (b.title || "").toLowerCase() === ${JSON.stringify(view)})`);
     if (!viewSwitchOk) console.log("    view activation failed for " + view);
-    const reportCheck = (label, result, extraFailures = 0) => {
+    const reportCheck = async (label, result, extraFailures = 0) => {
       const bad = result.unnamed.length + result.placeholderOnly.length + result.dupIds.length + result.contrastFailureCount + extraFailures;
       checks += 1;
       failures += bad;
       console.log("  " + label + " interactive=" + result.interactive + " unnamed=" + result.unnamed.length + " placeholderOnly=" + result.placeholderOnly.length + " dupIds=" + result.dupIds.length + " contrastFailures=" + result.contrastFailureCount + (extraFailures ? " structuralFailures=" + extraFailures : "") + (bad ? " " + JSON.stringify(result) : ""));
+      const axe = await main.evaluate(axeExpression);
+      checks += 1;
+      failures += axe.violations.length;
+      console.log("  " + label + ":axe violations=" + axe.violations.length + (axe.violations.length ? " " + JSON.stringify(axe.violations) : ""));
     };
     if (tabs) {
       for (const tab of tabs) {
@@ -275,13 +293,13 @@ for (const theme of themes) {
         await sleep(tab === "Models" ? 1400 : 350);
         const activeTab = await main.evaluate(`document.querySelector(".settings-tab.active")?.textContent?.trim() || ""`);
         const tabFailures = tabClicked && activeTab === tab ? 0 : 1;
-        reportCheck(view + ":" + tab, await main.evaluate(auditExpression()), tabFailures);
+        await reportCheck(view + ":" + tab, await main.evaluate(auditExpression()), tabFailures);
         if (tabFailures) console.log("    tab activation failed: clicked=" + tabClicked + " active=" + JSON.stringify(activeTab));
         if (tab === "General") {
           const saved = await main.evaluate(`(() => { const btn = [...document.querySelectorAll(".settings-content button")].find((b) => /^(Save|Guardar)$/i.test((b.textContent || "").trim())); btn?.click(); return !!btn; })()`);
           await sleep(500);
           const toastAudit = await main.evaluate(auditExpression());
-          reportCheck(view + ":General+toast", toastAudit, saved && toastAudit.toasts > 0 ? 0 : 1);
+          await reportCheck(view + ":General+toast", toastAudit, saved && toastAudit.toasts > 0 ? 0 : 1);
         }
         if (tab === "Data & privacy") {
           const opened = await main.evaluate(`(() => { const btn = [...document.querySelectorAll(".settings-content button")].find((b) => /delete all|eliminar todo/i.test((b.textContent || "").trim())); if (!btn) return false; btn.focus(); btn.click(); return true; })()`);
@@ -289,7 +307,7 @@ for (const theme of themes) {
           const modalAudit = await main.evaluate(auditExpression());
           const meta = await main.evaluate(`(() => { const modal = document.querySelector(".modal"); const active = document.activeElement; return { present: !!modal, role: modal?.getAttribute("role"), ariaModal: modal?.getAttribute("aria-modal"), focusInModal: !!(modal && active && modal.contains(active)) }; })()`);
           const structural = opened && meta.present && meta.role === "dialog" && meta.ariaModal === "true" && meta.focusInModal ? 0 : 1;
-          reportCheck(view + ":Data+delete-modal", modalAudit, structural + (modalAudit.modals > 0 ? 0 : 1));
+          await reportCheck(view + ":Data+delete-modal", modalAudit, structural + (modalAudit.modals > 0 ? 0 : 1));
           await main.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
           await main.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
           await sleep(350);
@@ -305,7 +323,7 @@ for (const theme of themes) {
         }
       }
     } else {
-      reportCheck(view, await main.evaluate(auditExpression()), viewSwitchOk ? 0 : 1);
+      await reportCheck(view, await main.evaluate(auditExpression()), viewSwitchOk ? 0 : 1);
       if (view === "chat") {
         await main.evaluate(`(() => {
           const holder = document.querySelector("#messages-inner") || document.body;
@@ -316,7 +334,7 @@ for (const theme of themes) {
           return true;
         })()`);
         await sleep(150);
-        reportCheck(view + "+markdown-code", await main.evaluate(auditExpression()), viewSwitchOk ? 0 : 1);
+        await reportCheck(view + "+markdown-code", await main.evaluate(auditExpression()), viewSwitchOk ? 0 : 1);
         await main.evaluate(`(() => { document.querySelector("#a11y-markdown-fixture")?.remove(); return true; })()`);
       }
     }

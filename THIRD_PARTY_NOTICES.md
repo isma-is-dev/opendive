@@ -78,6 +78,13 @@ Freefall source files are copied verbatim):
 - double-Esc kill switch within one second in the main/overlay windows
   (`apps/desktop`); a global OS keyboard hook is not implemented yet.
 
+## Accessibility audit tool
+
+- **axe-core 4.10.2** (Deque Systems, Mozilla Public License 2.0) is vendored
+  unmodified at `apps/desktop/scripts/vendor/axe.min.js` for the reproducible
+  WCAG audit script `apps/desktop/scripts/a11y-audit.mjs`. It is a development
+  tool only and is not bundled in the application binaries.
+
 ## Trademarks and independence
 
 OpenDive is an independent community project. It is not affiliated with,

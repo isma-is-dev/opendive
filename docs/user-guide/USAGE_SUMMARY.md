@@ -14,6 +14,17 @@ Spanish summary follows at the end.
 - The interface uses a quiet neutral dark theme (light, dark, high-contrast
   and reduced-motion options are in Settings -> Accessibility), with file,
   microphone, model and send/stop controls in a single composer bar.
+- **One surface:** there is no separate Chat/Live/Guide/Code mode switch in the
+  sidebar. Action requests such as "abre infojobs", "metete en infojobs" or
+  "¿Qué ventanas tengo abiertas?" are routed automatically to the desktop agent
+  (deterministic intents first, then the tool-calling planner); ordinary
+  questions stay in streaming chat. If no tool-capable model is available the
+  request falls back to an honest chat reply instead of refusing to act.
+  Website names such as infojobs, google, youtube, github and linkedin open
+  their canonical URL in the default browser. The optional Guide Mode and Code
+  Mode panels remain available from **Settings -> General -> Tools**, and the
+  minimal orb remains available from the brand button, tray or
+  `Ctrl+Shift+M`.
 
 ## 2. Providers: OpenCode local service
 

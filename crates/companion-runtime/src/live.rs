@@ -388,6 +388,11 @@ impl Companion {
                 None,
                 format!("Opened application '{name}'."),
             )),
+            DirectIntent::OpenWebsite { url } => Ok((
+                Action::OpenPath { path: url.clone() },
+                None,
+                format!("Opened website '{url}'."),
+            )),
             DirectIntent::OpenKnownFolder { folder } => {
                 let home = home.ok_or_else(|| "home directory is unknown".to_string())?;
                 let path = home.join(folder.subdir());

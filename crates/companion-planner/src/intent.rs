@@ -59,6 +59,10 @@ pub enum DirectIntent {
     OpenApplication {
         name: String,
     },
+    /// Open a known website or explicit URL in the default browser.
+    OpenWebsite {
+        url: String,
+    },
     OpenKnownFolder {
         folder: KnownFolder,
     },
@@ -95,6 +99,7 @@ impl DirectIntent {
     pub fn label(&self) -> &'static str {
         match self {
             Self::OpenApplication { .. } => "open_application",
+            Self::OpenWebsite { .. } => "open_website",
             Self::OpenKnownFolder { .. } => "open_known_folder",
             Self::SearchFiles { .. } => "search_files",
             Self::ListWindows => "list_windows",
@@ -109,6 +114,126 @@ impl DirectIntent {
             Self::MovePointer { .. } => "move_pointer",
         }
     }
+}
+
+/// Heuristic used by voice/chat front doors to decide whether an utterance is
+/// a desktop action that should run through the Live agent instead of plain
+/// chat. Deterministic intents always count; otherwise common imperative verbs
+/// or screen-state questions do.
+pub fn is_desktop_action_request(text: &str) -> bool {
+    if IntentRouter::parse(text).is_some() {
+        return true;
+    }
+    let folded = normalize_utterance(text);
+    if folded.is_empty() {
+        return false;
+    }
+    const ACTION_VERBS: &[&str] = &[
+        "abre",
+        "abreme",
+        "abrir",
+        "open",
+        "launch",
+        "inicia",
+        "arranca",
+        "cierra",
+        "close",
+        "ve a",
+        "ve al",
+        "vete a",
+        "entra",
+        "metete",
+        "navega",
+        "ir a",
+        "busca",
+        "buscame",
+        "buscar",
+        "search",
+        "find",
+        "localiza",
+        "encuentra",
+        "enfoca",
+        "focus",
+        "mueve",
+        "move",
+        "maximiza",
+        "minimiza",
+        "redimensiona",
+        "resize",
+        "cambia el tamano",
+        "lee",
+        "read",
+        "lista",
+        "list",
+        "escribe",
+        "write",
+        "type",
+        "haz clic",
+        "haz click",
+        "click",
+        "pulsa",
+        "press",
+        "arrastra",
+        "drag",
+        "desplaza",
+        "scroll",
+        "selecciona",
+        "select",
+        "copia",
+        "copy",
+        "pega",
+        "paste",
+        "guarda",
+        "save",
+        "crea",
+        "create",
+        "borra",
+        "elimina",
+        "delete",
+        "ejecuta",
+        "run",
+        "organiza",
+        "descarga",
+        "download",
+        "reproduce",
+        "play",
+        "pausa",
+        "pause",
+        "sube el volumen",
+        "baja el volumen",
+        "silencia",
+        "mute",
+        "toma una captura",
+        "screenshot",
+        "quita",
+        "pon",
+        "agrega",
+        "anade",
+    ];
+    if ACTION_VERBS
+        .iter()
+        .any(|verb| folded == *verb || folded.starts_with(&format!("{verb} ")))
+    {
+        return true;
+    }
+    const SCREEN_QUERIES: &[&str] = &[
+        "que ventanas tengo",
+        "que ventanas hay",
+        "what windows",
+        "lee la pantalla",
+        "lee lo que aparece en pantalla",
+        "read the screen",
+        "read screen",
+        "portapapeles",
+        "clipboard",
+        "cuanta memoria",
+        "system info",
+        "que procesos",
+        "lista los procesos",
+        "list processes",
+        "list running processes",
+    ];
+    SCREEN_QUERIES.iter().any(|p| folded.contains(p))
 }
 
 pub struct IntentRouter;
@@ -238,6 +363,17 @@ impl IntentRouter {
             let rest = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
             if let Some(folder) = KnownFolder::from_alias(rest) {
                 return Some(DirectIntent::OpenKnownFolder { folder });
+            }
+        }
+
+        // --- Open website (known site aliases or explicit URL) ----------
+        if let Some(caps) = re_open_site().captures(&clean) {
+            let target = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+            let target = strip_politeness(target);
+            if !target.is_empty() && !target.contains(" y ") && !target.contains(" and ") {
+                if let Some(url) = resolve_website(target) {
+                    return Some(DirectIntent::OpenWebsite { url });
+                }
             }
         }
 
@@ -386,6 +522,65 @@ fn known_app_alias(target: &str) -> Option<&'static str> {
     }
 }
 
+/// Known websites that users commonly ask to open by bare name. Returns the
+/// canonical URL; unknown names fall through to application launch.
+fn known_website_alias(folded: &str) -> Option<&'static str> {
+    let key = folded
+        .trim()
+        .trim_start_matches("www.")
+        .trim_end_matches('/');
+    match key {
+        "infojobs" | "infojobs.net" | "infojobs.es" | "info jobs" => {
+            Some("https://www.infojobs.net/")
+        }
+        "google" | "google.com" | "google.es" => Some("https://www.google.com/"),
+        "youtube" | "youtube.com" => Some("https://www.youtube.com/"),
+        "github" | "github.com" => Some("https://github.com/"),
+        "linkedin" | "linkedin.com" => Some("https://www.linkedin.com/"),
+        "gmail" | "gmail.com" => Some("https://mail.google.com/"),
+        "outlook" | "outlook.com" | "hotmail" => Some("https://outlook.live.com/mail/"),
+        "instagram" | "instagram.com" => Some("https://www.instagram.com/"),
+        "facebook" | "facebook.com" => Some("https://www.facebook.com/"),
+        "whatsapp" | "whatsapp web" => Some("https://web.whatsapp.com/"),
+        "amazon" | "amazon.es" | "amazon.com" => Some("https://www.amazon.es/"),
+        "wikipedia" | "wikipedia.org" => Some("https://es.wikipedia.org/"),
+        "stackoverflow" | "stackoverflow.com" => Some("https://stackoverflow.com/"),
+        "chatgpt" | "chatgpt.com" => Some("https://chatgpt.com/"),
+        "opencode" | "opencode.ai" => Some("https://opencode.ai/"),
+        "mercadolibre" | "mercadolibre.es" => Some("https://www.mercadolibre.es/"),
+        "idealista" | "idealista.com" => Some("https://www.idealista.com/"),
+        "milanuncios" | "milanuncios.com" => Some("https://www.milanuncios.com/"),
+        "x" | "twitter" | "twitter.com" | "x.com" => Some("https://x.com/"),
+        _ => None,
+    }
+}
+
+/// Resolve a website target from a known alias or an explicit URL/domain.
+fn resolve_website(target: &str) -> Option<String> {
+    let raw = target.trim();
+    let lower = raw.to_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Some(raw.to_string());
+    }
+    let folded = normalize_utterance(raw);
+    if let Some(url) = known_website_alias(&folded) {
+        return Some(url.to_string());
+    }
+    if !raw.contains(' ') && raw.contains('.') {
+        let domain = folded.trim_start_matches("www.");
+        let tld = domain.rsplit('.').next().unwrap_or("");
+        if tld.len() >= 2
+            && tld.chars().all(|c| c.is_ascii_alphabetic())
+            && domain
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        {
+            return Some(format!("https://{domain}/"));
+        }
+    }
+    None
+}
+
 /// Reject multi-step sentences ("abre el último documento que estaba
 /// editando") from being mistaken for application launches.
 fn looks_like_simple_app_name(target: &str) -> bool {
@@ -502,6 +697,16 @@ fn re_open_folder_en() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^open\s+(?:the\s+|my\s+)?(.+?)\s+folder$").expect("valid regex"))
 }
 
+fn re_open_site() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^(?:abre(?:me)?|abrir|open|ve(?:te)?\s+a(?:l)?|entra(?:r)?(?:\s+(?:en|a))?|m[eé]tete(?:\s+en)?|navega(?:\s+a)?|ir\s+a)\s+(?:(?:la|el|the)\s+)?(?:(?:p[aá]gina|pagina|web|sitio|website|site)\s+(?:web\s+)?(?:de\s+|del\s+|of\s+)?)?(.+)$",
+        )
+        .expect("valid regex")
+    })
+}
+
 fn re_open_app() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -601,6 +806,46 @@ mod tests {
                 folder: KnownFolder::Downloads
             })
         );
+    }
+
+    #[test]
+    fn opens_known_websites_and_urls_without_launching_unknown_exes() {
+        assert_eq!(
+            IntentRouter::parse("abre infojobs"),
+            Some(DirectIntent::OpenWebsite {
+                url: "https://www.infojobs.net/".into()
+            })
+        );
+        assert_eq!(
+            IntentRouter::parse("metete en infojobs"),
+            Some(DirectIntent::OpenWebsite {
+                url: "https://www.infojobs.net/".into()
+            })
+        );
+        assert_eq!(
+            IntentRouter::parse("entra en la web de youtube"),
+            Some(DirectIntent::OpenWebsite {
+                url: "https://www.youtube.com/".into()
+            })
+        );
+        assert_eq!(
+            IntentRouter::parse("abre la página de google"),
+            Some(DirectIntent::OpenWebsite {
+                url: "https://www.google.com/".into()
+            })
+        );
+        assert_eq!(
+            IntentRouter::parse("open https://example.com/docs"),
+            Some(DirectIntent::OpenWebsite {
+                url: "https://example.com/docs".into()
+            })
+        );
+        assert_eq!(IntentRouter::parse("abre infojobs y busca ofertas"), None);
+        assert!(is_desktop_action_request("abre infojobs y busca ofertas"));
+        assert!(is_desktop_action_request("metete en infojobs"));
+        assert!(is_desktop_action_request("¿Qué ventanas tengo abiertas?"));
+        assert!(!is_desktop_action_request("¿Qué es Rust?"));
+        assert!(!is_desktop_action_request("hola"));
     }
 
     #[test]

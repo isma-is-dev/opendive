@@ -16,5 +16,5 @@ pub use agent::{
     PlannerConfig, TaskRunOutcome,
 };
 pub use guide::{GuideEngine, GuideStepSpec, GuideTarget};
-pub use intent::{DirectIntent, IntentRouter};
+pub use intent::{is_desktop_action_request, DirectIntent, IntentRouter};
 pub use tools::{parse_tool_call, tool_specs, ToolCallOutcome};

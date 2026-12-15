@@ -447,6 +447,27 @@ async fn deterministic_live_intents_run_without_calling_a_model() {
     .expect("task finished");
     assert!(h.platform.opened_apps().iter().any(|a| a == "notepad"));
     assert_eq!(h.llm.request_count(), 0);
+
+    // Website aliases open a URL (never ShellExecute on a bare word like
+    // "infojobs", which failed with Win32 error 2 in Live Mode).
+    let mut rx = h.companion.events().subscribe();
+    let started = h
+        .companion
+        .start_live(None, "metete en infojobs".into())
+        .await
+        .unwrap();
+    assert!(started.direct);
+    wait_for(&mut rx, 5_000, |ev| {
+        matches!(ev, CompanionEvent::TaskFinished { .. })
+    })
+    .await
+    .expect("task finished");
+    assert!(h
+        .platform
+        .opened_apps()
+        .iter()
+        .any(|a| a == "path:https://www.infojobs.net/"));
+    assert_eq!(h.llm.request_count(), 0);
 }
 
 #[tokio::test]

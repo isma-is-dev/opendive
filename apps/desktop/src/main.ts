@@ -2,6 +2,7 @@ import "./styles.css";
 import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
+import { looksLikeDesktopAction } from "./desktopIntent";
 import {
   clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
   isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
@@ -621,6 +622,7 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
       if (task) { task.state = ev.state; task.updatedAtUnixMs = Date.now(); }
       pushLiveLog({ id: `state-${Date.now()}`, kind: "state", text: `${stateLabel(ev.state)} — ${ev.detail}`, time: Date.now() });
       if (state.view === "live") renderView();
+      if (state.view === "chat") state.composerCtl?.update();
       break;
     }
     case "task_action_proposed": {
@@ -639,11 +641,15 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
       if (task) task.state = ev.state;
       pushLiveLog({ id: `fin-${Date.now()}`, kind: "info", text: `${stateLabel(ev.state)} — ${ev.summary}`, ok: ev.state === "completed", time: Date.now() });
       await refreshSessions();
-      // If the live task ran in the active chat session, show its assistant message.
+      // If the desktop task ran in the active chat session, show its assistant message.
       if (state.snapshot?.session && state.liveSessionId === state.snapshot.session.id) {
         await loadSession(state.snapshot.session.id, false);
       }
       if (state.view === "live") renderView();
+      if (state.view === "chat") {
+        state.composerCtl?.update();
+        await renderMessages();
+      }
       break;
     }
     case "voice": await handleVoiceEvent(ev.event as any); break;
@@ -765,9 +771,6 @@ async function renderSidebar(): Promise<void> {
     ),
     h("nav", { class: "nav", "aria-label": "Main" },
       navBtn("chat", "chat", t("chat")),
-      navBtn("live", "live", t("live")),
-      navBtn("guide", "guide", t("guide")),
-      navBtn("code", "code", t("code")),
     ),
     h("div", { class: "sessions", "aria-label": t("sessions") || "Sessions" }),
     h("div", { class: "sidebar-foot" },
@@ -823,20 +826,19 @@ function renderSessionList(): void {
   }
   for (const s of state.sessions) {
     const active = state.snapshot?.session?.id === s.id && state.view === "chat";
-    const item = h("div", { class: `session-item${active ? " active" : ""}`, role: "button", tabindex: "0",
-      onclick: () => void openSession(s.id),
-      onkeydown: (ev: KeyboardEvent) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); void openSession(s.id); } },
-    },
-      h("div", { class: "row" },
-        s.pinned ? h("span", { class: "faint", title: "Pinned" }, "★") : null,
-        h("span", { class: "title" }, s.title || t("newChat")),
-        h("button", { class: "session-del", title: t("deleteAll"), "aria-label": t("deleteAll"), onclick: (ev: Event) => { ev.stopPropagation(); void deleteSession(s.id); } }, icon("close", "icon icon-sm")),
+    const item = h("div", { class: `session-item${active ? " active" : ""}` },
+      h("button", { class: "session-open", type: "button", onclick: () => void openSession(s.id) },
+        h("span", { class: "row" },
+          s.pinned ? h("span", { class: "faint", title: "Pinned" }, "★") : null,
+          h("span", { class: "title" }, s.title || t("newChat")),
+        ),
+        h("span", { class: "meta" },
+          s.ephemeral ? h("span", { class: "badge badge-accent" }, t("ephemeral")) : null,
+          state.snapshot?.session?.id === s.id && s.id === state.liveSessionId ? h("span", { class: "badge" }, t("live")) : null,
+          h("span", {}, formatTime(s.updatedAtUnixMs)),
+        ),
       ),
-      h("div", { class: "meta" },
-        s.ephemeral ? h("span", { class: "badge badge-accent" }, t("ephemeral")) : null,
-        state.snapshot?.session?.id === s.id && s.id === state.liveSessionId ? h("span", { class: "badge" }, t("live")) : null,
-        h("span", {}, formatTime(s.updatedAtUnixMs)),
-      ),
+      h("button", { class: "session-del", type: "button", title: t("deleteAll"), "aria-label": t("deleteAll"), onclick: (ev: Event) => { ev.stopPropagation(); void deleteSession(s.id); } }, icon("close", "icon icon-sm")),
     );
     container.append(item);
   }
@@ -999,6 +1001,14 @@ function renderChatView(): HTMLElement {
   function streamingHere(): boolean {
     return Boolean(state.streaming && snap.session?.id && state.streaming.sessionId === snap.session.id);
   }
+  function activeTaskForSession(): T.TaskInfo | null {
+    const sid = snap.session?.id;
+    if (!sid) return null;
+    return Object.values(state.tasks).find((task) => task.sessionId === sid && !["completed", "failed", "cancelled"].includes(task.state)) ?? null;
+  }
+  function taskRunningHere(): boolean {
+    return Boolean(activeTaskForSession());
+  }
   function updateChrome(): void {
     if (!micBtn || !sendBtn) return;
     updateVoiceButtons();
@@ -1020,12 +1030,20 @@ function renderChatView(): HTMLElement {
       dictationEl.replaceChildren();
     }
     const streaming = streamingHere();
-    sendBtn.classList.toggle("stop", streaming);
-    sendBtn.replaceChildren(icon(streaming ? "stop" : "send"));
-    const sendLabel = streaming ? t("stopTitle") : t("send");
+    const task = activeTaskForSession();
+    const stopping = streaming || Boolean(task);
+    sendBtn.classList.toggle("stop", stopping);
+    sendBtn.replaceChildren(icon(stopping ? "stop" : "send"));
+    const sendLabel = stopping ? t("stopTitle") : t("send");
     sendBtn.title = sendLabel;
     sendBtn.setAttribute("aria-label", sendLabel);
-    sendBtn.disabled = sending ? true : streaming ? false : (!textarea.value.trim() && getPendingAttachments().length === 0);
+    sendBtn.disabled = sending ? true : stopping ? false : (!textarea.value.trim() && getPendingAttachments().length === 0);
+    const status = $("#composer-status");
+    if (status) {
+      status.textContent = task
+        ? `${stateLabel(task.state)} — ${task.objective}`
+        : (snap.session?.ephemeral ? t("ephemeralHint") : "");
+    }
   }
 
   textarea = h("textarea", {
@@ -1033,7 +1051,7 @@ function renderChatView(): HTMLElement {
     onkeydown: (ev: KeyboardEvent) => {
       if (isSendEnter(ev.key, ev.shiftKey, ev.isComposing)) {
         ev.preventDefault();
-        if (streamingHere()) return;
+        if (streamingHere() || taskRunningHere()) return;
         void submit();
       }
     },
@@ -1101,6 +1119,10 @@ function renderChatView(): HTMLElement {
     ));
   }
   async function onSendClick(): Promise<void> {
+    if (taskRunningHere()) {
+      try { await api.cancelLive(); } catch (err) { toast(errorMessage(err), "error"); }
+      return;
+    }
     if (streamingHere()) {
       const sid = snap.session?.id;
       if (sid) {
@@ -1118,6 +1140,30 @@ function renderChatView(): HTMLElement {
     sending = true;
     updateChrome();
     try {
+      // One surface: action requests go straight to the desktop agent (dedicated
+      // deterministic intents or the tool-calling planner); questions stay in
+      // streaming chat. If Live cannot run (no tool-capable model), fall back
+      // to chat instead of refusing.
+      if (!attachments.length && looksLikeDesktopAction(text)) {
+        try {
+          const started = await api.startLive(text, snap.session?.id ?? null);
+          state.liveSessionId = started.task.sessionId;
+          state.tasks[started.task.id] = started.task;
+          state.liveLog = [];
+          state.livePreview = null;
+          if (state.dictation.active) { void api.dictationCancel().catch(() => {}); resetDictation(); }
+          textarea.value = "";
+          autoGrow(textarea);
+          state.pendingAttachments = [];
+          renderAttachmentChips();
+          await loadSession(started.task.sessionId, false);
+          await refreshSessions();
+          state.composerCtl?.update();
+          return;
+        } catch (liveErr) {
+          console.warn("Desktop agent unavailable, falling back to chat:", liveErr);
+        }
+      }
       const response = await api.sendChat({
         sessionId: snap.session?.id ?? null,
         content: text,
@@ -1134,6 +1180,7 @@ function renderChatView(): HTMLElement {
         await loadSession(response.sessionId, false);
       }
       await refreshSessions();
+      state.composerCtl?.update();
     } catch (err) {
       toast(errorMessage(err), "error");
     } finally {
@@ -1639,6 +1686,16 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
       ),
       h("div", { class: "muted", style: "font-size:0.9em" }, `Backend: ${state.snapshot!.settings.platform.platform} · ${state.snapshot!.settings.platform.backend} — accessibility: ${state.snapshot!.settings.platform.accessibilityTree}, input: ${state.snapshot!.settings.platform.inputInjection}, capture: ${state.snapshot!.settings.platform.screenCapture}`),
     ),
+    h("div", { class: "panel" },
+      h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, getLang() === "es" ? "Herramientas" : "Tools")),
+      h("p", { class: "muted", style: "margin:0" }, getLang() === "es"
+        ? "El asistente principal ya ejecuta acciones, muestra guías visuales y habla con OpenCode. Paneles avanzados:"
+        : "The main assistant already executes actions, shows visual guides and talks to OpenCode. Advanced panels:"),
+      h("div", { class: "row" },
+        h("button", { class: "btn", id: "open-guide-panel", onclick: () => switchView("guide") }, t("guideTitle")),
+        h("button", { class: "btn", id: "open-code-panel", onclick: () => switchView("code") }, t("codeTitle")),
+      ),
+    ),
   ];
 }
 
@@ -1913,7 +1970,7 @@ function settingsModels(): HTMLElement[] {
     h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("providerModels")), h("span", { class: "spacer" }), h("button", { class: "btn btn-sm", onclick: () => void refreshModelsUI() }, t("discover"))),
     state.models.length === 0
       ? h("div", { class: "empty-line" }, getLang() === "es" ? "Aún no hay modelos descubiertos." : "No models discovered yet.")
-      : h("div", { class: "col", style: "gap:2px; max-height:300px; overflow:auto" }, ...state.models.map((m) =>
+      : h("div", { class: "col", role: "region", "aria-label": getLang() === "es" ? "Modelos disponibles" : "Available models", tabindex: "0", style: "gap:2px; max-height:300px; overflow:auto" }, ...state.models.map((m) =>
         h("div", { class: "row", style: "gap:8px; padding:3px 0; border-bottom:1px solid var(--border-subtle)" },
           h("span", { class: "mono", style: "min-width:240px; user-select:text" }, shortModel(m.reference)),
           h("span", { class: "muted truncate", style: "flex:1" }, m.name),
@@ -2298,11 +2355,25 @@ async function initOverlay(): Promise<void> {
     }
   };
   textarea.addEventListener("input", () => updateOverlayChrome());
+  let overlayLiveTaskId: string | null = null;
   async function submit(): Promise<void> {
     const text = textarea.value.trim();
     if (!text) return;
     sendBtn.disabled = true;
     try {
+      if (looksLikeDesktopAction(text)) {
+        try {
+          const started = await api.startLive(text, state.overlay.sessionId);
+          overlayLiveTaskId = started.task.id;
+          state.overlay.sessionId = started.task.sessionId;
+          state.overlay.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
+          textarea.value = "";
+          renderOverlayMessages();
+          return;
+        } catch (liveErr) {
+          console.warn("Desktop agent unavailable, falling back to chat:", liveErr);
+        }
+      }
       const res = await api.sendChat({ sessionId: state.overlay.sessionId, content: text, model: modelSel.value || null, ephemeral: false });
       state.overlay.sessionId = res.sessionId;
       state.overlay.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
@@ -2360,6 +2431,12 @@ async function initOverlay(): Promise<void> {
       openConfirmation(ev.request as T.ConfirmationRequest);
     } else if (ev.type === "confirmation_resolved") {
       if (state.confirmation?.id === ev.id) { closeModal(); state.confirmation = null; }
+    } else if (ev.type === "task_finished" && overlayLiveTaskId && ev.taskId === overlayLiveTaskId) {
+      overlayLiveTaskId = null;
+      const summary = String(ev.summary || (ev.state === "completed" ? "Done." : "Task failed."));
+      state.overlay.messages.push({ id: crypto.randomUUID(), role: "assistant", content: summary, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
+      renderOverlayMessages();
+      updateOverlayChrome();
     } else if (ev.type === "voice") {
       void handleVoiceEvent(ev.event);
     } else if (ev.type === "emergency_stop") {

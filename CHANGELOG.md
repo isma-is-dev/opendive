@@ -12,7 +12,22 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
   models. Each request creates a temporary session **bound to the requested
   model** (including variants such as `#max`) with **all OpenCode-native tools
   denied**, bridges OpenDive planner tools through a strict JSON protocol,
-  streams deltas and deletes the session afterwards.
+  streams deltas and deletes the session afterwards. Adds a fallback parser
+  for DSML/XML `<function=...><parameter=...>` tool calls and strips leaked
+  `<tool_result>` markup so raw tool syntax never reaches users or planner
+  summaries.
+- **Single assistant surface:** the sidebar exposes only Chat; action requests
+  typed or spoken ("abre infojobs", "metete en infojobs", "¿Qué ventanas tengo
+  abiertas?") are routed to the desktop agent (deterministic intents first,
+  then the tool-calling planner) while questions stay in streaming chat. Guide
+  Mode and Code Mode panels remain under Settings → General → Tools. Website
+  aliases (infojobs, google, youtube, github, linkedin, ...) and explicit
+  URLs map to `DirectIntent::OpenWebsite` → `OpenPath` instead of launching a
+  bare executable name.
+- **Vendored axe-core 4.10.2 accessibility audit:** `npm run a11y:audit` now
+  runs axe WCAG 2 A/AA + 2.1 A/AA alongside the custom DOM/contrast checks in
+  all three themes (81 checks, 0 failures on the release build); license noted
+  in `THIRD_PARTY_NOTICES.md`.
 - **Live HUD overlays** per monitor (transparent, click-through, always-on-top,
   preloaded): visible agent cursor that glides to actions, click/arrival
   ripples, dashed drag trails, action caption with ✓/✗ result, multi-monitor
@@ -214,6 +229,20 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
 
 ### Fixed
 
+- Chat no longer refuses desktop requests ("No puedo manejar tu navegador desde
+  este modo"): action requests route to the Live agent, `CHAT_SYSTEM_PROMPT`
+  no longer tells the model to redirect to Live/Guide Mode, and non-companion
+  voice action requests also run through the desktop agent.
+- "abre infojobs" / "metete en infojobs" no longer fail with
+  `ShellExecuteW failed for 'infojobs' (code 2, Win32 error 2)`; known website
+  aliases and URLs open through `open_path`.
+- Live planner models that emitted DeepSeek/DSML XML tool calls
+  (`<tool_call><function=open_path>...</function></tool_call>`) no longer show
+  a false "Completed" summary with raw XML/`<tool_result>` markup; the calls
+  are parsed and executed, and leaked markup is stripped.
+- Session rows no longer nest an interactive delete button inside a
+  `role="button"` container (axe `nested-interactive`), and the Settings →
+  Models scrollable list is focusable (axe `scrollable-region-focusable`).
 - Event JSON fields are camelCase (`rename_all_fields = "camelCase"`), fixing
   frontend handling of streaming, task, confirmation, voice and OpenCode
   events that previously used snake_case on the wire.

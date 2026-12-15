@@ -506,6 +506,43 @@ impl Companion {
             }
         };
         let mut rx = self.events.subscribe();
+        // Spoken action requests ("abre infojobs", "metete en infojobs",
+        // "lee la pantalla"...) run through the same desktop agent as the main
+        // assistant instead of producing a chat reply that refuses to act.
+        if companion_planner::is_desktop_action_request(text) {
+            if let Ok(info) = self
+                .start_live(Some(session_id.clone()), text.to_string())
+                .await
+            {
+                let task_id = info.task.id;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+                loop {
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        self.events.publish_voice(VoiceEvent::Error {
+                            message: "timed out waiting for desktop task".into(),
+                        });
+                        return Ok(None);
+                    }
+                    match tokio::time::timeout(remaining, rx.recv()).await {
+                        Err(_) => continue,
+                        Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                        Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                            return Ok(None)
+                        }
+                        Ok(Ok(envelope)) => match envelope.event {
+                            CompanionEvent::TaskFinished {
+                                task_id: finished,
+                                summary,
+                                ..
+                            } if finished == task_id => return Ok(Some(summary)),
+                            CompanionEvent::EmergencyStop { active: true, .. } => return Ok(None),
+                            _ => {}
+                        },
+                    }
+                }
+            }
+        }
         let response = self
             .send_chat(ChatSendRequest {
                 session_id: Some(session_id.clone()),

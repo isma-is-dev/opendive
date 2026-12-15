@@ -5,9 +5,10 @@
 //! adapter creates a temporary session per chat completion, sends one prompt
 //! with the configured model (including free `opencode` models and variants
 //! such as `#max`), forwards `session.text.delta` events as [`StreamEvent`]s and
-//! deletes the temporary session afterwards. Tools are not bridged: models
-//! exposed through this provider report `tool_calling = false` so Live Mode's
-//! router does not pick them for our action tools.
+//! deletes the temporary session afterwards. Tools are bridged with a strict
+//! JSON text protocol in the flattened prompt (see `build_tool_protocol`),
+//! with a fallback parser for DeepSeek/DSML-style XML tool calls and cleanup
+//! of leaked `<tool_result>` markup.
 
 use std::time::Duration;
 
@@ -217,7 +218,7 @@ struct ParsedToolCall {
 /// the model answers with a single strict JSON object instead.
 fn build_tool_protocol(tools: &[companion_models::ToolSpec]) -> String {
     let mut out = String::from(
-        "TOOL CALL PROTOCOL (desktop control tools):\nYou can use tools to observe and operate the user's desktop. To call a tool, reply with ONLY one JSON object and nothing else, in exactly this shape:\n{\"tool\":\"<tool_name>\",\"arguments\":{...}}\nNo markdown, no code fences and no prose before or after the JSON. Call at most one tool per reply. Never invent tool results: after you receive a tool result, decide the next step from it. If no tool is needed, reply with plain text only (no JSON).\nAvailable tools (name: description — JSON Schema of arguments):\n",
+        "TOOL CALL PROTOCOL (desktop control tools):\nYou can use tools to observe and operate the user's desktop. To call a tool, reply with ONLY one JSON object and nothing else, in exactly this shape:\n{\"tool\":\"<tool_name>\",\"arguments\":{...}}\nNo markdown, no code fences and no prose before or after the JSON. Call at most one tool per reply. IMPORTANT: never use XML, DSML, <tool_call>, <function=...>, <parameter=...> or any native tool-call syntax; the ONLY accepted format is the JSON object above. Never write <tool_result> yourself: real tool results are delivered to you by the host after the call executes. If no tool is needed, reply with plain text only (no JSON).\nAvailable tools (name: description — JSON Schema of arguments):\n",
     );
     for spec in tools {
         let schema = serde_json::to_string(&spec.parameters).unwrap_or_else(|_| "{}".into());
@@ -342,11 +343,154 @@ fn balanced_json_slices(text: &str) -> Vec<&str> {
     out
 }
 
+/// Remove `<tool_result>...</tool_result>` blocks that models sometimes
+/// hallucinate or echo from native tool-calling transcripts.
+fn strip_tool_results(text: &str) -> String {
+    let mut out = text.to_string();
+    while let Some(start) = out.find("<tool_result>") {
+        if let Some(rel_end) = out[start..].find("</tool_result>") {
+            let end = start + rel_end + "</tool_result>".len();
+            out.replace_range(start..end, "");
+        } else {
+            out.truncate(start);
+            break;
+        }
+    }
+    out
+}
+
+/// Remove all DSML / XML tool-call markup from model prose so raw tags never
+/// reach the user or the planner summary.
+fn strip_tool_markup(text: &str) -> String {
+    let mut out = strip_tool_results(text);
+    for (open, close) in [
+        ("<tool_call>", "</tool_call>"),
+        ("<function=", "</function>"),
+        ("<function ", "</function>"),
+    ] {
+        while let Some(start) = out.find(open) {
+            if let Some(rel_end) = out[start..].find(close) {
+                let end = start + rel_end + close.len();
+                out.replace_range(start..end, "");
+            } else {
+                out.truncate(start);
+                break;
+            }
+        }
+    }
+    for tag in [
+        "<tool_call>",
+        "</tool_call>",
+        "</tool_result>",
+        "<tool_result>",
+        "</function>",
+    ] {
+        out = out.replace(tag, "");
+    }
+    out.trim().to_string()
+}
+
+fn parse_dsml_parameters(body: &str) -> Value {
+    let mut map = serde_json::Map::new();
+    let mut rest = body;
+    while let Some(pos) = rest.find("<parameter") {
+        let after = &rest[pos + "<parameter".len()..];
+        let Some(gt) = after.find('>') else { break };
+        let header = after[..gt].trim();
+        let key = if let Some(rest) = header.strip_prefix('=') {
+            rest.trim().trim_matches(['"', '\'']).to_string()
+        } else if let Some(idx) = header.find("name=") {
+            header[idx + 5..]
+                .trim()
+                .trim_start_matches(['"', '\''])
+                .split(['"', '\'', ' ', '\t', '\n', '\r'])
+                .next()
+                .unwrap_or("")
+                .to_string()
+        } else {
+            String::new()
+        };
+        let val_start = pos + "<parameter".len() + gt + 1;
+        let Some(rel_end) = rest[val_start..].find("</parameter>") else {
+            break;
+        };
+        let raw_val = rest[val_start..val_start + rel_end].trim();
+        if !key.is_empty() {
+            let looks_structured = raw_val.starts_with('{')
+                || raw_val.starts_with('[')
+                || raw_val == "true"
+                || raw_val == "false"
+                || raw_val.parse::<f64>().is_ok();
+            let value = if looks_structured {
+                serde_json::from_str::<Value>(raw_val)
+                    .unwrap_or_else(|_| Value::String(raw_val.to_string()))
+            } else {
+                Value::String(raw_val.to_string())
+            };
+            map.insert(key, value);
+        }
+        rest = &rest[val_start + rel_end + "</parameter>".len()..];
+    }
+    if map.is_empty() {
+        let trimmed = body.trim();
+        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
+            return Value::Object(obj);
+        }
+    }
+    Value::Object(map)
+}
+
+/// Fallback parser for DeepSeek/DSML-style XML tool calls, e.g.
+/// `<tool_call><function=open_path><parameter=path>https://...</parameter></function></tool_call>`.
+fn parse_dsml_tool_calls(text: &str) -> Vec<ParsedToolCall> {
+    let mut calls = Vec::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find("<function") {
+        let after = &rest[pos + "<function".len()..];
+        let Some(gt) = after.find('>') else { break };
+        let header = after[..gt].trim();
+        let raw_name = if let Some(name) = header.strip_prefix('=') {
+            name.trim().trim_matches(['"', '\''])
+        } else if let Some(idx) = header.find("name=") {
+            header[idx + 5..]
+                .trim()
+                .trim_start_matches(['"', '\''])
+                .split(['"', '\'', ' ', '\t', '\n', '\r'])
+                .next()
+                .unwrap_or("")
+        } else {
+            ""
+        };
+        let name = raw_name
+            .trim_start_matches("functions.")
+            .trim_start_matches("tools.")
+            .to_string();
+        let body_start = pos + "<function".len() + gt + 1;
+        let Some(rel_end) = rest[body_start..].find("</function>") else {
+            break;
+        };
+        let body = &rest[body_start..body_start + rel_end];
+        if !name.is_empty() {
+            calls.push(ParsedToolCall {
+                name,
+                arguments: parse_dsml_parameters(body),
+            });
+        }
+        rest = &rest[body_start + rel_end + "</function>".len()..];
+    }
+    calls
+}
+
 /// Parse tool calls from buffered model text. Accepts a bare JSON object,
-/// an OpenAI-style `tool_calls` list, a JSON array, or JSON embedded in
-/// prose / code fences.
+/// an OpenAI-style `tool_calls` list, a JSON array, JSON embedded in
+/// prose / code fences, or DSML/XML `<function=...>` calls as a fallback.
 fn parse_tool_calls(text: &str) -> Vec<ParsedToolCall> {
-    let trimmed = text.trim();
+    let dsml = parse_dsml_tool_calls(text);
+    if !dsml.is_empty() {
+        return dsml;
+    }
+    let cleaned = strip_tool_results(text);
+    let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
@@ -377,10 +521,9 @@ async fn emit_buffered(
     }
     let calls = parse_tool_calls(buffered);
     if calls.is_empty() {
-        if !buffered.trim().is_empty() {
-            let _ = tx
-                .send(Ok(StreamEvent::TextDelta(buffered.to_string())))
-                .await;
+        let clean = strip_tool_markup(buffered);
+        if !clean.is_empty() {
+            let _ = tx.send(Ok(StreamEvent::TextDelta(clean))).await;
         }
         return;
     }
@@ -699,6 +842,42 @@ mod tests {
 
         assert!(parse_tool_calls("Just a normal answer with a } brace").is_empty());
         assert!(parse_tool_calls("").is_empty());
+    }
+
+    #[test]
+    fn parses_dsml_xml_tool_calls_as_fallback() {
+        let dsml = "<tool_call>\n<function=open_path>\n<parameter=path>https://www.infojobs.net/</parameter>\n</function>\n</tool_call>";
+        let calls = parse_tool_calls(dsml);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "open_path");
+        assert_eq!(calls[0].arguments["path"], "https://www.infojobs.net/");
+
+        let attributed = "<function name=\"click\"><parameter name=\"x\">10</parameter><parameter name=\"y\">20</parameter></function>";
+        let calls = parse_tool_calls(attributed);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "click");
+        assert_eq!(calls[0].arguments["x"], 10);
+        assert_eq!(calls[0].arguments["y"], 20);
+
+        let escaped = parse_tool_calls(
+            "<tool_call><function=press_keys><parameter=keys>[\"ctrl\",\"c\"]</parameter></function></tool_call>",
+        );
+        assert_eq!(escaped.len(), 1);
+        assert_eq!(escaped[0].arguments["keys"][0], "ctrl");
+    }
+
+    #[test]
+    fn strips_hallucinated_tool_result_and_call_markup() {
+        let mixed = "<tool_call><function=open_path><parameter=path>https://www.infojobs.net/</parameter></function></tool_call><tool_result>{\"error\":{\"message\":\"No tool named open_path\"}}</tool_result>";
+        assert_eq!(parse_tool_calls(mixed).len(), 1);
+        assert_eq!(strip_tool_markup(mixed), "");
+
+        let with_text = "Listo.\n<tool_result>{\"error\":\"boom\"}</tool_result>\nHecho.";
+        assert_eq!(strip_tool_markup(with_text), "Listo.\n\nHecho.");
+
+        let only_result = "<tool_result>{\"ok\":true}</tool_result>";
+        assert!(parse_tool_calls(only_result).is_empty());
+        assert_eq!(strip_tool_markup(only_result), "");
     }
 
     #[test]

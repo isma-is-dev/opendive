@@ -95,10 +95,45 @@ hola-code-muse
   `agent: "plan"`, text `model-check-ok`; session deleted 204.
 - **Result: PASS** (real Go model, real Code Mode UI stream, session cleaned up).
 
+## D6 - Real Windows backend (sandboxed move, confirmation flow)
+
+Run after `f9edbe5` with the real Windows platform backend (not mock), on a
+throwaway sandbox `%TEMP%\opendive-d6-real-sandbox`:
+
+- Setup: `origen\factura.txt` containing `factura de prueba` (18 bytes),
+  empty `destino\`.
+- Objective (live planner with `opencode/opencode-go/muse-ember-1.1-free`):
+  move `factura.txt` from `origen` to `destino`.
+- The planner proposed `move_file`; the policy requested a **specific
+  confirmation** (one-time grant bound to the exact action digest); it was
+  approved once through the confirmation flow.
+- Verified after completion: `destino\factura.txt` exists with the same
+  content `factura de prueba`, and `origen` is empty.
+- **Result: PASS on the real Windows filesystem** (sandbox only; no user files
+  were touched).
+
+## Follow-up verification - unified composer and web aliases
+
+- Deterministic `opendive --mock live "metete en infojobs"` now resolves
+  `DirectIntent::OpenWebsite` and executes `open_path`
+  `https://www.infojobs.net/` without calling a model (no more
+  `ShellExecuteW failed for 'infojobs'`).
+- `opendive --mock live "abre infojobs y busca ofertas"` with the real Go Muse
+  planner proposed `open_path https://www.infojobs.net/` (mock backend opened
+  it) and then honestly reported that the mock browser showed no verifiable
+  offers. The OpenCode provider now also parses DSML/XML `<function=...>`
+  tool calls as a fallback and strips leaked `<tool_result>` markup.
+- Desktop UI (release build, live CDP): sidebar exposes a single **Chat**
+  surface; Settings -> General -> Tools exposes the optional Guide and Code
+  panels. Sending "¿Qué ventanas tengo abiertas?" in Chat executed the
+  deterministic Live task, appended both user and assistant messages in the
+  chat, and showed the real window list.
+
 ## Still pending (honest)
 
-- D6/D7 on a real desktop/VM (above used the deterministic mock platform to
-  avoid touching the user's real Downloads/browser), live planner multi-step
-  latency/quality metrics, and real OSWorld/WindowsAgentArena VM runs.
+- D7 on a real desktop/VM (Firefox is not installed on this machine and the
+  user's active Chrome/Notepad session was not disturbed), live planner
+  multi-step latency/quality metrics, and real OSWorld/WindowsAgentArena VM
+  runs.
 - Anonymous OpenCode free-tier models still return "Free usage limit reached";
   linked OpenCode Go works.
