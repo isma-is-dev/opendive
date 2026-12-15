@@ -1,0 +1,9 @@
+[package]
+name = "companion-windows"
+description = "companion-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

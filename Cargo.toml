@@ -1,0 +1,65 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/companion-protocol",
+  "crates/companion-events",
+  "crates/companion-security",
+  "crates/companion-storage",
+  "crates/companion-task",
+  "crates/companion-models",
+  "crates/companion-opencode",
+  "crates/companion-voice",
+  "crates/companion-perception",
+  "crates/companion-platform",
+  "crates/companion-windows",
+  "crates/companion-macos",
+  "crates/companion-linux",
+  "crates/companion-computer",
+  "crates/companion-plugins",
+  "crates/companion-planner",
+  "crates/companion-runtime",
+  "apps/cli",
+]
+exclude = ["apps/desktop/src-tauri", ".worktrees"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+repository = "https://github.com/isma-is-dev/opencode-companion"
+authors = ["Ismael Martín García and OpenCode Companion contributors"]
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.7"
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+cpal = "0.15"
+dirs = "5"
+eventsource-stream = "0.2"
+futures = "0.3"
+futures-util = "0.3"
+hex = "0.4"
+hound = "3.5"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls"] }
+rodio = "0.17"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+walkdir = "2"
+windows = { version = "0.58" }

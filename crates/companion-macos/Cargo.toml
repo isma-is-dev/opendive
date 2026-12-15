@@ -1,0 +1,9 @@
+[package]
+name = "companion-macos"
+description = "companion-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

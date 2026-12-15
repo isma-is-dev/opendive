@@ -1,0 +1,13 @@
+[package]
+name = "companion-cli"
+description = "Command line interface for OpenCode Companion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "companion"
+path = "src/main.rs"
+
+[dependencies]
