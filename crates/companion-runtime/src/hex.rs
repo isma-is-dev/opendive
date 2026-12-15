@@ -161,6 +161,29 @@ pub fn is_installed() -> bool {
     discover_endpoint().is_some() || installed_version().is_some() || cli_path().is_some()
 }
 
+/// Transcription model selected in Hex's settings (Hex 3.x requires
+/// `?model=<id>` on `POST /transcriptions`). Returns None when unknown.
+pub fn selected_model() -> Option<String> {
+    for dir in support_dirs() {
+        let Ok(text) = std::fs::read_to_string(dir.join("settings.json")) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if let Some(model) = value
+            .get("transcription")
+            .and_then(|t| t.get("model"))
+            .and_then(|m| m.as_str())
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            return Some(model.to_string());
+        }
+    }
+    None
+}
+
 fn client(timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(timeout)
@@ -226,7 +249,7 @@ pub async fn status() -> HexStatus {
                 running: true,
                 installed: true,
                 version,
-                model: None,
+                model: selected_model(),
                 partials: caps.partials,
                 capture: caps.capture,
                 detail,

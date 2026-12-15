@@ -117,13 +117,15 @@ test("keyboard, reduced-motion and screen-reader affordances are present in the 
   assert.ok(mainTs.includes('role: "dialog"'), "modal dialogs expose role=dialog");
   assert.ok(mainTs.includes('aria-label'), "icon buttons/controls have accessible labels");
   assert.ok(mainTs.includes('h("aside"') && mainTs.includes('h("main"'), "sidebar and main landmarks");
-  assert.ok(mainTs.includes('h("nav"'), "navigation landmark");
-  assert.ok(mainTs.includes('"aria-current"'), "active navigation state is exposed");
+  assert.ok(mainTs.includes('class: "sessions"'), "chat sessions list is present");
+  assert.ok(!mainTs.includes('navBtn("chat"'), "no redundant Chat mode button is rendered");
   assert.ok(mainTs.includes('ev.key === "Escape"'), "Escape closes dialogs/overlays");
   assert.ok(mainTs.includes("isSendEnter"), "Enter-to-send keyboard handling goes through the tested helper");
   assert.ok(mainTs.includes("makeVoiceToggleButton") && mainTs.includes('"aria-pressed": "false"') && mainTs.includes("voiceAlwaysStart"), "continuous-voice toggle is an accessible pressed-state button");
   assert.ok(mainTs.includes("function initOrb") && mainTs.includes("companionResume") && mainTs.includes("companionPause"), "minimal companion orb pauses and resumes continuous voice");
   assert.ok(mainTs.includes("cursorMarkSvg(\"orb-mark cursor-mark\")"), "orb uses the pointer-cursor mark");
+  assert.ok(mainTs.includes('return cursorMarkSvg(cls.includes("cursor-mark") ? cls :'), "sidebar and welcome brand marks use the pointer-cursor mark");
+  assert.ok(!mainTs.includes('rect x="2.6" y="2.6"'), "the old square OpenDive brand mark is removed");
   assert.ok(mainTs.includes("state.dictation.busy = false"), "dictation stops blocking the mic button after capture starts so a second click finishes it");
   assert.ok(mainTs.includes("cursorMarkSvg") && mainTs.includes('cursorMarkSvg("status-mark cursor-mark")') && mainTs.includes('cursorMarkSvg("brand-mark cursor-mark")'), "overlay and status pill use the cursor mark");
   assert.ok(css.includes(".input:focus-visible"), "text inputs keep a visible keyboard focus ring");

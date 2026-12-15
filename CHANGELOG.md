@@ -229,6 +229,29 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
 
 ### Fixed
 
+- **"provider 'opencode' is disabled" / network error on chat:** old configs
+  saved the built-in OpenCode provider disabled while still discovering its
+  models, and the legacy `http://127.0.0.1:4096/v1` placeholder overrode the
+  discovered local service port. Config version 1 now migrates legacy configs
+  once (enabling OpenCode; later intentional disables stick), `build_opencode_client`
+  prefers `OPENCODE_SERVER_URL` / live service discovery over the legacy 4096
+  default, successful model refresh re-syncs the runtime provider client, and
+  user-facing errors explain how to fix a disabled OpenCode provider or an
+  unreachable local service instead of showing the raw backend string.
+- **Hex speech recognition auto-detection:** when Hex is installed and no ASR
+  engine was configured, starting continuous voice now launches/waits for Hex,
+  persists `asrEngine = "hex"`, discovers its `local-api.json` endpoint/token,
+  selected model (`?model=parakeet_v3`) and language, and sends
+  `POST /transcriptions` correctly (previously it defaulted to port 7777 with
+  no token/model, so Hex was incompatible and continuous voice showed "choose
+  Hex, whisper.cpp or an OpenAI-compatible ASR"). The ASR error text now
+  mentions Hex auto-detection.
+- **Logs & UI cleanup:** the desktop app writes tracing logs to
+  `<data dir>/opendive.log` (capped at ~2 MB) and Settings → Doctor shows the
+  path with an "Open folder" button. The redundant Chat nav button is gone, the
+  old square OpenDive brand mark was replaced by the pointer-cursor mark in
+  the sidebar/welcome (and the app/tray/installer icons were regenerated from
+  the cursor SVG).
 - Chat no longer refuses desktop requests ("No puedo manejar tu navegador desde
   este modo"): action requests route to the Live agent, `CHAT_SYSTEM_PROMPT`
   no longer tells the model to redirect to Live/Guide Mode, and non-companion

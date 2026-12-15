@@ -68,10 +68,9 @@ function icon(name: string, cls = "icon"): HTMLElement {
   return span;
 }
 function brandMarkSvg(cls = "brand-mark"): HTMLElement {
-  const span = document.createElement("span");
-  span.className = cls;
-  span.innerHTML = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" aria-hidden="true"><rect x="2.6" y="2.6" width="18.8" height="18.8" rx="5.2" stroke="currentColor" stroke-width="1.5"/><path d="M7.4 10.4c2.3 2.9 4.1 4.8 4.6 5.7.5-.9 2.3-2.8 4.6-5.7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><circle cx="17.1" cy="7.6" r="1.25" fill="currentColor"/></svg>`;
-  return span;
+  // The old square OpenDive mark is retired; the pointer-cursor mark is used
+  // everywhere (sidebar, welcome screen, overlay, status pill and orb).
+  return cursorMarkSvg(cls.includes("cursor-mark") ? cls : `${cls} cursor-mark`);
 }
 function cursorMarkSvg(cls = "brand-mark cursor-mark"): HTMLElement {
   const span = document.createElement("span");
@@ -168,11 +167,31 @@ function toast(message: string, kind: "info" | "ok" | "error" = "info"): void {
   setTimeout(() => item.remove(), 5000);
 }
 
+function friendlyError(raw: string): string {
+  const text = raw.trim();
+  const lower = text.toLowerCase();
+  if (lower.includes("provider 'opencode' is disabled") || lower.includes("provider \"opencode\" is disabled")) {
+    return getLang() === "es"
+      ? "OpenCode está desactivado. Ve a Ajustes → Modelos, marca «OpenCode habilitado» y pulsa Guardar (o reconecta el servicio local de OpenCode)."
+      : "OpenCode is disabled. Go to Settings → Models, enable OpenCode and click Save (or reconnect the local OpenCode service).";
+  }
+  if (lower.includes("opencode") && (lower.includes("network error") || lower.includes("error sending request"))) {
+    return getLang() === "es"
+      ? "No se pudo conectar con el servicio local de OpenCode. Comprueba que OpenCode esté en marcha (Ajustes → Modelos → Probar) o reconéctalo en Ajustes → Modelos."
+      : "Could not reach the local OpenCode service. Check that OpenCode is running (Settings → Models → Test) or reconnect it in Settings → Models.";
+  }
+  if (lower.includes("no reachable tool-capable model")) {
+    return getLang() === "es"
+      ? "No hay ningún modelo con herramientas disponible para ejecutar acciones. Revisa Ajustes → Modelos y vincula OpenCode Go o inicia un modelo local."
+      : "No tool-capable model is available to run desktop actions. Check Settings → Models and link OpenCode Go or start a local model.";
+  }
+  return text;
+}
 function errorMessage(err: unknown): string {
   if (err === "backend-unavailable") return t("backendUnavailable");
-  if (typeof err === "string") return err;
-  if (err instanceof Error) return err.message;
-  try { return JSON.stringify(err); } catch { return String(err); }
+  if (typeof err === "string") return friendlyError(err);
+  if (err instanceof Error) return friendlyError(err.message);
+  try { return friendlyError(JSON.stringify(err)); } catch { return friendlyError(String(err)); }
 }
 
 function formatTime(ms: number): string {
@@ -520,6 +539,7 @@ async function toggleContinuousVoice(): Promise<void> {
     const language = state.snapshot?.settings.voice.language || (getLang() === "es" ? "es-ES" : "en-US");
     await api.voiceStart({ mode: "hands_free", language });
     if (state.snapshot) { state.snapshot.voice.listening = true; state.snapshot.voice.state = "listening"; }
+    await refreshSnapshot();
     updateVoiceStrip();
     updateVoiceButtons();
     toast(t("voiceAlwaysOn"), "ok");
@@ -580,14 +600,15 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
       break;
     }
     case "message_failed": {
+      const friendly = friendlyError(String(ev.error || ""));
       if (state.snapshot?.session && ev.sessionId === state.snapshot.session.id) {
         const msg = state.snapshot.session.messages.find((m) => m.id === ev.messageId);
-        if (msg) { msg.content = msg.content || `⚠︎ ${ev.error}`; msg.error = ev.error; }
+        if (msg) { msg.content = msg.content || `⚠︎ ${friendly}`; msg.error = friendly; }
         state.streaming = null;
         state.composerCtl?.update();
         renderMessages();
       }
-      toast(ev.error, "error");
+      toast(friendly, "error");
       break;
     }
     case "generation_cancelled": {
@@ -757,9 +778,6 @@ async function renderSidebar(): Promise<void> {
       void refreshSessions();
     },
   });
-  const navBtn = (view: ViewName, iconName: string, label: string) =>
-    h("button", { class: `nav-btn${state.view === view ? " active" : ""}`, "aria-current": state.view === view ? "page" : undefined, title: label, onclick: () => switchView(view) },
-      icon(iconName, "icon icon-sm"), h("span", { class: "nav-label" }, label));
   const providerModel = modelLabelForFooter();
   container.replaceChildren(
     h("div", { class: "sidebar-top" },
@@ -768,9 +786,6 @@ async function renderSidebar(): Promise<void> {
         h("button", { class: "btn btn-ghost btn-icon brand-mini", type: "button", title: t("companionMinimal"), "aria-label": t("companionMinimal"), onclick: () => void api.companionEnter().catch((err) => toast(errorMessage(err), "error")) }, icon("listen"))),
       h("button", { class: "btn new-chat-btn", onclick: () => newChat() }, icon("plus"), h("span", {}, t("newChat"))),
       h("div", { class: "sidebar-search" }, icon("search", "icon icon-sm"), searchInput),
-    ),
-    h("nav", { class: "nav", "aria-label": "Main" },
-      navBtn("chat", "chat", t("chat")),
     ),
     h("div", { class: "sessions", "aria-label": t("sessions") || "Sessions" }),
     h("div", { class: "sidebar-foot" },
@@ -2246,6 +2261,19 @@ function settingsDoctor(): HTMLElement[] {
   out.push(h("div", { class: "panel" },
     h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("tabDoctor")), h("span", { class: "spacer" }), btn),
     h("div", { class: "hint muted" }, "Checks platform capabilities, storage, providers, OCR, voice engines, OpenCode and plugins. No data leaves your computer."),
+  ));
+  const dataDir = state.snapshot!.settings.dataDir.replace(/[\\/]+$/, "");
+  const logPath = `${dataDir}\\opendive.log`;
+  out.push(h("div", { class: "panel" },
+    h("div", { class: "panel-head" },
+      h("span", { class: "eyebrow" }, getLang() === "es" ? "Registros (logs)" : "Logs"),
+      h("span", { class: "spacer" }),
+      h("button", { class: "btn btn-sm", onclick: () => void api.openPath(dataDir).catch((err) => toast(errorMessage(err), "error")) }, getLang() === "es" ? "Abrir carpeta" : "Open folder"),
+    ),
+    h("div", { class: "mono faint", style: "user-select:text; overflow-wrap:anywhere" }, logPath),
+    h("div", { class: "hint muted" }, getLang() === "es"
+      ? "Los errores de proveedores, voz y OpenCode se escriben aquí (máximo ~2 MB)."
+      : "Provider, voice and OpenCode errors are written here (capped at ~2 MB)."),
   ));
   const report = state.doctor;
   if (report) {

@@ -351,9 +351,16 @@ fn build_opencode_client(cfg: &ProviderConfig, offline: bool) -> Result<OpenCode
             let s = s.trim_end_matches('/');
             s.strip_suffix("/v1").unwrap_or(s).to_string()
         });
+    // Older default configs stored the placeholder http://127.0.0.1:4096/v1.
+    // The real local service registers its dynamic port in service.json, so
+    // prefer OPENCODE_SERVER_URL / discovery over that legacy default.
+    let configured_is_legacy_default = configured
+        .as_deref()
+        .map(|u| matches!(u, "http://127.0.0.1:4096" | "http://localhost:4096"))
+        .unwrap_or(false);
     let url = match configured {
-        Some(url) => url,
-        None => match env_url {
+        Some(url) if !configured_is_legacy_default => url,
+        _ => match env_url {
             Some(url) => url.trim_end_matches('/').to_string(),
             None => discovered
                 .as_ref()
@@ -944,7 +951,14 @@ impl Companion {
             .find(|p| p.id == provider_id)
             .ok_or_else(|| RuntimeError::Message(format!("unknown provider '{provider_id}'")))?;
         if !cfg.enabled {
-            return Err(format!("provider '{provider_id}' is disabled").into());
+            tracing::warn!(
+                provider = %provider_id,
+                "provider is disabled; enable it in Settings -> Models"
+            );
+            return Err(format!(
+                "Provider '{provider_id}' is disabled. Enable it in Settings -> Models or reconnect the local service."
+            )
+            .into());
         }
         let runtime = self.providers.read().unwrap_or_else(|e| e.into_inner());
         let handle = runtime.handles.get(provider_id).ok_or_else(|| {
@@ -1058,9 +1072,10 @@ impl Companion {
             },
             Err(err) => tried.push(err.to_string()),
         }
+        let details = tried.join("; ");
+        tracing::warn!(%details, "no usable chat model found");
         Err(format!(
-            "no model available. Configure a local model (e.g. Ollama) or authorize a provider in Settings → Models. Details: {}",
-            tried.join("; ")
+            "No model available. Configure a local model (e.g. Ollama), enable OpenCode, or authorize a provider in Settings → Models. Details: {details}"
         )
         .into())
     }

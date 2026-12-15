@@ -148,9 +148,19 @@ pub struct VoiceSettingsPatch {
     pub partial_interval_ms: Option<u64>,
 }
 
+fn legacy_settings_version() -> u32 {
+    0
+}
+
+/// Current config migration version. Version 1 enables the built-in local
+/// OpenCode provider for configs created before it was enabled by default.
+pub const SETTINGS_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CompanionConfig {
+    #[serde(default = "legacy_settings_version")]
+    pub settings_version: u32,
     pub execution: ExecutionSettings,
     pub voice: VoiceSettings,
     pub policy: PolicyConfig,
@@ -160,11 +170,35 @@ pub struct CompanionConfig {
 impl Default for CompanionConfig {
     fn default() -> Self {
         Self {
+            settings_version: SETTINGS_VERSION,
             execution: ExecutionSettings::default(),
             voice: VoiceSettings::default(),
             policy: PolicyConfig::default(),
             providers: default_providers(),
         }
+    }
+}
+
+impl CompanionConfig {
+    /// One-time migrations for configs saved by older versions. Returns true
+    /// when anything changed and the config should be written back.
+    fn migrate_legacy(&mut self) -> bool {
+        if self.settings_version >= SETTINGS_VERSION {
+            return false;
+        }
+        // Older builds shipped the local OpenCode provider disabled by default,
+        // but models were still discovered from the running service, so chat
+        // failed with "provider 'opencode' is disabled". Enable it once here;
+        // after the version bump an intentional disable from Settings sticks.
+        if let Some(p) = self
+            .providers
+            .iter_mut()
+            .find(|p| p.id == "opencode" && p.kind == ProviderKind::OpenCode)
+        {
+            p.enabled = true;
+        }
+        self.settings_version = SETTINGS_VERSION;
+        true
     }
 }
 
@@ -242,8 +276,16 @@ impl CompanionConfig {
             let mut config: CompanionConfig = serde_json::from_str(&text)
                 .map_err(|e| format!("invalid config {}: {e}", path.display()))?;
             // Ensure the voice fields and policy fill in newer defaults.
+            let mut dirty = false;
             if config.execution.hotkey.trim().is_empty() {
                 config.execution.hotkey = DEFAULT_HOTKEY.to_string();
+                dirty = true;
+            }
+            if config.migrate_legacy() {
+                dirty = true;
+            }
+            if dirty {
+                config.save(&path)?;
             }
             Ok((config, path))
         } else {
@@ -411,6 +453,50 @@ mod tests {
         }
         let (reloaded, _) = CompanionConfig::load(dir.path()).unwrap();
         assert_eq!(config, reloaded);
+        assert_eq!(config.settings_version, SETTINGS_VERSION);
+    }
+
+    #[test]
+    fn legacy_disabled_opencode_is_migrated_once_and_respects_later_disables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut legacy = CompanionConfig {
+            settings_version: 0,
+            ..Default::default()
+        };
+        for p in &mut legacy.providers {
+            if p.id == "opencode" {
+                p.enabled = false;
+            }
+        }
+        // Simulate an old config file without the settingsVersion field.
+        let mut value = serde_json::to_value(&legacy).unwrap();
+        value.as_object_mut().unwrap().remove("settingsVersion");
+        std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+
+        let (migrated, _) = CompanionConfig::load(dir.path()).unwrap();
+        assert_eq!(migrated.settings_version, SETTINGS_VERSION);
+        assert!(
+            migrated
+                .providers
+                .iter()
+                .any(|p| p.id == "opencode" && p.enabled),
+            "legacy config should enable the built-in OpenCode provider once"
+        );
+
+        // A disable made after migration must survive the next load.
+        let mut disabled = migrated.clone();
+        for p in &mut disabled.providers {
+            if p.id == "opencode" {
+                p.enabled = false;
+            }
+        }
+        disabled.save(&path).unwrap();
+        let (reloaded, _) = CompanionConfig::load(dir.path()).unwrap();
+        assert!(reloaded
+            .providers
+            .iter()
+            .any(|p| p.id == "opencode" && !p.enabled));
     }
 
     #[test]

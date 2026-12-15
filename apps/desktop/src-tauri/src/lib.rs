@@ -1391,12 +1391,35 @@ async fn answer_live_question(state: State<'_, AppState>, text: String) -> Resul
 // ---------------------------------------------------------------------------
 
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    // Log to both the console and `<data dir>/opendive.log` (capped at ~2 MB)
+    // so provider/voice/OpenCode failures can be inspected after the fact.
+    let base_dir = companion_runtime::resolve_base_dir(None);
+    let _ = std::fs::create_dir_all(&base_dir);
+    let log_path = base_dir.join("opendive.log");
+    if let Ok(meta) = std::fs::metadata(&log_path) {
+        if meta.len() > 2 * 1024 * 1024 {
+            let _ = std::fs::write(&log_path, b"");
+        }
+    }
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        Ok(file) => {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .try_init();
+        }
+        Err(_) => {
+            let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+        }
+    }
+    tracing::info!(log = %log_path.display(), "OpenDive desktop starting");
 
     tauri::Builder::default()
         .plugin(

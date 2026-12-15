@@ -88,10 +88,14 @@ bottom center of the primary screen (transparent, always on top, no shadow).
   amber working, dim paused, red error).
 - Exit with **right-click on the orb**, the tray icon/menu ("Companion mode"),
   or choose Show OpenDive.
-- **Requirement:** continuous voice needs a speech-recognition engine
-  configured in Settings → Voice (Hex, whisper.cpp or an OpenAI-compatible
-  ASR). If none is configured the orb shows an error state and its tooltip
-  explains what to do; click to retry after configuring it.
+- **Speech recognition:** if Hex is installed, OpenDive detects it
+  automatically on the first continuous-voice start, launches/waits for Hex,
+  saves `asrEngine = "hex"` and uses its local API token, selected model and
+  language. Otherwise configure Hex, whisper.cpp or an OpenAI-compatible ASR in
+  Settings → Voice; with no engine available the orb/chat shows a clear error.
+- **Logs:** provider, voice and OpenCode errors are written to
+  `<data dir>/opendive.log` (max ~2 MB); Settings → Doctor shows the path and
+  an **Open folder** button.
 
 ## 2d. Continuous voice (always listening) in chat/overlay
 

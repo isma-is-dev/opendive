@@ -198,6 +198,7 @@ impl AsrEngine for OpenAiCompatibleAsr {
 pub struct HexServiceAsr {
     base_url: String,
     token: Option<String>,
+    model: Option<String>,
     client: reqwest::Client,
 }
 
@@ -210,8 +211,16 @@ impl HexServiceAsr {
         Self {
             base_url: base_url.trim().trim_end_matches('/').to_string(),
             token,
+            model: None,
             client,
         }
+    }
+
+    /// Select the Hex transcription model (required by Hex 3.x
+    /// `POST /transcriptions?model=<id>`; discovered from Hex settings).
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        self.model = model.filter(|m| !m.trim().is_empty());
+        self
     }
 
     pub fn base_url(&self) -> &str {
@@ -234,9 +243,22 @@ impl AsrEngine for HexServiceAsr {
         let _ = options; // Hex picks the model/language from its own settings.
         let wav = encode_wav(&to_16k_mono(pcm, sample_rate), 16000)?;
         let url = format!("{}/transcriptions", self.base_url);
+        let mut query: Vec<(&str, String)> = Vec::new();
+        if let Some(model) = &self.model {
+            query.push(("model", model.clone()));
+        }
+        if let Some(language) = options
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+        {
+            query.push(("language", language.to_string()));
+        }
         let mut request = self
             .client
             .post(&url)
+            .query(&query)
             .header(reqwest::header::CONTENT_TYPE, "audio/wav")
             .body(wav);
         if let Some(token) = &self.token {
@@ -693,6 +715,7 @@ mod tests {
         struct State {
             auth: Arc<Mutex<Option<String>>>,
             content_type: Arc<Mutex<Option<String>>>,
+            query: Arc<Mutex<Option<String>>>,
         }
         let state = State::default();
         let app = Router::new()
@@ -700,6 +723,7 @@ mod tests {
                 "/transcriptions",
                 post(
                     |axum::extract::State(s): axum::extract::State<State>,
+                     uri: axum::http::Uri,
                      headers: axum::http::HeaderMap,
                      body: Bytes| async move {
                         *s.auth.lock().unwrap() = headers
@@ -710,6 +734,7 @@ mod tests {
                             .get("content-type")
                             .and_then(|v| v.to_str().ok())
                             .map(|s| s.to_string());
+                        *s.query.lock().unwrap() = uri.query().map(|q| q.to_string());
                         assert!(!body.is_empty());
                         Json(serde_json::json!({"text": "hola desde hex", "language": "es"}))
                     },
@@ -717,9 +742,17 @@ mod tests {
             )
             .with_state(state.clone());
         let base = spawn_mock(app).await;
-        let asr = HexServiceAsr::new(base, Some("s3cret".to_string()));
+        let asr = HexServiceAsr::new(base, Some("s3cret".to_string()))
+            .with_model(Some("parakeet_v3".to_string()));
         let out = asr
-            .transcribe(&pcm_100ms(), 48000, &AsrOptions::default())
+            .transcribe(
+                &pcm_100ms(),
+                48000,
+                &AsrOptions {
+                    language: Some("es".into()),
+                    partial: false,
+                },
+            )
             .await
             .unwrap();
         assert_eq!(out.text, "hola desde hex");
@@ -730,6 +763,9 @@ mod tests {
             ct.as_deref().unwrap_or_default().contains("audio/wav"),
             "ct: {ct:?}"
         );
+        let query = state.query.lock().unwrap().clone().unwrap_or_default();
+        assert!(query.contains("model=parakeet_v3"), "query: {query}");
+        assert!(query.contains("language=es"), "query: {query}");
     }
 
     #[tokio::test]

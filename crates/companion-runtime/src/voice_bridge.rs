@@ -144,18 +144,32 @@ pub(crate) fn build_asr(
             Ok(Arc::new(WhisperCliAsr::new(binary, model)))
         }
         "hex" => {
-            let base = settings
+            let endpoint = crate::hex::discover_endpoint();
+            let explicit_base = settings
                 .asr_base_url
                 .clone()
+                .filter(|u| !u.trim().is_empty());
+            let base = explicit_base
+                .clone()
+                .or_else(|| endpoint.as_ref().map(|e| e.base.clone()))
                 .unwrap_or_else(|| "http://127.0.0.1:7777".into());
             if offline && !companion_models::url_is_local(&base) {
                 return Err("the Offline profile only allows local ASR endpoints".into());
             }
-            let token = env_key(&settings.asr_api_key_env);
-            Ok(Arc::new(HexServiceAsr::new(base, token)))
+            let token = env_key(&settings.asr_api_key_env).or_else(|| {
+                endpoint
+                    .filter(|e| explicit_base.is_none() || e.base == base)
+                    .map(|e| e.token)
+            });
+            let model = settings
+                .asr_model
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .or_else(crate::hex::selected_model);
+            Ok(Arc::new(HexServiceAsr::new(base, token).with_model(model)))
         }
         "none" => Err(
-            "Speech recognition is not configured. Choose an ASR engine in Settings → Voice."
+            "Speech recognition is not configured. Install Hex (auto-detected) or choose an ASR engine in Settings -> Voice."
                 .into(),
         ),
         other => Err(format!("unknown ASR engine '{other}'").into()),
@@ -195,7 +209,86 @@ pub(crate) fn build_tts(settings: &VoiceSettings) -> RuntimeResult<Arc<dyn TtsEn
     }
 }
 
+fn hex_autodetect_allowed() -> bool {
+    !matches!(
+        std::env::var("OPENDIVE_DISABLE_HEX_AUTODETECT").as_deref(),
+        Ok("1")
+    )
+}
+
+async fn wait_for_hex_endpoint() -> bool {
+    for _ in 0..40 {
+        if let Some(ep) = crate::hex::discover_endpoint() {
+            if crate::hex::capabilities(&ep).await.is_some() {
+                return true;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    false
+}
+
 impl Companion {
+    /// If no ASR engine was configured yet and Hex is installed, launch/wait
+    /// for Hex and persist `asrEngine = "hex"` automatically. Also makes sure
+    /// a configured Hex engine is actually running before starting capture.
+    async fn prepare_voice_asr(&self, settings: &mut VoiceSettings) -> RuntimeResult<()> {
+        let engine = settings.asr_engine.trim().to_ascii_lowercase();
+        let custom_base = settings
+            .asr_base_url
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let auto_hex = engine == "none" && hex_autodetect_allowed() && crate::hex::is_installed();
+        if engine != "hex" && !auto_hex {
+            return Ok(());
+        }
+        let mut hex_ready = false;
+        if !custom_base {
+            if let Some(ep) = crate::hex::discover_endpoint() {
+                if crate::hex::capabilities(&ep).await.is_some() {
+                    hex_ready = true;
+                }
+            }
+            if !hex_ready && crate::hex::is_installed() {
+                match crate::hex::launch_installed() {
+                    Ok(()) => {
+                        hex_ready = wait_for_hex_endpoint().await;
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "could not launch Hex for voice ASR");
+                    }
+                }
+            }
+        }
+        if auto_hex && (hex_ready || custom_base) {
+            settings.asr_engine = "hex".into();
+            let changed = {
+                let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
+                if cfg.voice.asr_engine == "none" {
+                    cfg.voice.asr_engine = "hex".into();
+                    let saved = cfg.save(&self.config_path);
+                    tracing::info!(
+                        saved = saved.is_ok(),
+                        "auto-detected Hex; enabled it as speech-recognition engine"
+                    );
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                self.events.publish(CompanionEvent::SettingsChanged);
+            }
+        } else if engine == "hex" && !custom_base && !hex_ready {
+            tracing::warn!("Hex ASR selected but its local API is not responding");
+            return Err(RuntimeError::Message(
+                "Hex is installed but its local API is not responding. Open Hex once or choose another ASR in Settings -> Voice.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn voice_start(
         &self,
         mode: VoiceMode,
@@ -203,7 +296,15 @@ impl Companion {
     ) -> RuntimeResult<()> {
         let config = self.config();
         let offline = config.execution.profile == companion_protocol::ExecutionProfile::Offline;
-        let asr = build_asr(&config.voice, offline)?;
+        let mut voice_settings = config.voice.clone();
+        self.prepare_voice_asr(&mut voice_settings).await?;
+        let asr = match build_asr(&voice_settings, offline) {
+            Ok(asr) => asr,
+            Err(err) => {
+                tracing::warn!(error = %err, "voice_start could not build an ASR engine");
+                return Err(err);
+            }
+        };
         let tts = build_tts(&config.voice).ok();
         let wake = if config.voice.wake_word_enabled {
             Some(WakeWordMatcher::new(None))
@@ -238,6 +339,7 @@ impl Companion {
         }
         if let Some(lang) = language {
             if !lang.trim().is_empty() {
+                voice_settings.language = lang.clone();
                 let mut cfg = self.config.write().unwrap_or_else(|e| e.into_inner());
                 cfg.voice.language = lang;
                 let _ = cfg.save(&self.config_path);
@@ -262,7 +364,7 @@ impl Companion {
                 rx,
                 cancel,
                 gate,
-                config.voice,
+                voice_settings,
             )
             .await;
         });

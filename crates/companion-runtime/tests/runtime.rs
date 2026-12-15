@@ -940,12 +940,15 @@ async fn voice_transcript_emergency_is_local_and_chat_reply_works() {
     assert_eq!(h.llm.request_count(), 1);
     let sessions = h.companion.list_sessions(None, 10).unwrap();
     assert!(sessions.iter().any(|s| s.title == "Voice"));
-    // Voice start without a configured ASR engine returns a clear error instead of crashing.
+    // Voice start without a configured ASR engine (and with Hex auto-detection
+    // disabled, as in CI/headless runs) returns a clear error instead of crashing.
+    std::env::set_var("OPENDIVE_DISABLE_HEX_AUTODETECT", "1");
     let err = h
         .companion
         .voice_start(VoiceMode::PushToTalk, None)
         .await
         .unwrap_err();
+    std::env::remove_var("OPENDIVE_DISABLE_HEX_AUTODETECT");
     assert!(
         err.to_string()
             .to_lowercase()

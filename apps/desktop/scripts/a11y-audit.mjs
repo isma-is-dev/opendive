@@ -264,7 +264,7 @@ for (const theme of themes) {
     if (view === "settings") {
       await main.evaluate(`(() => { [...document.querySelectorAll("button")].find((b) => (b.title || "").toLowerCase() === "settings")?.click(); return true; })()`);
     } else if (view === "chat") {
-      await main.evaluate(`(() => { [...document.querySelectorAll(".nav-btn")].find((b) => (b.title || "").toLowerCase() === "chat")?.click(); return true; })()`);
+      await main.evaluate(`(() => { document.querySelector(".new-chat-btn")?.click(); return true; })()`);
     } else {
       await main.evaluate(`(() => { [...document.querySelectorAll("button")].find((b) => (b.title || "").toLowerCase() === "settings")?.click(); return true; })()`);
       await sleep(300);
@@ -339,7 +339,7 @@ for (const theme of themes) {
       }
     }
   }
-  await main.evaluate(`(() => { [...document.querySelectorAll(".nav-btn")].find((b) => (b.title || "").toLowerCase() === "chat")?.click(); return true; })()`);
+  await main.evaluate(`(() => { document.querySelector(".new-chat-btn")?.click(); return true; })()`);
   await sleep(300);
 }
 console.log("A11Y_AUDIT checks=" + checks + " failures=" + failures);

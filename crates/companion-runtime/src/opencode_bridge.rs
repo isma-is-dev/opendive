@@ -396,9 +396,12 @@ impl Companion {
         // Use the connected service when available, otherwise discover the
         // local service without recursively calling opencode_connect.
         let client = existing.unwrap_or_else(OpenCodeClient::from_env_with_auth);
-        let provider = companion_opencode::OpenCodeProvider::new("opencode", client, true);
+        let provider = companion_opencode::OpenCodeProvider::new("opencode", client.clone(), true);
         match tokio::time::timeout(Duration::from_secs(6), provider.list_models()).await {
             Ok(Ok(models)) => {
+                // Keep the runtime provider pointed at the live service that
+                // actually answered (its port can change between launches).
+                self.sync_opencode_provider(client.clone());
                 self.registry
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
@@ -410,6 +413,7 @@ impl Companion {
                 }
             }
             Ok(Err(err)) => {
+                tracing::warn!(error = %err, "OpenCode model refresh failed");
                 let mut runtime = self.providers.write().unwrap_or_else(|e| e.into_inner());
                 if let Some(handle) = runtime.handles.get_mut("opencode") {
                     handle.reachable = Some(false);
