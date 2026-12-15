@@ -262,8 +262,10 @@ async function bootstrap(): Promise<void> {
 }
 
 let confirmKeyHandler: ((ev: KeyboardEvent) => void) | null = null;
+let modalReturnFocus: HTMLElement | null = null;
 
 function showModal(content: HTMLElement, wide = false): HTMLElement {
+  modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   let container: HTMLElement | null = $("#modal-root");
   if (!container) {
     const created = h("div", { id: "modal-root" }) as HTMLElement;
@@ -273,11 +275,48 @@ function showModal(content: HTMLElement, wide = false): HTMLElement {
   const root = container;
   const backdrop = h("div", { class: "modal-backdrop" }, h("div", { class: `modal${wide ? " wide" : ""}`, role: "dialog", "aria-modal": "true" }, content));
   root.replaceChildren(backdrop);
+  // Move keyboard focus into the dialog and make Escape close generic modals.
+  // Confirmation modals install their own Escape handler (deny).
+  root.onkeydown = (ev: KeyboardEvent) => {
+    if (ev.key === "Escape" && !confirmKeyHandler) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeModal();
+      return;
+    }
+    if (ev.key === "Tab") {
+      const focusables = Array.from(content.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      )).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (ev.shiftKey && document.activeElement === first) {
+        ev.preventDefault();
+        last.focus();
+      } else if (!ev.shiftKey && document.activeElement === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    }
+  };
+  setTimeout(() => {
+    if (confirmKeyHandler) return; // openConfirmation focuses Deny explicitly.
+    const first = content.querySelector<HTMLElement>(
+      'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    );
+    first?.focus();
+  }, 20);
   return backdrop;
 }
 function closeModal(): void {
   $("#modal-root")?.replaceChildren();
+  const root = $("#modal-root");
+  if (root) root.onkeydown = null;
   if (confirmKeyHandler) { document.removeEventListener("keydown", confirmKeyHandler); confirmKeyHandler = null; }
+  const target = modalReturnFocus;
+  modalReturnFocus = null;
+  if (target && document.contains(target)) target.focus();
 }
 
 function openConfirmation(request: T.ConfirmationRequest): void {
@@ -2419,6 +2458,12 @@ async function initGuideOverlay(): Promise<void> {
 window.addEventListener("keydown", (ev) => {
   if (WINDOW_VIEW !== "main" || !state.snapshot) return;
   if (ev.key === "Escape" && !state.confirmation) {
+    const modalRoot = $("#modal-root");
+    if (modalRoot && modalRoot.childElementCount > 0) {
+      ev.preventDefault();
+      closeModal();
+      return;
+    }
     if (state.view !== "chat") switchView("chat");
   }
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {

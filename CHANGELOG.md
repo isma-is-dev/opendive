@@ -62,6 +62,15 @@ Keep a Changelog; versioning follows SemVer once 1.0 is reached.
   errors no longer discard a successful connection. Added a runtime mock V2
   test covering connect/auth, sessions, messages, agents, models, providers,
   prompt body mapping, SSE event forwarding and interrupt.
+- **Accessibility: Markdown/code contrast, dialogs and expanded live audit:**
+  the live audit now injects real `marked` + `highlight.js` Markdown/code
+  output, clicks Save to audit a toast, and opens the delete-all dialog to audit
+  dialog semantics, focus inside, Escape close and focus restoration; it also
+  verifies every clicked Settings tab and nav button actually became active.
+  Found and fixed 22 light-theme code-block contrast failures (dark hljs
+  palette on the light code background) with an AA light palette, and added
+  modal focus capture/Tab trap/Escape close/focus restore. 45 checks across
+  light/contrast/dark themes pass; 2 new accessibility tests (23 total).
 - **Accessibility themes + UIA inspection:** added reproducible
   `apps/desktop/scripts/a11y-audit.mjs` (`npm run a11y:audit`), which switches
   the real app through light, high-contrast and dark themes and audits every

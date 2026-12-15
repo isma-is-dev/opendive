@@ -137,15 +137,17 @@ mock V2 runtime test; a live model prompt in Code Mode remains quota-limited.
 
 ## 8. Accessibility checks
 
-- `npm test` runs 10 accessibility checks: contrast tokens for dark, light and
-  high-contrast themes (4.5:1 text, 3:1 focus accent), status badge
-  composites, reduced motion, landmarks, live regions, dialog ARIA and label
-  association.
+- `npm test` runs 12 accessibility checks: contrast tokens for dark, light and
+  high-contrast themes (4.5:1 text, 3:1 focus accent), light-theme code
+  syntax colours, status badge composites, reduced motion, landmarks, live
+  regions, dialog semantics/focus management and label association.
 - `npm run a11y:audit` (app running with WebView2 remote debugging)
-  checks all views and Settings tabs in **light, contrast and dark** themes:
-  **33 checks, 0 failures** (0 unnamed controls, 0 placeholder-only fields, 0
-  duplicate ids, 0 contrast failures). Tab traversal shows visible
-  `:focus-visible` outlines.
+  checks Chat, Live, Guide, Code and all 7 Settings tabs in **light, contrast
+  and dark** themes, plus rendered Markdown/code blocks, a Save toast and the
+  delete-all dialog (dialog semantics, focus inside, Escape close, focus
+  restore): **45 checks, 0 failures** (0 unnamed controls, 0 placeholder-only
+  fields, 0 duplicate ids, 0 contrast failures, 0 modal focus failures). Tab
+  traversal shows visible `:focus-visible` outlines.
 - UIA screen-reader-facing inspection: 19 interactive controls, 18 focusable,
   0 unnamed focusable; UIA `InvokePattern` on Settings and Chat works.
 - Report, fixes and remaining manual limits (Narrator/NVDA listening, OS

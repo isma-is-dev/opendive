@@ -126,3 +126,27 @@ test("keyboard, reduced-motion and screen-reader affordances are present in the 
   assert.ok(mainTs.includes('for: target.id'), "form labels are associated with their controls");
   assert.ok(!css.includes(".provider-item.disabled { opacity:"), "disabled provider cards keep text contrast instead of dimming with opacity");
 });
+
+test("light theme syntax highlighting stays readable on the light code background", () => {
+  const lightBg = parseColor(themes.light["--bg-deep"]);
+  const start = css.indexOf(':root[data-theme="light"] .markdown pre code.hljs');
+  assert.notEqual(start, -1, "light theme hljs override block is missing");
+  const bullet = css.indexOf(".hljs-bullet", start);
+  assert.notEqual(bullet, -1, "light theme hljs palette is complete");
+  const block = css.slice(start, css.indexOf("}", bullet) + 1);
+  const colors = [...block.matchAll(/#[0-9a-fA-F]{6}/g)].map((m) => m[0].toLowerCase());
+  assert.ok(colors.length >= 8, "light theme hljs palette defines the syntax token colours");
+  for (const color of new Set(colors)) {
+    const ratio = contrast(parseColor(color), lightBg);
+    assert.ok(ratio >= 4.5, `light hljs colour ${color} on --bg-deep is ${ratio.toFixed(2)}:1 (< 4.5)`);
+  }
+  assert.ok(block.includes("pre code.hljs") && block.includes("color: #171717"), "light code blocks reset the default hljs text colour");
+});
+
+test("modals manage focus, trap Tab, close on Escape and restore focus", () => {
+  assert.ok(mainTs.includes("modalReturnFocus"), "showModal remembers the trigger element to restore focus");
+  assert.ok(mainTs.includes("ev.key === \"Tab\""), "open dialogs keep Tab focus inside the modal");
+  assert.ok(mainTs.includes("first?.focus()"), "opening a dialog moves focus into it");
+  assert.ok(mainTs.includes("target.focus()"), "closing a dialog restores focus to the trigger");
+  assert.ok(mainTs.includes('ev.key === "Escape" && !state.confirmation') && mainTs.includes("modalRoot.childElementCount > 0"), "Escape closes an open modal before switching views");
+});

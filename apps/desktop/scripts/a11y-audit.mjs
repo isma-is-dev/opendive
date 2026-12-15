@@ -12,6 +12,45 @@
 // controls, placeholder-only fields, duplicate ids and text contrast failures
 // (WCAG AA: 4.5:1 normal text, 3:1 large text). Exits non-zero on failures.
 
+import { marked } from "marked";
+import hljs from "highlight.js/lib/common";
+
+// Real highlight.js token markup generated in Node and injected into the chat
+// DOM to audit Markdown/code-block/table/blockquote contrast in every theme.
+const codeSample = `// greet the user
+const greet = (name) => \`hello \${name}\`;
+const answer = 42;
+const ok = true;
+const nothing = null;`;
+const sampleMarkdown = `# Heading level 1
+
+## Heading level 2
+
+Normal text with **bold**, *italic*, \`inline_code()\` and a [link](https://example.com).
+
+- List item one
+- List item two
+
+> Quoted paragraph text.
+
+| Column | Value |
+| --- | --- |
+| Row | 42 |
+
+\`\`\`js
+${codeSample}
+\`\`\``;
+const unescapeHtml = (value) => value
+  .replace(/&lt;/g, "<")
+  .replace(/&gt;/g, ">")
+  .replace(/&quot;/g, '"')
+  .replace(/&#39;/g, "'")
+  .replace(/&amp;/g, "&");
+let markdownBody = marked.parse(sampleMarkdown, { async: false, gfm: true, breaks: true });
+markdownBody = markdownBody.replace(/<pre><code class="language-js">([\s\S]*?)<\/code><\/pre>/, (_match, escaped) =>
+  `<pre><code class="hljs language-js">${hljs.highlightAuto(unescapeHtml(escaped)).value}</code></pre>`);
+const markdownFixtureHtml = `<article class="msg assistant a11y-fixture" data-a11y-fixture="markdown"><div class="msg-head"><span class="mono faint">markdown fixture</span><span class="faint">now</span></div><div class="msg-body markdown">${markdownBody}</div></article>`;
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function listTargets() {
@@ -168,6 +207,8 @@ function auditExpression() {
       unnamed,
       placeholderOnly,
       dupIds,
+      toasts: document.querySelectorAll(".toast").length,
+      modals: document.querySelectorAll(".modal").length,
       contrastFailureCount: failures.length,
       contrastFailures: failures.slice(0, 10),
     };
@@ -209,7 +250,7 @@ for (const theme of themes) {
     ["live", null],
     ["guide", null],
     ["code", null],
-    ["settings", ["General", "Models", "Voice", "Permissions", "Data", "Accessibility", "Doctor"]],
+    ["settings", ["General", "Models", "Voice", "Permissions", "Data & privacy", "Accessibility", "Doctor"]],
   ];
   for (const [view, tabs] of plan) {
     if (view === "settings") {
@@ -217,23 +258,67 @@ for (const theme of themes) {
     } else {
       await main.evaluate(`(() => { [...document.querySelectorAll(".nav-btn")].find((b) => (b.title || "").toLowerCase() === ${JSON.stringify(view)})?.click(); return true; })()`);
     }
-    await sleep(450);
-    if (tabs) {
-      for (const tab of tabs) {
-        await main.evaluate(`(() => { [...document.querySelectorAll(".settings-tab")].find((x) => x.textContent.trim() === ${JSON.stringify(tab)})?.click(); return true; })()`);
-        await sleep(tab === "Models" ? 1400 : 350);
-        const result = await main.evaluate(auditExpression());
-        const bad = result.unnamed.length + result.placeholderOnly.length + result.dupIds.length + result.contrastFailureCount;
-        checks += 1;
-        failures += bad;
-        console.log("  " + view + ":" + tab + " interactive=" + result.interactive + " unnamed=" + result.unnamed.length + " placeholderOnly=" + result.placeholderOnly.length + " dupIds=" + result.dupIds.length + " contrastFailures=" + result.contrastFailureCount + (bad ? " " + JSON.stringify(result) : ""));
-      }
-    } else {
-      const result = await main.evaluate(auditExpression());
-      const bad = result.unnamed.length + result.placeholderOnly.length + result.dupIds.length + result.contrastFailureCount;
+    await sleep(view === "settings" ? 500 : 450);
+    const viewSwitchOk = tabs
+      ? true
+      : await main.evaluate(`[...document.querySelectorAll(".nav-btn.active")].some((b) => (b.title || "").toLowerCase() === ${JSON.stringify(view)})`);
+    if (!viewSwitchOk) console.log("    view activation failed for " + view);
+    const reportCheck = (label, result, extraFailures = 0) => {
+      const bad = result.unnamed.length + result.placeholderOnly.length + result.dupIds.length + result.contrastFailureCount + extraFailures;
       checks += 1;
       failures += bad;
-      console.log("  " + view + " interactive=" + result.interactive + " unnamed=" + result.unnamed.length + " placeholderOnly=" + result.placeholderOnly.length + " dupIds=" + result.dupIds.length + " contrastFailures=" + result.contrastFailureCount + (bad ? " " + JSON.stringify(result) : ""));
+      console.log("  " + label + " interactive=" + result.interactive + " unnamed=" + result.unnamed.length + " placeholderOnly=" + result.placeholderOnly.length + " dupIds=" + result.dupIds.length + " contrastFailures=" + result.contrastFailureCount + (extraFailures ? " structuralFailures=" + extraFailures : "") + (bad ? " " + JSON.stringify(result) : ""));
+    };
+    if (tabs) {
+      for (const tab of tabs) {
+        const tabClicked = await main.evaluate(`(() => { const btn = [...document.querySelectorAll(".settings-tab")].find((x) => x.textContent.trim() === ${JSON.stringify(tab)}); btn?.click(); return !!btn; })()`);
+        await sleep(tab === "Models" ? 1400 : 350);
+        const activeTab = await main.evaluate(`document.querySelector(".settings-tab.active")?.textContent?.trim() || ""`);
+        const tabFailures = tabClicked && activeTab === tab ? 0 : 1;
+        reportCheck(view + ":" + tab, await main.evaluate(auditExpression()), tabFailures);
+        if (tabFailures) console.log("    tab activation failed: clicked=" + tabClicked + " active=" + JSON.stringify(activeTab));
+        if (tab === "General") {
+          const saved = await main.evaluate(`(() => { const btn = [...document.querySelectorAll(".settings-content button")].find((b) => /^(Save|Guardar)$/i.test((b.textContent || "").trim())); btn?.click(); return !!btn; })()`);
+          await sleep(500);
+          const toastAudit = await main.evaluate(auditExpression());
+          reportCheck(view + ":General+toast", toastAudit, saved && toastAudit.toasts > 0 ? 0 : 1);
+        }
+        if (tab === "Data & privacy") {
+          const opened = await main.evaluate(`(() => { const btn = [...document.querySelectorAll(".settings-content button")].find((b) => /delete all|eliminar todo/i.test((b.textContent || "").trim())); if (!btn) return false; btn.focus(); btn.click(); return true; })()`);
+          await sleep(450);
+          const modalAudit = await main.evaluate(auditExpression());
+          const meta = await main.evaluate(`(() => { const modal = document.querySelector(".modal"); const active = document.activeElement; return { present: !!modal, role: modal?.getAttribute("role"), ariaModal: modal?.getAttribute("aria-modal"), focusInModal: !!(modal && active && modal.contains(active)) }; })()`);
+          const structural = opened && meta.present && meta.role === "dialog" && meta.ariaModal === "true" && meta.focusInModal ? 0 : 1;
+          reportCheck(view + ":Data+delete-modal", modalAudit, structural + (modalAudit.modals > 0 ? 0 : 1));
+          await main.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+          await main.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+          await sleep(350);
+          const closed = await main.evaluate(`(() => { const modal = document.querySelector(".modal"); const active = document.activeElement; return { closed: !modal, focusRestored: /delete all|eliminar todo/i.test((active?.textContent || "").trim()) }; })()`);
+          if (!closed.closed) {
+            await main.evaluate(`(() => { [...document.querySelectorAll(".modal button")].find((b) => /cancel|cancelar/i.test((b.textContent || "").trim()))?.click(); return true; })()`);
+            await sleep(250);
+          }
+          checks += 1;
+          const closeFailures = (closed.closed ? 0 : 1) + (closed.focusRestored ? 0 : 1);
+          failures += closeFailures;
+          console.log("  " + view + ":Data+delete-modal-close closedByEscape=" + closed.closed + " focusRestored=" + closed.focusRestored + " failures=" + closeFailures);
+        }
+      }
+    } else {
+      reportCheck(view, await main.evaluate(auditExpression()), viewSwitchOk ? 0 : 1);
+      if (view === "chat") {
+        await main.evaluate(`(() => {
+          const holder = document.querySelector("#messages-inner") || document.body;
+          const wrapper = document.createElement("div");
+          wrapper.id = "a11y-markdown-fixture";
+          wrapper.innerHTML = ${JSON.stringify(markdownFixtureHtml)};
+          holder.appendChild(wrapper);
+          return true;
+        })()`);
+        await sleep(150);
+        reportCheck(view + "+markdown-code", await main.evaluate(auditExpression()), viewSwitchOk ? 0 : 1);
+        await main.evaluate(`(() => { document.querySelector("#a11y-markdown-fixture")?.remove(); return true; })()`);
+      }
     }
   }
   await main.evaluate(`(() => { [...document.querySelectorAll(".nav-btn")].find((b) => (b.title || "").toLowerCase() === "chat")?.click(); return true; })()`);

@@ -626,6 +626,69 @@ body.hud-body { background: transparent; overflow: hidden; }
 }
 .markdown pre code.hljs { background: transparent; padding: 0; }
 
+/* highlight.js ships a dark token palette (github-dark.css). Code blocks use
+   --bg-deep, which is light in the light theme, so override the token colours
+   with an AA-contrast light palette (all >= 5.8:1 on #f5f5f5). */
+:root[data-theme="light"] .markdown pre code.hljs,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-subst,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-emphasis,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-strong {
+  color: #171717;
+}
+:root[data-theme="light"] .markdown pre code.hljs .hljs-doctag,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-keyword,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-meta .hljs-keyword,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-template-tag,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-template-variable,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-type,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-variable.language_ {
+  color: #b62324;
+}
+:root[data-theme="light"] .markdown pre code.hljs .hljs-title,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-title.class_,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-title.function_ {
+  color: #6639ba;
+}
+:root[data-theme="light"] .markdown pre code.hljs .hljs-attr,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-attribute,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-literal,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-meta,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-number,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-operator,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-variable,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-selector-attr,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-selector-class,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-selector-id,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-section {
+  color: #0550ae;
+}
+:root[data-theme="light"] .markdown pre code.hljs .hljs-regexp,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-string,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-meta .hljs-string {
+  color: #0a3069;
+}
+:root[data-theme="light"] .markdown pre code.hljs .hljs-built_in,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-symbol {
+  color: #953800;
+}
+:root[data-theme="light"] .markdown pre code.hljs .hljs-comment,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-code,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-formula,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-punctuation,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-char.escape_,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-link {
+  color: #57606a;
+}
+:root[data-theme="light"] .markdown pre code.hljs .hljs-name,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-quote,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-selector-tag,
+:root[data-theme="light"] .markdown pre code.hljs .hljs-selector-pseudo {
+  color: #116329;
+}
+:root[data-theme="light"] .markdown pre code.hljs .hljs-bullet {
+  color: #7d4e00;
+}
+
 /* ---------- Live HUD floating question next to the cursor ---------- */
 .hud-question {
   position: absolute; left: 0; top: 0; z-index: 6; display: none; flex-direction: column; gap: 5px;
