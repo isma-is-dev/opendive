@@ -38,6 +38,24 @@ jobs:
       - name: Build Tauri app (bundles installer where supported)
         working-directory: apps/desktop
         run: npm run tauri build
+      - name: Prepare Windows installer and checksum
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = @(Get-ChildItem 'apps/desktop/src-tauri/target/release/bundle/nsis' -Filter '*.exe' -File)
+          if ($installer.Count -ne 1) { throw "Expected a single Windows installer" }
+          $folder = New-Item -ItemType Directory -Path 'windows-installer'
+          Copy-Item -LiteralPath $installer[0].FullName -Destination $folder.FullName
+          $digest = Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256
+          "$($digest.Hash.ToLowerInvariant())  $($installer[0].Name)" |
+            Set-Content -Path 'windows-installer/SHA256SUMS.txt' -Encoding ascii
+      - name: Upload standalone Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenDive-Windows-unsigned
+          path: windows-installer/
+          if-no-files-found: error
       - name: Build CLI
         run: cargo build --release -p opendive-cli
       - name: Upload bundles
@@ -45,7 +63,8 @@ jobs:
         with:
           name: companion-${{ matrix.target }}
           path: |
-            target/release/companion*
+            target/release/opendive
+            target/release/opendive.exe
             apps/desktop/src-tauri/target/release/bundle/**
       - name: Checksums
         shell: bash
