@@ -669,6 +669,20 @@ impl Executor {
                 cy = Some(y);
             }
         }
+        // Resolving a UIA target can outlive a cancellation. A late cursor
+        // would otherwise bring the HUD back after the user pressed Stop.
+        if self.emergency.is_triggered() || options.cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+            let reason = "cancelled before cursor placement".to_string();
+            return finish(
+                ExecutionStatus::Cancelled { reason: reason.clone() },
+                false,
+                reason,
+                serde_json::Value::Null,
+                false,
+                None,
+                None,
+            );
+        }
         let pacing_ms = if action.risk() == RiskLevel::ReadOnly {
             0
         } else {
@@ -677,6 +691,7 @@ impl Executor {
         if let Some(bus) = &self.events {
             bus.publish(CompanionEvent::AgentCursor {
                 active: true,
+                task_id: Some(envelope.task_id.clone()),
                 pacing_ms,
                 kind: kind.to_string(),
                 label: action.summary(),
@@ -865,6 +880,7 @@ impl Executor {
                 {
                     bus.publish(CompanionEvent::AgentCursor {
                         active: true,
+                        task_id: Some(envelope.task_id.clone()),
                         pacing_ms: 0,
                         kind: kind.to_string(),
                         label: action.summary(),
@@ -962,7 +978,7 @@ impl Executor {
             });
         }
         debug!(
-            action = %outcome.action.summary(),
+            action = %outcome.category,
             status = outcome.status.label(),
             ok = outcome.ok,
             "action execution finished"

@@ -3266,7 +3266,10 @@ async function initLiveHud(): Promise<void> {
   // Pick up an action that started before this HUD window finished loading.
   try {
     const last = await api.getLastAgentCursor();
-    if (last && (last as any).active) applyCursor(last);
+    if (last && (last as any).active && !hudTask && !currentActionId && !activeQuestionId) {
+      hudTask = (last as any).taskId ?? null;
+      applyCursor(last);
+    }
   } catch { /* ignore */ }
   try {
     const lastQ = await api.getLastAgentQuestion();
@@ -3477,7 +3480,12 @@ async function initStatusBar(): Promise<void> {
       applyMicLevel(Number(ev.event.rms || 0));
       return;
     }
-    tracker = reduceStatusEvent(tracker, ev);
+    // Keep raw paths, URL parameters and UI Automation IDs out of the
+    // always-on-top pill. Full details remain in permission requests.
+    const statusEvent = ev.type === "agent_cursor"
+      ? { ...ev, label: t("hud_" + ev.kind) }
+      : ev.type === "task_action_proposed" ? { ...ev, summary: "" } : ev;
+    tracker = reduceStatusEvent(tracker, statusEvent);
     render();
   });
   // Exposed for automated UI smoke checks (CDP) and debugging.

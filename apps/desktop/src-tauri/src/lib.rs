@@ -1760,6 +1760,7 @@ mod tests {
     fn cursor(active: bool) -> CompanionEvent {
         CompanionEvent::AgentCursor {
             active,
+            task_id: None,
             pacing_ms: 0,
             kind: "click".into(),
             label: "Click".into(),
