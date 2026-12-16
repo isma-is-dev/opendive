@@ -397,6 +397,20 @@ impl Companion {
         if direct_only && intent.is_none() {
             return Err("unrecognized local command".into());
         }
+        // Reject sensitive terms before recording the objective or sending
+        // a search URL to the browser. The overlay never retries this as chat.
+        if let Some([DirectIntent::SearchWeb { query, .. }]) = intent.as_deref() {
+            if query.len() > 512
+                || query.chars().any(char::is_control)
+                || companion_security::redact_secrets_and_env(query) != query.as_str()
+            {
+                return Err(if self.config().execution.language == "es" {
+                    "Usa una búsqueda breve sin credenciales ni datos privados."
+                } else {
+                    "Use a short search without credentials or private data."
+                }.into());
+            }
+        }
         let planner_model = if visual {
             Some(self.local_vision_model()?)
         } else if intent.is_none() {
@@ -611,6 +625,7 @@ impl Companion {
             IntentRouter::parse_plan(objective).as_deref().and_then(|plan| plan.first()),
             Some(
                 DirectIntent::Navigate { .. }
+                    | DirectIntent::SearchWeb { .. }
                     | DirectIntent::FocusControl { .. }
                     | DirectIntent::MaximizeActiveWindow
                     | DirectIntent::MinimizeActiveWindow
@@ -639,6 +654,22 @@ impl Companion {
                 None,
                 format!("Opened website '{url}'."),
             )),
+            DirectIntent::SearchWeb { engine, query } => {
+                let spanish = self.config().execution.language == "es";
+                if self.profile() == companion_protocol::ExecutionProfile::Offline {
+                    return Err(if spanish {
+                        "Las búsquedas web están desactivadas en el perfil sin conexión."
+                    } else {
+                        "Web search is unavailable in the Offline profile."
+                    }.into());
+                }
+                let description = if spanish {
+                    format!("Búsqueda abierta en {}.", engine.name())
+                } else {
+                    format!("Opened search in {}.", engine.name())
+                };
+                Ok((engine.open_query(query), None, description))
+            }
             DirectIntent::OpenKnownFolder { folder } => {
                 let home = home.ok_or_else(|| "home directory is unknown".to_string())?;
                 let path = home.join(folder.subdir());

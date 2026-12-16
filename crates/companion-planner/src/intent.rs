@@ -5,6 +5,7 @@
 //! returns `None` and goes to the planner. The router never executes anything:
 //! it only classifies the user's utterance into a [`DirectIntent`].
 
+use companion_protocol::SearchEngine;
 use companion_security::normalize_utterance;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -63,6 +64,10 @@ pub enum DirectIntent {
     OpenWebsite {
         url: String,
     },
+    SearchWeb {
+        engine: SearchEngine,
+        query: String,
+    },
     OpenKnownFolder {
         folder: KnownFolder,
     },
@@ -110,6 +115,7 @@ impl DirectIntent {
         match self {
             Self::OpenApplication { .. } => "open_application",
             Self::OpenWebsite { .. } => "open_website",
+            Self::SearchWeb { .. } => "search_web",
             Self::OpenKnownFolder { .. } => "open_known_folder",
             Self::SearchFiles { .. } => "search_files",
             Self::ListWindows => "list_windows",
@@ -302,6 +308,31 @@ impl IntentRouter {
     /// Try to resolve an utterance deterministically. Returns `None` when the
     /// command is complex, ambiguous or not a direct command.
     pub fn parse(text: &str) -> Option<DirectIntent> {
+        // Preserve case and punctuation in search terms, including C++ and C#.
+        // A compound objective must reach the planner intact, never fall
+        // through to a local file search or a partial app launch.
+        if let Some(prefix) = web_prefix().captures(text.trim()) {
+            let query = text.trim()[prefix.get(0)?.end()..].trim();
+            let provider = prefix
+                .get(1)
+                .or_else(|| prefix.get(2))
+                .map(|m| m.as_str().to_ascii_lowercase());
+            let engine = match provider.as_deref() {
+                Some("google") => SearchEngine::Google,
+                Some("bing") => SearchEngine::Bing,
+                _ => SearchEngine::DuckDuckGo,
+            };
+            if query.is_empty()
+                || query.contains([';', '\n', '\r'])
+                || web_followup().is_match(&normalize_utterance(query))
+            {
+                return None;
+            }
+            return Some(DirectIntent::SearchWeb {
+                engine,
+                query: query.to_string(),
+            });
+        }
         let clean = clean_utterance(text);
         if clean.is_empty() {
             return None;
@@ -814,6 +845,38 @@ fn re_dims() -> &'static Regex {
 fn re_resize_with_dims() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^(?:cambia(?:r)?\s+el\s+tama[nñ]o\s+de\s+(?:esta|la)\s+ventana|redimensiona(?:r)?\s+(?:esta|la)\s+ventana|resize\s+(?:this|the)\s+window)(?:\s+a\s+|\s+to\s+)?\s*(\d{3,4})\s*(?:x|×|por|by)\s*(\d{3,4})$").expect("valid regex"))
+}
+
+/// Only an explicit web destination opts into sending terms to a search
+/// engine. "Search for ..." alone may refer to a local file.
+fn web_prefix() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?ix)^(?:",
+            r"(?:abre\s+(?:el\s+)?navegador|open\s+(?:the\s+)?browser)",
+            r"(?:\s*,\s*|\s+)(?:(?:y|and)\s+)?(?:busca|search)",
+            r"(?:\s+(?:(?:en|on)\s+)?(google|bing|duckduckgo))?(?:\s+for)?",
+            r"|(?:busca|b[uú]scame|buscar)\s+en\s+(?:la\s+web|internet)",
+            r"|search\s+(?:the\s+)?web\s+for",
+            r"|(?:(?:busca|b[uú]scame|buscar)\s+en|search(?:\s+on)?)\s+",
+            r"(google|bing|duckduckgo)(?:\s+for)?",
+            r")\s+",
+        ))
+        .expect("valid web search prefix")
+    })
+}
+
+fn web_followup() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"\b(?:y|luego|despues|dime|dinos|explica|explicame|resumeme|compara|",
+            r"elige|ensename|muestrame|abre|pulsa|compra|reserva|descarga|",
+            r"and|then|tell\s+me|explain|summarize|compare|choose|show\s+me|open|buy|book|download)\b",
+        ))
+        .expect("valid web follow-up")
+    })
 }
 
 fn re_search_es() -> &'static Regex {

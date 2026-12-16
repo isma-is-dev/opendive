@@ -77,9 +77,15 @@ shows the active shortcut if Windows reserved the default. For browser
 navigation, bring a browser to the foreground, open the overlay and enter
 **next tab** or **siguiente pestaña**. Review any permission request.
 
+For a direct web search, try **search Google for Rust async** or **busca en
+Bing trenes a Madrid**. **Abre el navegador y busca vuelos a Madrid** uses
+DuckDuckGo in your default browser. These shortcuts send the query to the
+search engine, require no model and are disabled in Offline. Requests to
+compare results or report a price still need a planner and visible evidence.
+
 See [Getting Started](docs/user-guide/GETTING_STARTED.md) for optional
 speech recognition, hands-free pause settings and local visual planning.
-The new shortcuts, voice changes and installer packaging await Windows verification.
+The new shortcuts, cursor, web searches, voice changes and installer packaging await Windows verification.
 
 ### Build from source
 
