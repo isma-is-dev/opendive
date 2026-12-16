@@ -2494,7 +2494,7 @@ async function initOverlay(): Promise<void> {
     shell.querySelector(".overlay-composer")?.classList.toggle("hidden", Boolean(questionId));
     if (document.hasFocus() && !state.confirmation) (questionId ? answer : textarea).focus();
   }
-  answerForm.addEventListener("submit", async ev => {
+  answerForm.addEventListener("submit", async (ev: SubmitEvent) => {
     ev.preventDefault();
     const id = questionId;
     const value = answer.value.trim();
