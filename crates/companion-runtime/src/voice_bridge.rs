@@ -344,7 +344,7 @@ impl Companion {
         let gate = Arc::new(AtomicBool::new(mode == VoiceMode::HandsFree));
         {
             let mut v = self.voice.lock().await;
-            v.asr = Some(asr);
+            v.asr = Some(asr.clone());
             v.mode = Some(mode);
             v.active = true;
             v.state = VoiceState::Listening;
@@ -382,6 +382,7 @@ impl Companion {
                 cancel,
                 gate,
                 voice_settings,
+                asr,
             )
             .await;
         });
@@ -735,6 +736,78 @@ impl Companion {
     }
 }
 
+// Keep the same 300 ms tail in both the early and final decode. A
+// continuation, even below the usual speech threshold, invalidates the job.
+// Dropping the receiver cancels the HTTP future without blocking capture.
+type LocalDecode = tokio::sync::oneshot::Receiver<companion_voice::Transcript>;
+
+#[derive(Default)]
+struct QuietTail {
+    samples: usize,
+    decode: Option<LocalDecode>,
+}
+
+impl QuietTail {
+    const PAD: usize = 16_000 * 300 / 1000;
+
+    fn observe(&mut self, frame: &[f32], vad: &EnergyVad, ended: bool) {
+        let quiet_db = (vad.noise_floor_db() + 6.0).clamp(-68.0, -50.0);
+        if (ended || vad.silence_ms() > 0)
+            && companion_voice::rms(frame) <= 10.0_f32.powf(quiet_db / 20.0)
+        {
+            self.samples += frame.len();
+        } else {
+            *self = Self::default();
+        }
+    }
+
+    fn audio_len(&self, len: usize) -> usize {
+        len.saturating_sub(self.samples.saturating_sub(Self::PAD))
+    }
+
+    fn prepare(&mut self, asr: Arc<dyn AsrEngine>, segment: &[f32], language: &str) {
+        let audio = segment[..self.audio_len(segment.len())].to_vec();
+        let options = AsrOptions {
+            language: Some(language.to_string()).filter(|s| !s.trim().is_empty()),
+            partial: false,
+        };
+        let (mut tx, rx) = tokio::sync::oneshot::channel();
+        self.decode = Some(rx);
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                biased;
+                _ = tx.closed() => return,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => return,
+                result = asr.transcribe(&audio, 16_000, &options) => result,
+            };
+            if let Ok(transcript) = result {
+                let _ = tx.send(transcript);
+            }
+        });
+    }
+
+    fn finish(&mut self, segment: &mut Vec<f32>) -> Option<LocalDecode> {
+        segment.truncate(self.audio_len(segment.len()));
+        std::mem::take(self).decode
+    }
+}
+
+async fn decode_turn(
+    controller: &VoiceController,
+    prepared: Option<LocalDecode>,
+    segment: &[f32],
+    sample_rate: u32,
+    options: &AsrOptions,
+    emergency: &companion_security::EmergencyStop,
+) -> Result<TurnOutcome, companion_voice::VoiceError> {
+    if let Some(prepared) = prepared {
+        if let Ok(transcript) = prepared.await {
+            return Ok(controller.classify_transcript(transcript, emergency));
+        }
+    }
+    controller.transcribe_segment(segment, sample_rate, options, emergency).await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn voice_capture_loop(
     events: companion_events::EventBus,
@@ -745,6 +818,7 @@ async fn voice_capture_loop(
     cancel: CancellationToken,
     gate: Arc<AtomicBool>,
     settings: VoiceSettings,
+    session_asr: Arc<dyn AsrEngine>,
 ) {
     let config = VadConfig {
         speech_start_ms: 80,
@@ -757,17 +831,14 @@ async fn voice_capture_loop(
     const PRE_ROLL: usize = 16_000 * 320 / 1000;
     let mut lead = std::collections::VecDeque::with_capacity(PRE_ROLL);
     let mut partial: Option<tokio::task::JoinHandle<()>> = None;
+    let mut tail = QuietTail::default();
     let mut next_preview = 0;
     let mut overflow = false;
     let preview_interval = settings.partial_interval_ms.clamp(1000, 5000) as usize * 16;
-    let preview_asr = if settings.asr_engine == "hex" && settings.asr_base_url.is_none() {
-        match &companion {
-            Some(owner) => owner.voice.lock().await.asr.clone(),
-            None => None,
-        }
-    } else {
-        None
-    };
+    // Bind speculative audio to the engine configured for this exact
+    // capture session, even if the user restarts voice with a new endpoint.
+    let preview_asr = (settings.asr_engine == "hex" && settings.asr_base_url.is_none())
+        .then_some(session_asr);
     let mut segment: Vec<f32> = Vec::new();
     let mut speech_active = false;
     let mut level_counter: u32 = 0;
@@ -795,10 +866,11 @@ async fn voice_capture_loop(
                     if let Some(job) = partial.take() { job.abort(); }
                     if speech_active {
                         speech_active = false;
+                        let prepared = tail.finish(&mut segment);
                         let finished = std::mem::take(&mut segment);
                         if finished.len() >= 1600 {
                             if let Some(companion) = &companion {
-                                spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn, question_at_onset.take());
+                                spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn, question_at_onset.take(), prepared);
                             }
                         }
                     }
@@ -821,6 +893,7 @@ async fn voice_capture_loop(
                 // limit. Never dispatch a clipped command or its trailing half.
                 if (started && ended) || segment.len() > 16_000 * 90 {
                     if let Some(job) = partial.take() { job.abort(); }
+                    tail = QuietTail::default();
                     overflow = true;
                     speech_active = false;
                     segment.clear();
@@ -887,6 +960,17 @@ async fn voice_capture_loop(
                 } else if speech_active {
                     segment.extend_from_slice(&frame);
                 }
+                if let Some(asr) = preview_asr.as_ref().filter(|_| speech_active) {
+                    tail.observe(&frame, &vad, ended);
+                    // Never queue a second decode behind an unfinished preview.
+                    // A long or noisy utterance still uses the normal final path.
+                    if !ended && tail.samples >= QuietTail::PAD && tail.decode.is_none()
+                        && segment.len() <= 16_000 * 12
+                        && partial.as_ref().is_none_or(|job| job.is_finished())
+                    {
+                        tail.prepare(asr.clone(), &segment, &settings.language);
+                    }
+                }
                 // Preview on the local service while speaking. Never queue
                 // partials behind a slow decoder or execute an interim command.
                 if speech_active && !ended && segment.len() >= next_preview
@@ -923,14 +1007,19 @@ async fn voice_capture_loop(
                     if let Some(job) = partial.take() { job.abort(); }
                     // Keep a short tail for unvoiced consonants, not the
                     // entire end-of-turn wait, in the final ASR request.
-                    let trim = config.hangover_ms.saturating_sub(300) as usize * 16;
-                    segment.truncate(segment.len().saturating_sub(trim));
+                    let prepared = if preview_asr.is_some() {
+                        tail.finish(&mut segment)
+                    } else {
+                        let trim = config.hangover_ms.saturating_sub(300) as usize * 16;
+                        segment.truncate(segment.len().saturating_sub(trim));
+                        None
+                    };
                     speech_active = false;
                     let finished = std::mem::take(&mut segment);
                     if finished.len() >= 1600 {
                         events.publish_voice(VoiceEvent::EndOfTurn);
                         if let Some(companion) = &companion {
-                            spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn, question_at_onset.take());
+                            spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn, question_at_onset.take(), prepared);
                         }
                     }
                 }
@@ -953,6 +1042,7 @@ fn spawn_voice_segment(
     cancel: &CancellationToken,
     current_turn: &mut Option<CancellationToken>,
     question_id: Option<String>,
+    prepared: Option<LocalDecode>,
 ) {
     if let Some(id) = question_id {
         // This is a reply to the existing task. Never reclassify late audio
@@ -982,7 +1072,7 @@ fn spawn_voice_segment(
             let result = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return,
-                res = controller.transcribe_segment(&segment, sample_rate, &options, &owner.emergency) => res,
+                res = decode_turn(&controller, prepared, &segment, sample_rate, &options, &owner.emergency) => res,
             };
             if cancel.is_cancelled() { return; }
             match result {
@@ -1015,6 +1105,7 @@ fn spawn_voice_segment(
             sample_rate,
             &cancel,
             &turn_cancel,
+            prepared,
         )
         .await;
     });
@@ -1030,6 +1121,7 @@ async fn handle_voice_segment(
     sample_rate: u32,
     cancel: &CancellationToken,
     turn_cancel: &CancellationToken,
+    prepared: Option<LocalDecode>,
 ) {
     if cancel.is_cancelled() || turn_cancel.is_cancelled() {
         return;
@@ -1057,7 +1149,7 @@ async fn handle_voice_segment(
         biased;
         _ = cancel.cancelled() => return,
         _ = turn_cancel.cancelled() => return,
-        result = controller.transcribe_segment(&segment, sample_rate, &options, emergency) => result,
+        result = decode_turn(&controller, prepared, &segment, sample_rate, &options, emergency) => result,
     };
 
     if cancel.is_cancelled() || turn_cancel.is_cancelled() {
@@ -1211,6 +1303,7 @@ mod tests {
             16000,
             &CancellationToken::new(),
             &turn_cancel,
+            None,
         )
         .await;
         // The deterministic Live intent opens Notepad; no chat model is used.

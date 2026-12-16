@@ -135,8 +135,12 @@ sending to 0.6 s for short commands, 1.1 s for conversation or 1.8 s for longer
 pauses. Restart listening after changing it. The pause is only the silence
 threshold. Recognition and task execution add time. While listening, OpenDive
 keeps up to 320 ms of recent input to retain the start of the phrase. With
-auto-discovered Hex it can preview transcripts while you speak. Only final
-transcripts start tasks. Emergency phrases can stop a task during a preview.
+auto-discovered Hex it can preview transcripts while you speak. For a short
+utterance it can also start a local transcription after 300 ms of quiet.
+If speech resumes or a softer sound interrupts that quiet, OpenDive discards
+the preliminary result. Only the final transcript after your chosen pause or
+push-to-talk release can start a task. Emergency phrases can still stop a
+task during a preview. Custom endpoints skip this optimization.
 
 A new utterance interrupts the previous voice turn. Stopping listening also
 cancels its pending task. Other chat sessions can keep generating. If wake
