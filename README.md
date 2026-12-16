@@ -36,8 +36,9 @@ maintainers.
   a transparent click-through **HUD** draws a visible agent cursor, an action
   caption with the outcome, click ripples and drag trails on the right monitor.
   When the planner needs a clarification it shows a **floating question next
-  to the cursor** and waits for a short **spoken answer** through Hex (or a
-  typed answer via `answer_live_question`), then continues the same task.
+  to the cursor**. Reply by keyboard in the app or overlay, or choose **Use
+  microphone** for that question to answer with Hex. Asking a question does
+  not activate the microphone.
   Every action goes through policy, specific confirmations and freshness
   checks; stale clicks are rejected and semantically-unchanged screens are
   re-observed right before execution so slow models still work.
@@ -63,28 +64,23 @@ maintainers.
 The app reports a live capability matrix in Settings → Doctor so you always
 see what your platform/backend can actually do.
 
-## Quick start (Windows)
+## Quick start
 
-1. Install [Rust](https://rustup.rs), Node.js 20+ (Node 24 recommended for
-   `npm test`), npm and (for the UI) MSVC build tools + WebView2.
-2. Clone and test:
-   ```powershell
-   git clone https://github.com/isma-is-dev/opendive
-   cd opendive
-   cargo test --workspace
-   ```
-3. Run the CLI: `cargo run -p opendive-cli -- doctor`
-4. Run the desktop app:
-   ```powershell
-   cd apps/desktop
-   npm install --no-audit --no-fund --legacy-peer-deps
-   npm run tauri dev
-   ```
-   Build an installer with `npm run tauri build` (NSIS/MSI requires the Tauri
-   bundler tools; unsigned builds are produced by CI).
+**No public desktop installer is available for this development build.**
+Follow [the source setup and platform-specific build guide](docs/user-guide/GETTING_STARTED.md).
+Windows 11 x64 is the primary target; Linux and macOS are experimental.
 
-No account, subscription or API key is required to start: configure a local
-model or pick a free model provider.
+After installing native prerequisites, open a terminal in the repo:
+
+```sh
+cd apps/desktop
+npm install --no-audit --no-fund --legacy-peer-deps
+npm run tauri dev
+```
+
+No account, subscription or API key is required to launch. To check native
+capabilities without the GUI, run `cargo run -p opendive-cli -- doctor` from the
+repository root. Choose a local model or a provider separately.
 
 ## Using free and local models
 
@@ -130,9 +126,10 @@ cargo run -p opendive-cli -- chat -m ollama/qwen2.5vl:7b "Hello, local world"
   is installed, OpenDive discovers its local API automatically
   (`local-api.json`, no endpoint to configure) and starts Hex if it is closed.
   The composer microphone runs a Hex dictation session with live partials;
-  Live Mode's `ask_user` tool shows the question next to the agent cursor,
-  listens for a short 6-second voice window, auto-finishes the Hex capture and
-  feeds the transcript back to the planner. No audio is stored.
+  Live Mode's `ask_user` tool shows a question next to the agent cursor.
+  Only when you choose **Use microphone** does OpenDive capture up to six
+  seconds and pass the recognized answer to the same task. OpenDive does
+  not store raw audio.
 - Raw audio is never stored; emergency voice phrases cancel locally before any
   model is consulted.
 
@@ -195,8 +192,8 @@ See [SECURITY.md](SECURITY.md), [PRIVACY.md](PRIVACY.md) and
   detection of its own, so spoken questions use a fixed short 6 s window
   (partials can end it earlier) and Hex partials are optional depending on GPU
   streaming.
-- Releases are currently **unsigned**; no auto-update is enabled. Do not
-  assume notarisation or code-signing that has not been performed.
+- Development artifacts are **unsigned**; no auto-update is enabled.
+  Checksums detect corruption, not authenticity or notarisation.
 - Benchmarks measure this app's own operations; they are not a claim of
   parity with any proprietary product.
 
@@ -230,6 +227,37 @@ npm test        # HUD/composer unit tests (Node 24 built-in TypeScript test runn
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
+
+### Test the voice UI without a microphone
+
+From `apps/desktop`, use Node 24 and install the development dependencies.
+Install a test browser once with `npx playwright install chromium --only-shell`,
+or set `OPENDIVE_CHROMIUM` to an existing Chromium executable. Run
+`npm run smoke:voice`. It compiles the production frontend, then opens the
+capsule, main window and overlay in isolated, offline browser contexts.
+The test supplies synthetic Tauri events and records mock responses. It
+checks voice phases, keyboard controls, denial, permission scope, edits during
+dictation, out-of-order replies and recovery after a failed stop. No service,
+model, account or real desktop action is used. It also runs the vendored
+axe rules on the visible capsule in both languages and on the two composers
+and permission dialogs. These focused checks are not a full accessibility
+audit or a substitute for testing with a screen reader.
+
+For the matching runtime tests, run these from the repository root:
+
+```bash
+cargo test -p companion-runtime --lib voice_bridge
+cargo test -p companion-runtime --test runtime emergency
+cargo test -p companion-runtime --test runtime hex_dictation_streams
+```
+
+These use fake capture and playback, synthetic audio, and local HTTP test
+doubles. They interrupt delayed recognition, replace an in-flight reply, clear
+an emergency immediately and reject a late decision for the cancelled request.
+
+This is a UI regression test, not evidence that hardware capture, recognition,
+native window focus or a signed installer works. The [usage guide](docs/user-guide/USAGE_SUMMARY.md#2b-voice-and-activity-capsule)
+describes the controls and the distinction between Stop and emergency stop.
 
 ## Extensions
 

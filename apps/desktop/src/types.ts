@@ -86,6 +86,7 @@ export interface TaskInfo {
   createdAtUnixMs: number; updatedAtUnixMs: number; steps: number; actionsExecuted: number;
   lastError?: string | null; summary?: string | null;
 }
+export type GuideReadiness = "capture_available" | "limited_capture" | "accessible_only" | "unavailable";
 export interface GuideStep {
   index: number; text: string; shape: "highlight" | "arrow" | "circle" | "dim_outside";
   rect: { x: number; y: number; width: number; height: number }; monitorId?: number | null;
@@ -111,10 +112,10 @@ export interface DoctorReport {
   ok: boolean; platform: PlatformCapabilities; providers: ProviderStatus[];
   opencodeAvailable: boolean; opencodeDetail: string; storagePath: string;
   dataCounts: { sessions: number; messages: number; actions: number; memories: number };
-  voice: { inputs: string[]; asrEngine: string; ttsEngine: string; notes: string[] };
+  voice: { inputs: string[]; inputStatus: VoiceInputStatus; asrEngine: string; ttsEngine: string; notes: string[] };
   profile: string; checks: { name: string; ok: boolean; detail: string }[]; version: string;
 }
-export interface OpenCodeStatus { available: boolean; baseUrl?: string | null; detail: string; cliVersion?: string | null; }
+export interface OpenCodeStatus { available: boolean; blockedByOffline?: boolean; baseUrl?: string | null; detail: string; cliVersion?: string | null; }
 export interface OpenCodeSession { id: string; title?: string; parentId?: string | null; updatedAt?: number | null; }
 export interface OpenCodeAgent { name: string; id?: string | null; description?: string | null; mode?: string | null; }
 export interface OpenCodeModel { providerId: string; modelId: string; name?: string; free: boolean; variants: string[]; }
@@ -132,12 +133,13 @@ export interface AppSnapshot {
   settings: SettingsSnapshot; session?: SessionDetail | null; sessions: SessionSummary[];
   models: ModelInfo[]; providers: ProviderStatus[]; platform: PlatformCapabilities;
   permissions: PermissionGrant[]; pendingConfirmations: ConfirmationRequest[];
-  activeTask?: TaskInfo | null; guide?: GuideSession | null; opencode: OpenCodeStatus; hex: HexStatus;
-  emergencyActive: boolean; voice: { state: string; listening: boolean; partial: string; lastTranscript: string };
-  version: string; hotkeyRegistered: boolean; hotkeyError?: string | null;
+  activeTask?: TaskInfo | null; guide?: GuideSession | null; guideReadiness: GuideReadiness; opencode: OpenCodeStatus | null; hex: HexStatus | null;
+  emergencyActive: boolean; voice: { state: string; listening: boolean; partial: string; lastTranscript: string; speaking?: boolean };
+  version: string; hotkeySupported: boolean; hotkeyRegistered: boolean; hotkeyError?: string | null;
 }
 export interface CompanionEventEnvelope { seq: number; timestampUnixMs: number; event: Record<string, unknown> & { type: string }; }
-export interface VoiceDevices { inputs: { id: string; name: string; isDefault: boolean }[]; outputs: { id: string; name: string; isDefault: boolean }[]; }
+export type VoiceInputStatus = "detected" | "none_reported" | "unavailable";
+export interface VoiceDevices { inputStatus: VoiceInputStatus; inputs: { id: string; name: string; isDefault: boolean }[]; outputs: { id: string; name: string; isDefault: boolean }[]; }
 export interface PreviewResult { dataUrl?: string | null; width: number; height: number; error?: string | null; }
 export interface ChatSendResult { sessionId: string; messageId: string; }
 export interface SessionsPage { sessions: SessionSummary[]; }

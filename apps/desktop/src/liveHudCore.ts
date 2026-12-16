@@ -176,12 +176,20 @@ export function normalizeHudKind(kind: string | null | undefined): string {
 }
 
 // ---------------------------------------------------------------------------
-// Minimal top-center working status pill ("Listening" / reasoning / stop)
+// Minimal top-center voice capsule. This is display state, never authority.
 // ---------------------------------------------------------------------------
 
+type VoicePhase = "idle" | "listening" | "capturing" | "transcribing" | "thinking" | "speaking";
+type PendingReview = { id: string; taskId?: string | null };
+
 export interface StatusTracker {
-  listening: boolean;
-  listeningDetail: string;
+  emergencyActive: boolean;
+  voicePhase: VoicePhase;
+  voiceActive: boolean;
+  voiceDetail: string;
+  dictating: boolean;
+  dictationDetail: string;
+  pending: PendingReview[];
   chatStreaming: boolean;
   chatHasText: boolean;
   taskActive: boolean;
@@ -191,20 +199,64 @@ export interface StatusTracker {
 
 export interface StatusSnapshot {
   active: boolean;
-  mode: "listening" | "thinking" | "working";
+  mode: "listening" | "transcribing" | "thinking" | "speaking" | "working" | "review";
   detail: string;
 }
 
-export function initialStatusTracker(): StatusTracker {
+export function initialStatusTracker(emergencyActive = false): StatusTracker {
   return {
-    listening: false,
-    listeningDetail: "",
+    emergencyActive,
+    voicePhase: "idle",
+    voiceActive: false,
+    voiceDetail: "",
+    dictating: false,
+    dictationDetail: "",
+    pending: [],
     chatStreaming: false,
     chatHasText: false,
     taskActive: false,
     guideActive: false,
     detail: "",
   };
+}
+
+interface VoiceSnapshot {
+  state: string;
+  listening: boolean;
+  partial: string;
+  speaking?: boolean;
+}
+
+/** Start the composer and the HUD from the same native voice signals. */
+export function statusFromVoice(voice: VoiceSnapshot): StatusTracker {
+  const state = reduceStatusEvent(initialStatusTracker(), { type: "voice", event: {
+    type: "state_changed", state: voice.speaking ? "speaking" : voice.state,
+  } });
+  state.voiceActive = voice.listening;
+  if (state.voiceActive) state.voiceDetail = voice.partial;
+  return state;
+}
+
+/** Restore only live signals on webview startup; never resurrect a previous transcript. */
+export function statusFromSnapshot(snap: {
+  emergencyActive: boolean;
+  voice: VoiceSnapshot;
+  activeTask?: { state: string } | null;
+  guide?: { active: boolean } | null;
+  pendingConfirmations: PendingReview[];
+}): StatusTracker {
+  if (snap.emergencyActive) return initialStatusTracker(true);
+  let state = statusFromVoice(snap.voice);
+  state.taskActive = !!snap.activeTask && !isTerminal(snap.activeTask.state);
+  state.guideActive = !!snap.guide?.active;
+  for (const request of snap.pendingConfirmations) {
+    state = reduceStatusEvent(state, { type: "confirmation_requested", request });
+  }
+  return state;
+}
+
+function isTerminal(state: string): boolean {
+  return ["completed", "failed", "cancelled"].includes(state);
 }
 
 /** Keep the tail of live reasoning text, collapsed to a single line. */
@@ -215,14 +267,29 @@ export function clampStatusDetail(text: string, max = 72): string {
 }
 
 export function deriveStatus(state: StatusTracker): StatusSnapshot {
-  if (state.listening) {
-    return { active: true, mode: "listening", detail: clampStatusDetail(state.listeningDetail) };
+  // Review only opens the trusted dialog. Never echo a proposed action, grant
+  // a permission or interpret speech as a decision in this window.
+  if (state.pending.length) return { active: true, mode: "review", detail: "" };
+  if (state.dictating) return { active: true, mode: "listening", detail: clampStatusDetail(state.dictationDetail) };
+  if (state.voicePhase === "speaking") return { active: true, mode: "speaking", detail: "" };
+  if (state.voicePhase === "capturing" || state.voicePhase === "transcribing") {
+    return {
+      active: true,
+      mode: state.voicePhase === "capturing" ? "listening" : "transcribing",
+      detail: clampStatusDetail(state.voiceDetail),
+    };
+  }
+  if (state.voicePhase === "thinking") {
+    return { active: true, mode: "thinking", detail: clampStatusDetail(state.voiceDetail) };
   }
   if (state.chatStreaming) {
     return { active: true, mode: "thinking", detail: clampStatusDetail(state.detail) };
   }
   if (state.taskActive || state.guideActive) {
     return { active: true, mode: "working", detail: clampStatusDetail(state.detail) };
+  }
+  if (state.voicePhase === "listening") {
+    return { active: true, mode: "listening", detail: clampStatusDetail(state.voiceDetail) };
   }
   return { active: false, mode: "working", detail: "" };
 }
@@ -233,32 +300,90 @@ export function deriveStatus(state: StatusTracker): StatusSnapshot {
  */
 export function reduceStatusEvent(prev: StatusTracker, ev: any): StatusTracker {
   if (!ev || typeof ev.type !== "string") return prev;
+  if (ev.type === "emergency_stop") {
+    if (ev.active) return initialStatusTracker(true);
+    return prev.emergencyActive ? initialStatusTracker() : prev;
+  }
+  // Old callbacks from stopped devices or cancelled work can still arrive.
+  if (prev.emergencyActive) return prev;
   const next: StatusTracker = { ...prev };
   switch (ev.type) {
+    case "confirmation_requested": {
+      const { id, taskId } = ev.request ?? {};
+      if (typeof id === "string" && id && !prev.pending.some((p) => p.id === id)) {
+        next.pending = [...prev.pending, { id, taskId }];
+      }
+      break;
+    }
+    case "confirmation_resolved": {
+      next.pending = prev.pending.filter((p) => p.id !== ev.id);
+      break;
+    }
     case "dictation": {
-      next.listening = Boolean(ev.active);
-      next.listeningDetail = ev.active ? String(ev.partial ?? "") : "";
+      next.dictating = Boolean(ev.active);
+      next.dictationDetail = ev.active ? String(ev.partial ?? "") : "";
       break;
     }
     case "voice": {
       const inner = ev.event ?? {};
-      if (inner.type === "state_changed") {
-        const state = String(inner.state ?? "");
-        // Continuous voice mode stays "active" through transcribing/thinking/
-        // speaking so the pill keeps Listening visible until Stop/idle.
-        const active = ["listening", "capturing", "transcribing", "thinking", "speaking"].includes(state);
-        next.listening = active;
-        if (!active) next.listeningDetail = "";
-      } else if (inner.type === "partial_transcript") {
-        next.listening = true;
-        next.listeningDetail = String(inner.text ?? "");
-      } else if (inner.type === "final_transcript") {
-        next.listening = true;
-        next.listeningDetail = String(inner.text ?? "");
-      } else if (inner.type === "speech_started") {
-        next.listeningDetail = "";
-      } else if (inner.type === "speech_interrupted") {
-        next.listeningDetail = "";
+      // The runtime emits end_of_turn/final_transcript and speaking_started/
+      // finished directly, not necessarily a state_changed for every phase.
+      switch (inner.type) {
+        case "state_changed":
+          switch (inner.state) {
+            case "listening":
+            case "capturing":
+            case "transcribing":
+            case "thinking":
+              next.voiceActive = true;
+              next.voicePhase = inner.state;
+              if (inner.state === "listening" || inner.state === "capturing") next.voiceDetail = "";
+              break;
+            case "speaking":
+              next.voicePhase = "speaking";
+              next.voiceDetail = "";
+              break;
+            case "idle":
+            case "interrupted":
+            case "error":
+              next.voiceActive = false;
+              next.voicePhase = "idle";
+              next.voiceDetail = "";
+              break;
+          }
+          break;
+        case "speech_started":
+          if (prev.voiceActive) {
+            next.voicePhase = "capturing";
+            next.voiceDetail = "";
+          }
+          break;
+        case "end_of_turn":
+          if (prev.voiceActive) next.voicePhase = "transcribing";
+          break;
+        case "partial_transcript":
+        case "final_transcript":
+          if (prev.voiceActive && prev.voicePhase !== "speaking") {
+            next.voiceDetail = String(inner.text ?? "");
+            if (inner.type === "final_transcript") next.voicePhase = "thinking";
+          }
+          break;
+        case "speaking_started":
+          next.voicePhase = "speaking";
+          next.voiceDetail = "";
+          break;
+        case "speaking_finished":
+        case "speech_interrupted":
+        case "error":
+          // A playback completion may arrive after barge-in has already
+          // switched to a new capture. Do not clear the new turn.
+          if (prev.voicePhase !== "capturing" && (inner.type !== "speaking_finished" || prev.voicePhase === "speaking")) {
+            next.voicePhase = prev.voiceActive ? "listening" : "idle";
+            next.voiceDetail = "";
+          }
+          break;
+        case "emergency_command":
+          return initialStatusTracker();
       }
       break;
     }
@@ -297,7 +422,8 @@ export function reduceStatusEvent(prev: StatusTracker, ev: any): StatusTracker {
     }
     case "task_state_changed": {
       const state = String(ev.state ?? "");
-      if (["completed", "failed", "cancelled"].includes(state)) {
+      if (isTerminal(state)) {
+        next.pending = prev.pending.filter((p) => !ev.taskId || p.taskId !== ev.taskId);
         next.taskActive = false;
         if (!next.chatStreaming) next.detail = "";
       } else {
@@ -325,13 +451,14 @@ export function reduceStatusEvent(prev: StatusTracker, ev: any): StatusTracker {
       break;
     }
     case "task_finished": {
+      next.pending = prev.pending.filter((p) => !ev.taskId || p.taskId !== ev.taskId);
       next.taskActive = false;
       if (!next.chatStreaming) next.detail = "";
       break;
     }
     case "guide_updated": {
       const guide = ev.guide;
-      if (guide) {
+      if (guide && guide.active !== false) {
         next.guideActive = true;
         const steps = Array.isArray(guide.steps) ? guide.steps : [];
         const current = steps.find((s: any) => s && s.status === "active") ?? steps.find((s: any) => s && s.status !== "done");
@@ -340,18 +467,6 @@ export function reduceStatusEvent(prev: StatusTracker, ev: any): StatusTracker {
       } else {
         next.guideActive = false;
         if (!next.chatStreaming && !next.taskActive) next.detail = "";
-      }
-      break;
-    }
-    case "emergency_stop": {
-      if (ev.active) {
-        next.listening = false;
-        next.listeningDetail = "";
-        next.chatStreaming = false;
-        next.chatHasText = false;
-        next.taskActive = false;
-        next.guideActive = false;
-        next.detail = "";
       }
       break;
     }

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
@@ -132,6 +132,7 @@ impl EmergencyMatcher {
 #[derive(Debug)]
 struct EmergencyInner {
     active: AtomicBool,
+    activation: AtomicU64,
     reason: Mutex<String>,
     tx: watch::Sender<bool>,
 }
@@ -158,6 +159,7 @@ impl EmergencyStop {
         Self {
             inner: Arc::new(EmergencyInner {
                 active: AtomicBool::new(false),
+                activation: AtomicU64::new(0),
                 reason: Mutex::new(String::new()),
                 tx,
             }),
@@ -172,6 +174,9 @@ impl EmergencyStop {
             *guard = reason;
         }
         let was = self.inner.active.swap(true, Ordering::SeqCst);
+        if !was {
+            self.inner.activation.fetch_add(1, Ordering::SeqCst);
+        }
         let _ = self.inner.tx.send(true);
         !was
     }
@@ -184,6 +189,12 @@ impl EmergencyStop {
             guard.clear();
         }
         let _ = self.inner.tx.send(false);
+    }
+
+    /// The watch channel retains only the latest value. Compare this counter
+    /// across notifications to detect a stop immediately followed by a clear.
+    pub fn activation(&self) -> u64 {
+        self.inner.activation.load(Ordering::SeqCst)
     }
 
     pub fn is_triggered(&self) -> bool {
@@ -270,5 +281,8 @@ mod tests {
         b.clear();
         assert!(!a.is_triggered());
         assert_eq!(a.reason(), None);
+        assert_eq!(a.activation(), 1);
+        assert!(b.trigger("second stop"));
+        assert_eq!(a.activation(), 2);
     }
 }

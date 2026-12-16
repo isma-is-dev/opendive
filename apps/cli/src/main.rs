@@ -14,7 +14,7 @@ use companion_protocol::{
 };
 use companion_runtime::{
     ChatSendRequest, Companion, ExecutionSettingsPatch, OpenCodeConnectRequest, SettingsPatch,
-    VoiceSettingsPatch, VoiceTurnResult,
+    VoiceDevices, VoiceSettingsPatch, VoiceTurnResult,
 };
 use companion_security::{match_emergency, scan_untrusted, PermissionEngine, PolicyConfig};
 use companion_task::{TaskError, TaskMachine};
@@ -600,6 +600,22 @@ async fn cmd_chat(
     Ok(())
 }
 
+fn terminal_question(text: &str) -> String {
+    text.chars()
+        .take(512)
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 async fn cmd_live(
     cli: &Cli,
     objective: Vec<String>,
@@ -629,7 +645,11 @@ async fn cmd_live(
     );
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
-    let mut waiting_confirmation: Option<String> = None;
+    enum Prompt {
+        Confirmation(String),
+        Question(String),
+    }
+    let mut pending: Option<Prompt> = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(310);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -657,14 +677,34 @@ async fn cmd_live(
                         print!("> ");
                         use std::io::Write;
                         let _ = std::io::stdout().flush();
-                        waiting_confirmation = Some(request.id);
+                        pending = Some(Prompt::Confirmation(request.id));
+                    }
+                    CompanionEvent::AgentQuestion { active: true, question_id, question, .. } => {
+                        println!("\nQUESTION: {}", terminal_question(&question));
+                        print!("Type your reply, then press Enter: ");
+                        use std::io::Write;
+                        let _ = std::io::stdout().flush();
+                        pending = Some(Prompt::Question(question_id));
+                    }
+                    CompanionEvent::AgentQuestion { active: false, question_id, .. } => {
+                        if matches!(&pending, Some(Prompt::Question(id)) if *id == question_id) {
+                            pending = None;
+                        }
+                    }
+                    CompanionEvent::ConfirmationResolved { id, .. } => {
+                        if matches!(&pending, Some(Prompt::Confirmation(waiting)) if *waiting == id) {
+                            pending = None;
+                        }
                     }
                     CompanionEvent::TaskFinished { state, summary, .. } => {
                         println!();
                         println!("finished: {} — {summary}", state.label());
                         break;
                     }
-                    CompanionEvent::EmergencyStop { active: true, reason } => println!("EMERGENCY STOP: {reason}"),
+                    CompanionEvent::EmergencyStop { active: true, reason } => {
+                        pending = None;
+                        println!("EMERGENCY STOP: {reason}");
+                    }
                     CompanionEvent::ScreenAnnotation { annotation, remove_id, clear } => {
                         if clear {
                             println!("screen overlay: cleared");
@@ -680,21 +720,36 @@ async fn cmd_live(
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => break,
             },
-            line = lines.next_line() => {
-                let Ok(Some(line)) = line else { continue };
-                if let Some(id) = waiting_confirmation.take() {
-                    let answer = line.trim().to_ascii_lowercase();
-                    let (approved, scope) = match answer.as_str() {
-                        "y" | "yes" | "si" | "sí" => (true, "once"),
-                        "s" | "session" => (true, "session"),
-                        "a" | "always" => (true, "always"),
-                        _ => (false, "once"),
-                    };
-                    if let Err(err) = companion.respond_confirmation(&id, approved, Some(scope)).await {
-                        println!("could not answer confirmation: {err}");
-                    } else {
-                        println!("{}", if approved { "approved" } else { "denied" });
+            line = lines.next_line(), if pending.is_some() => {
+                let Ok(Some(line)) = line else {
+                    eprintln!("input closed before the interactive reply; cancelling the task");
+                    let _ = companion.cancel_live().await;
+                    std::process::exit(1);
+                };
+                match pending.take() {
+                    Some(Prompt::Question(id)) => {
+                        if line.trim().is_empty() {
+                            println!("Enter a reply, or press Ctrl+C to cancel.");
+                            pending = Some(Prompt::Question(id));
+                        } else if let Err(err) = companion.answer_live_question_for(&id, line) {
+                            println!("could not reply to this question: {err}");
+                        }
                     }
+                    Some(Prompt::Confirmation(id)) => {
+                        let answer = line.trim().to_ascii_lowercase();
+                        let (approved, scope) = match answer.as_str() {
+                            "y" | "yes" | "si" | "sí" => (true, "once"),
+                            "s" | "session" => (true, "session"),
+                            "a" | "always" => (true, "always"),
+                            _ => (false, "once"),
+                        };
+                        if let Err(err) = companion.respond_confirmation(&id, approved, Some(scope)).await {
+                            println!("could not answer confirmation: {err}");
+                        } else {
+                            println!("{}", if approved { "approved" } else { "denied" });
+                        }
+                    }
+                    None => {}
                 }
             }
         }
@@ -712,23 +767,24 @@ async fn cmd_voice(
     mode: VoiceMode,
     language: Option<String>,
 ) -> Result<(), String> {
-    let companion = open(cli)?;
     if devices {
-        let devices = companion.voice_devices();
+        let devices = VoiceDevices::probe_inputs().await;
         if cli.json {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&devices).map_err(|e| e.to_string())?
             );
         } else if devices.inputs.is_empty() {
-            println!("No input devices reported.");
+            println!("{}", devices.input_status.detail());
         } else {
             for d in &devices.inputs {
                 println!("{}{}", if d.is_default { "* " } else { "  " }, d.name);
             }
+            println!("{}", devices.input_status.detail());
         }
         return Ok(());
     }
+    let companion = open(cli)?;
     if let Some(text) = simulate {
         let outcome = companion
             .process_voice_transcript(&text)
@@ -1464,3 +1520,15 @@ async fn cmd_opencode(cli: &Cli, command: &OpenCodeCommand) -> Result<(), String
 
 #[allow(dead_code)]
 fn _unused(_: TaskRequirements, _: TaskState, _: companion_protocol::ProviderStatus) {}
+
+#[cfg(test)]
+mod terminal_prompt_tests {
+    use super::terminal_question;
+
+    #[test]
+    fn question_does_not_render_terminal_control_sequences() {
+        let prompt = terminal_question("Which\nlabel?\u{1b}\u{202e} abc");
+        assert_eq!(prompt, "Which label? abc");
+        assert_eq!(terminal_question(&"x".repeat(900)).len(), 512);
+    }
+}

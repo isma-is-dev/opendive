@@ -378,6 +378,12 @@ a { color: var(--accent); text-underline-offset: 2px; }
 
 /* ---------- composer ---------- */
 .composer-wrap { padding: 6px 24px 12px; }
+.live-question:not([hidden]) { margin-bottom: 6px; padding: 8px; border: 1px solid var(--border-subtle); border-radius: 8px; }
+.live-question-form { display: grid; gap: 5px; }
+.live-question-form .row { flex-wrap: wrap; }
+.live-question-form .input { flex: 1; min-width: 90px; }
+.live-question-text { margin: 0; overflow-wrap: anywhere; }
+.live-question-status:empty { display: none; }
 .composer {
   max-width: 780px; margin: 0 auto; background: var(--bg-raised);
   border: 1px solid var(--border); border-radius: var(--radius-xl); padding: 10px 10px 8px 13px;
@@ -750,7 +756,16 @@ body.status-body #app {
 .status-mark svg { width: 100%; height: 100%; display: block; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #6bd586; flex: 0 0 auto; animation: pulse 1.8s ease-in-out infinite; }
 .status-pill[data-mode="listening"] .status-dot { display: none; }
-.status-pill[data-mode="thinking"] .status-dot { background: #e0a273; }
+.status-pill[data-mode="review"] .status-dot,
+.status-pill[data-mode="reviewFailed"] .status-dot,
+.status-pill[data-mode="stopFailed"] .status-dot { background: #ffba79; animation: none; }
+.status-review {
+  flex: 0 0 auto; padding: 0 10px; height: 28px; border-radius: 999px;
+  color: #161616; background: #e5edfc; border: 0; font: inherit; font-weight: 600; cursor: pointer;
+}
+.status-review:hover { background: #fff; }
+.status-review:focus-visible { outline: 2px solid #9dbefe; outline-offset: 1px; }
+.status-stop[aria-disabled="true"] { cursor: progress; }
 .status-viz { display: none; align-items: flex-end; gap: 2px; height: 18px; width: 22px; flex: 0 0 auto; }
 .status-pill[data-mode="listening"] .status-viz { display: inline-flex; }
 .status-viz i { display: block; width: 2.5px; border-radius: 2px; background: #9dbefe; height: calc(3px + var(--h, 0) * 15px); transition: height 90ms ease-out; }
@@ -771,7 +786,15 @@ body.status-body #app {
 .status-stop:focus-visible { outline: 2px solid #9dbefe; outline-offset: 1px; }
 :root[data-motion="reduce"] .status-dot { animation: none; }
 :root[data-motion="reduce"] .status-viz i, :root[data-motion="reduce"] .voice-bars i { transition: none; }
-@media (prefers-reduced-motion: reduce) { .status-dot { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .status-dot { animation: none; }
+  .status-viz i, .voice-bars i { transition: none; }
+}
+@media (max-width: 340px) {
+  .status-mark, .status-dot { display: none; }
+  .status-pill { gap: 6px; padding-left: 9px; }
+  .status-label { white-space: normal; line-height: 1.12; }
+}
 
 /* ---------- Minimal companion orb (no chat, just cursor ball + pause/resume) ---------- */
 body.orb-body { background: transparent; overflow: hidden; user-select: none; }
@@ -787,6 +810,10 @@ body.orb-body #app { display: flex; align-items: center; justify-content: center
 .orb:hover { transform: scale(1.05); border-color: rgba(157, 190, 254, 0.6); }
 .orb:active { transform: scale(0.96); }
 .orb:focus-visible { outline: 2px solid #9dbefe; outline-offset: 3px; }
+.orb-announcement {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
 .orb-mark { width: 32px; height: 32px; color: #9dbefe; transition: transform 70ms linear; }
 .orb-ring {
   position: absolute; inset: -7px; border-radius: 50%;

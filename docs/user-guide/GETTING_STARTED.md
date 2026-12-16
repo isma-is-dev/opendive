@@ -1,23 +1,93 @@
 # Getting Started
 
-## 1. Install
+## 1. Run OpenDive from source
 
-### From source (all platforms, verified on Windows 11)
+There is no public installer for this development build. GitHub Actions
+artifacts, if available, are unsigned build outputs, not public releases.
+Build from a checkout you trust. Use current stable Rust, Git and Node 24.
+Setup and building download dependencies; launching and checking the app
+does not require a model account.
 
-Requirements: Rust stable 1.82+, Node.js 20+ (Node 24 recommended for the HUD unit tests), npm. Windows needs MSVC Build
-Tools and WebView2 (preinstalled on Windows 11); Linux needs `libasound2-dev`,
-`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`; macOS needs Xcode command line tools.
+For native build tools, follow the [Tauri prerequisites for your OS](https://v2.tauri.app/start/prerequisites/).
+On Windows 11 choose the MSVC Rust toolchain, Visual Studio C++ Build Tools
+and WebView2. On Debian/Ubuntu install Tauri's WebKitGTK and GTK prerequisites
+plus the OpenDive audio development headers:
 
-```bash
-git clone https://github.com/isma-is-dev/opendive
-cd opendive
-cargo build --release -p opendive-cli
-cargo run -p opendive-cli -- doctor
-cd apps/desktop && npm install --no-audit --no-fund --legacy-peer-deps && npm run tauri build
+```sh
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libayatana-appindicator3-dev librsvg2-dev libasound2-dev
 ```
 
-Build outputs are unsigned unless you provide your own signing certificates.
-Never treat an unsigned build as verified.
+On macOS install Xcode Command Line Tools. Linux and macOS desktop support
+remain experimental; a successful build is not an end-to-end desktop test.
+
+```sh
+git clone https://github.com/isma-is-dev/opendive.git
+cd opendive
+cd apps/desktop
+npm install --no-audit --no-fund --legacy-peer-deps
+npm run tauri dev
+```
+
+Use **Settings → Doctor** to check platform capabilities and available audio
+inputs before setting up a model. Missing providers do not prevent launch.
+Choose **Offline** before adding any remote provider if you only want local
+services. Missing voice input does not prevent typing. In **Settings → Voice**,
+select **Check microphones** to list the inputs reported by the audio system.
+It does not record, test microphone permission or contact a speech service.
+If the check fails, OpenDive says the result is unknown rather than claiming
+there are no inputs. If Alt+Space is taken
+by your desktop, choose a different shortcut in Settings.
+
+### Using OpenDive without a system tray
+
+If your desktop has no tray or the indicator library fails to load, start
+with `OPENDIVE_NO_TRAY=1 opendive-desktop` on Linux. For a development build,
+run `OPENDIVE_NO_TRAY=1 npm run tauri dev` from `apps/desktop`. This skips tray
+initialization, not the package's system dependencies. Use the **Overlay**
+button on the main window. Closing the Companion orb returns to the main window.
+
+On Linux, close the main window to quit, even if a tray icon is present.
+Minimize it instead to leave OpenDive running. On Windows and macOS, closing
+the main window hides it when the tray is available; use **Quit** in the
+tray menu to exit. If tray setup fails, closing the main window quits.
+
+### Build a local installer
+
+Run the command for your own OS from `apps/desktop`. The output is under
+`src-tauri/target/release/bundle/<type>` with the default Cargo target directory.
+
+| Host | Command | Expected output |
+| --- | --- | --- |
+| Windows 11 x64 | `npm run tauri build -- --bundles nsis` | `nsis/OpenDive_*-setup.exe` |
+| Debian/Ubuntu x64 | `npm run tauri build -- --bundles deb` | `deb/OpenDive_*_amd64.deb` |
+| macOS | `npm run tauri build -- --bundles dmg` | `dmg/OpenDive_*.dmg` |
+
+For Debian/Ubuntu, inspect the package without installing it with
+`dpkg-deb -f path/to/OpenDive_0.1.0_amd64.deb Package Version Architecture Depends`.
+The package must include the desktop webview, GTK, tray and ALSA dependencies.
+A package is built against the target OS's libraries; do not assume one
+Debian build runs on older Debian/Ubuntu releases.
+
+These are unsigned development bundles, not production release candidates.
+Do not bypass OS security warnings to run a package from an unverified
+source. See [unsigned artifact verification](../development/UNSIGNED_ARTIFACTS.md)
+for checksum limits and [the microphone check](../development/TESTING.md#manual-microphone-check-hex)
+for what actually proves spoken input.
+
+### CLI only
+
+From the repository root, `cargo run -p opendive-cli -- doctor` runs the CLI
+against the native backend and reports capabilities without launching the GUI.
+On Linux it needs `libasound2-dev` and `pkg-config` to build, but not WebKitGTK.
+The CLI binary is `opendive`; the desktop binary is `opendive-desktop`.
+Run `opendive --json voice --devices` for the local audio device check without
+opening a user profile. `inputStatus` is `detected`, `none_reported` or
+`unavailable`. The first two mean a platform query completed, not that
+recording is allowed or that all hardware was discovered.
+For a safe simulated workflow with no desktop actions, use
+`cargo run -p opendive-cli -- --mock bench daily`. If a CLI Live task asks a
+question, type the reply when prompted. The question cannot start the microphone.
 
 ## 2. Choose a profile
 
@@ -26,12 +96,28 @@ Open Settings → General → Execution profile (or edit the config file; run
 
 | Profile | What it allows |
 |---|---|
-| Offline | Local providers only; all non-loopback network requests are blocked |
+| Offline | Model inference is restricted to local providers |
 | Free | Local + free models; remote consent is shown |
 | Private cloud | Providers you explicitly enable |
 | Hybrid | Local perception/automation, remote reasoning only when you pick a remote model |
 
+When OpenDive starts in Offline, it loads cached model information and does
+not probe OpenCode or Hex. Use **Discover models** in Models or **Refresh**
+in the Hex panel to check them explicitly. Neither viewing Settings nor
+refreshing Hex starts a recording.
+
+**Doctor** and `opendive --json opencode status` distinguish a stopped local
+OpenCode service from a configuration blocked by Offline. The explicit check
+uses `localhost`, `127.0.0.1` or `[::1]`, without a proxy or redirects. A
+non-local setting is reported without making a request. In JSON, check
+`blockedByOffline` to distinguish that result from ordinary connection failure.
+
 ## 3. Configure a model
+
+If the welcome screen offers **Set up a model**, open it to go directly to
+**Settings → Models**. The built-in catalog is not proof of an installed model.
+Select a provider and use **Discover** or **Test** when you are ready. Basic
+desktop commands and the Offline capability check can work without a model.
 
 **Local (Offline-capable):**
 1. Install Ollama (or llama.cpp server / LM Studio / vLLM).
@@ -56,9 +142,16 @@ Anthropic), set its API key in the environment variable named in the config
 
 ## 4. Use the overlay
 
-Press **Alt+Space** (configurable in Settings → Hotkeys; on macOS the default
-is ⌥Space-style local equivalent) to open the floating overlay over the active
-application. Type or dictate; results stream in place. Use the pin button to
+Use the active shortcut displayed by the **Overlay** button (default
+**Alt+Space**) to open the floating overlay over the active application.
+On Wayland, including XWayland sessions, use the **Overlay** button instead.
+OpenDive's current Linux shortcut integration only targets X11. It does not
+register an X11 key under Wayland or advertise one as active. Saving other
+settings preserves your shortcut for a future supported session.
+
+If your OS reserves that key, use the Overlay button and change the key in
+**Settings → General → Overlay shortcut**. An invalid or reserved replacement
+keeps the old binding. Type or dictate; results stream in place. Use the pin button to
 keep it above other windows, expand to move the conversation into the main
 window, and close it (`Esc`) without losing the session.
 
@@ -84,17 +177,18 @@ Press **Esc / emergency shortcut** or say "para"/"stop" to stop immediately.
 
 While a task runs, a transparent HUD shows the agent cursor, an action caption
 with ✓/✗ and ripples/trails on the monitor where the action happens. If the
-planner calls `ask_user`, a floating question appears next to the cursor and
-OpenDive listens for a short spoken answer through Hex for up to 6 seconds,
-then continues the task with that answer.
+planner calls `ask_user`, a floating question appears next to the cursor.
+Open the main window or overlay and type a reply. To speak instead, choose
+**Use microphone** on that question. Only then can OpenDive use Hex for up to
+six seconds of capture. If Hex cannot start, you can still type.
 
 ## 7. Voice
 
 **Composer microphone (Hex):** click the mic button in the chat composer (or
 overlay). If Hex is installed, OpenDive starts it when needed, streams partial
 text into the composer and inserts the final transcript when you click the mic
-again. The same local Hex service captures short spoken answers to Live Mode
-questions.
+again. The same local Hex service can capture short spoken answers only
+after you choose to use it on a Live Mode question.
 
 Open Voice, pick microphone/input language, push-to-talk or hands-free.
 Windows SAPI speaks out of the box. For local speech recognition configure an
@@ -103,12 +197,24 @@ faster-whisper-server, speaches) in Settings → Voice. Say "para", "detente",
 "cancela", "stop" to cancel locally; speaking while OpenDive is talking
 interrupts speech (barge-in).
 
+**Minimal Companion mode:** entering the orb does not start the microphone.
+Press its button (or Space when focused) to start and pause listening. Press
+Escape on the orb, right-click it, or use **Show OpenDive** from the tray to
+return to the main window. An emergency stop never restarts capture on its own.
+
 ## 8. Guide Mode
 
 Ask "enséñame cómo..." or open Guide, type an instruction, and OpenDive
 draws highlights/arrows on the overlay without controlling the computer. It
 follows the target element when windows move or monitors change; if the
 element disappears the annotation is marked stale.
+
+Opening the Guide panel does not capture the screen or ask for permission.
+The panel uses the capabilities the platform reports to warn about limited
+or unavailable capture. When only accessible window controls are available,
+Guide does not attempt a screenshot. If neither source is available, Guide
+does not start; ask for text instructions in Chat instead. A reported
+capability is not proof of permission or a successful capture.
 
 ## 9. Code Mode
 

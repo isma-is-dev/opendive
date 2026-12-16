@@ -23,6 +23,7 @@
 pub mod provider;
 pub use provider::OpenCodeProvider;
 
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -55,6 +56,8 @@ pub enum OpenCodeError {
     Network(String),
     #[error("timed out after {0} ms")]
     Timeout(u64),
+    #[error("Offline only checks OpenCode on this machine. Use localhost, 127.0.0.1, or [::1].")]
+    OfflineEndpoint,
     #[error("cancelled")]
     Cancelled,
     #[error("invalid request: {0}")]
@@ -350,6 +353,7 @@ pub struct OpenCodeClient {
     client: reqwest::Client,
     headers: HeaderMap,
     timeout: Duration,
+    local_only: bool,
     directory: Option<String>,
     password: Option<String>,
 }
@@ -367,9 +371,45 @@ impl OpenCodeClient {
             client,
             headers: HeaderMap::new(),
             timeout: Duration::from_secs(30),
+            local_only: false,
             directory: None,
             password: None,
         }
+    }
+
+    /// Keep a configured client on the loopback interface. Do not send an
+    /// HTTP request until the caller asks, or follow redirects after one.
+    pub fn into_local_only(mut self) -> Result<Self, OpenCodeError> {
+        if self.local_only {
+            return Ok(self);
+        }
+        let url =
+            reqwest::Url::parse(&self.base_url).map_err(|_| OpenCodeError::OfflineEndpoint)?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(OpenCodeError::OfflineEndpoint);
+        }
+        self.client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(3))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(
+                "localhost",
+                &[
+                    SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+                    SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                ],
+            )
+            .build()
+            .map_err(|_| OpenCodeError::Network("could not initialize local HTTP client".into()))?;
+        self.base_url = url.as_str().trim_end_matches('/').to_string();
+        self.local_only = true;
+        Ok(self)
     }
 
     pub fn from_env() -> Self {

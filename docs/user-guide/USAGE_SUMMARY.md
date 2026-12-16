@@ -59,18 +59,33 @@ Spanish summary follows at the end.
 - Free-tier quota belongs to OpenCode. If you see "Free usage limit reached",
   switch to another model/provider or wait for the quota to reset.
 
-## 2b. Minimal top-center working pill
+## 2b. Voice and activity capsule
 
-While OpenDive is working, a small floating pill appears centered at the top
-of the primary screen with a small top margin (pill/squircle rounded corners,
-no drop shadow, click-through while idle): pointer-cursor mark + pulse +
-state (**Listening**, **Thinking** or **Working**) + the current
-reasoning/action detail (streamed reply tail, model name, Live action summary,
-progress note or guide step) + a **red square Stop button** that cancels the
-active chat reply, Live task, Guide, voice or dictation. It hides immediately
-when work finishes. The overlay bar and the pill use the same pointer-cursor
-mark. The chat composer text box itself shows no highlighted focus border/ring;
-other inputs keep their accessibility focus ring.
+The small top-center capsule is click-through when idle. **Listening** uses the
+microphone level reported by the runtime. **Transcribing**, **Thinking**,
+**Speaking** and **Working** show the current phase instead of animating a fake
+waveform. A hands-free session can remain armed between turns. Use the voice
+toggle to end that session. The phase label alone is not a microphone switch.
+
+**Permission needed** replaces the detail with a **Review** button. It opens
+the main window, not a grant. Read the proposed action and its consequences.
+The dialog focuses **Deny**; Escape denies the displayed request. A transcript
+or a chat response cannot select a permission. The approval button names the
+selected scope. Privileged actions only allow a single use.
+
+The red square stops the active chat reply, Live task, Guide, voice and
+dictation through the runtime. With the capsule focused, Escape invokes the
+same control. A failed bridge call leaves Stop available for another attempt.
+This is different from the emergency latch in the main window (double Escape).
+
+Emergency stop also disarms capture and cancels pending permissions. Clearing
+the emergency does **not** turn the microphone back on. Start a new voice
+session or dictation explicitly. A late reply from the cancelled turn must
+not replace your new draft.
+
+In the main window and overlay, the dictation preview is provisional. The
+final transcript replaces the preview once. If you type over the preview
+while transcription is still running, your manual edit takes precedence.
 
 ## 2c. Minimal Companion orb (no chat, just a ball with a cursor)
 
@@ -101,8 +116,8 @@ bottom center of the primary screen (transparent, always on top, no shadow).
 
 The waveform button in the chat composer (and overlay) or `Ctrl+Shift+V`
 toggles `VoiceMode::HandsFree`. It keeps listening without push-to-talk,
-shows partial transcripts in the voice strip and the top pill (which stays in
-"Listening" while active), and supports **barge-in**: start speaking at any
+shows current transcripts and voice phases in the voice strip and capsule,
+and supports **barge-in**: start speaking at any
 time to cancel the current spoken reply (TTS) and any in-flight reply; a newer
 utterance supersedes the previous one. Stop with the red Stop button, the
 toggle, or an emergency phrase ("para", "detente", "cancela", "stop"). This
@@ -134,16 +149,13 @@ What you should see:
   (`Windows.Media.Ocr`). Verified on this machine: "lee lo que aparece en
   pantalla" extracted >1000 characters in ~110 ms; a planner run read the
   Notepad text `MANZANA 42` correctly.
-- **Floating question + spoken answer:** when the planner calls `ask_user`, a
-  question bubble appears next to the cursor with the microphone icon, a short
-  question, a status line and the hint *"Answer out loud — listening for 6 s
-  (short phrase)"*. Hex opens a local dictation capture; partials update the
-  bubble when Hex streams them; after 6 seconds (or sooner when partials go
-  quiet) the capture finishes, the bubble shows `You: <transcript>` for a
-  moment and the transcript is sent back to the same task so the model can
-  continue. A typed answer is also accepted through the
-  `answer_live_question` command (useful without a microphone or for
-  accessibility/testing).
+- **Floating question:** when the planner calls `ask_user`, the HUD shows
+  the question beside the cursor. Open the main window or overlay to answer
+  using the keyboard. To answer aloud, choose **Use microphone** for that
+  question. Hex then starts a short capture (six seconds at most); typing
+  supersedes the capture. A missing microphone or Hex failure does not stop
+  you answering by keyboard. The response is bound to the displayed question
+  so a delayed reply cannot answer the next one.
 - **Honesty on stale observations:** before a modifying action the planner
   re-observes. If the active window / accessibility text / window list is
   semantically unchanged (only a caret, cursor or clock animation moved), it

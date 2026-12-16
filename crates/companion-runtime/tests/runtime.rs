@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -489,6 +489,64 @@ async fn deterministic_live_intents_run_without_calling_a_model() {
 }
 
 #[tokio::test]
+async fn live_planner_pauses_for_a_keyboard_answer_without_opening_a_capture() {
+    let h = harness(vec![
+        Script::ToolCall {
+            name: "ask_user".into(),
+            arguments: json!({ "question": "Which label should this task use?" }),
+        },
+        Script::ToolCall {
+            name: "finish_task".into(),
+            arguments: json!({ "summary": "The label was accepted.", "success": true }),
+        },
+    ])
+    .await;
+    let mut rx = h.companion.events().subscribe();
+    let task = h
+        .companion
+        .start_live(
+            None,
+            "Ask me to choose a label before completing this task.".into(),
+        )
+        .await
+        .unwrap();
+    assert!(!task.direct);
+    let shown = wait_for(&mut rx, 3_000, |ev| {
+        matches!(ev, CompanionEvent::AgentQuestion { active: true, .. })
+    })
+    .await
+    .expect("planner displayed a question");
+    let CompanionEvent::AgentQuestion { question_id, .. } = shown else {
+        unreachable!()
+    };
+    assert_eq!(h.llm.request_count(), 1);
+    assert!(h
+        .companion
+        .answer_live_question_for("older-question", "wrong label".into())
+        .is_err());
+    h.companion
+        .answer_live_question_for(&question_id, "sample blue label".into())
+        .unwrap();
+    let finished = wait_for(&mut rx, 3_000, |ev| {
+        assert!(!matches!(ev, CompanionEvent::Dictation { scope: Some(scope), .. } if scope == "question"));
+        matches!(ev, CompanionEvent::TaskFinished { task_id, .. } if task_id == &task.task.id)
+    })
+    .await
+    .expect("same task finished after the typed answer");
+    assert!(matches!(
+        finished,
+        CompanionEvent::TaskFinished {
+            state: companion_protocol::TaskState::Completed,
+            ..
+        }
+    ));
+    let requests = h.llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].to_string().contains("sample blue label"));
+    assert!(!requests[1].to_string().contains("wrong label"));
+}
+
+#[tokio::test]
 async fn live_confirmation_approved_once_closes_window() {
     let h = harness(vec![
         Script::ToolCall {
@@ -640,12 +698,21 @@ async fn emergency_stop_cancels_pending_live_task_and_actions() {
         .start_live(None, "Close the browser window".into())
         .await
         .unwrap();
-    wait_for(&mut rx, 5_000, |ev| {
+    let confirmation_id = match wait_for(&mut rx, 5_000, |ev| {
         matches!(ev, CompanionEvent::ConfirmationRequested { .. })
     })
     .await
-    .expect("confirmation");
-    h.companion.emergency_stop();
+    .expect("confirmation")
+    {
+        CompanionEvent::ConfirmationRequested { request } => request.id,
+        _ => unreachable!(),
+    };
+    let calls = h.llm.request_count();
+    assert!(matches!(
+        h.companion.process_voice_transcript("para").await.unwrap(),
+        VoiceTurnResult::Emergency { .. }
+    ));
+    assert_eq!(h.llm.request_count(), calls, "stop must be handled locally");
     let stopped = wait_for(&mut rx, 3_000, |ev| {
         matches!(ev, CompanionEvent::EmergencyStop { active: true, .. })
     })
@@ -657,7 +724,7 @@ async fn emergency_stop_cancels_pending_live_task_and_actions() {
     assert!(h.companion.pending_confirmations().await.is_empty());
     assert!(h
         .companion
-        .respond_confirmation(&confirmation_id_dummy(), true, Some("once"))
+        .respond_confirmation(&confirmation_id, true, Some("once"))
         .await
         .is_err());
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -674,31 +741,34 @@ async fn emergency_stop_cancels_pending_live_task_and_actions() {
         .start_live(None, "Abre notepad".into())
         .await
         .unwrap();
-    let _ = wait_for(&mut rx, 3_000, |ev| {
-        matches!(ev, CompanionEvent::TaskFinished { .. })
+    wait_for(&mut rx, 3_000, |ev| {
+        matches!(ev, CompanionEvent::TaskFinished { task_id, .. } if task_id == &started.task.id)
     })
-    .await;
+    .await
+    .expect("the attempted post-stop task must terminate");
     assert!(
         h.platform.opened_apps().is_empty(),
         "emergency latch must block new actions"
     );
     h.companion.clear_emergency();
     assert!(!h.companion.emergency().is_triggered());
-    let _ = started;
-}
-
-fn confirmation_id_dummy() -> String {
-    "cnf_does_not_exist".into()
+    assert!(h
+        .companion
+        .respond_confirmation(&confirmation_id, true, Some("once"))
+        .await
+        .is_err());
 }
 
 #[tokio::test]
 async fn remote_provider_requires_explicit_authorization_and_offline_blocks_it() {
-    let h = harness(vec![Script::Text("should not be reached".into())]).await;
+    // Mark the provider explicitly remote for policy checks, but use the
+    // loopback fixture for transport. Never wait for external DNS or a proxy.
+    let h = harness(vec![Script::Text("authorized".into())]).await;
     let remote = ProviderConfig {
         id: "remote".into(),
         kind: ProviderKind::OpenAiCompatible,
         name: "Remote".into(),
-        base_url: Some("https://example.invalid/v1".into()),
+        base_url: Some(h.llm.base_url.clone()),
         api_key_env: None,
         api_key: None,
         enabled: true,
@@ -726,6 +796,8 @@ async fn remote_provider_requires_explicit_authorization_and_offline_blocks_it()
         "error: {err}"
     );
 
+    assert_eq!(h.llm.request_count(), 0, "offline must not reach transport");
+
     // Switch to Hybrid without authorization: still refused.
     h.companion
         .update_settings(SettingsPatch {
@@ -752,7 +824,9 @@ async fn remote_provider_requires_explicit_authorization_and_offline_blocks_it()
         "error: {err}"
     );
 
-    // Explicitly authorizing lets the request proceed to the provider (which then fails on the network, not policy).
+    assert_eq!(h.llm.request_count(), 0, "hybrid still requires consent");
+
+    // Only explicit authorization allows this provider to receive the prompt.
     let mut authorized = remote;
     authorized.remote_authorized = Some(true);
     h.companion.save_provider(authorized).unwrap();
@@ -767,7 +841,7 @@ async fn remote_provider_requires_explicit_authorization_and_offline_blocks_it()
         })
         .await
         .unwrap();
-    let failed = wait_for(&mut rx, 5_000, |ev| {
+    let outcome = wait_for(&mut rx, 5_000, |ev| {
         matches!(
             ev,
             CompanionEvent::MessageFailed { .. } | CompanionEvent::MessageCompleted { .. }
@@ -775,10 +849,46 @@ async fn remote_provider_requires_explicit_authorization_and_offline_blocks_it()
     })
     .await
     .expect("outcome event");
-    assert!(
-        matches!(failed, CompanionEvent::MessageFailed { .. }),
-        "unreachable host should fail: {failed:?}"
-    );
+    match outcome {
+        CompanionEvent::MessageCompleted { content, .. } => assert_eq!(content, "authorized"),
+        other => panic!("expected the authorized fixture response, got {other:?}"),
+    }
+    assert_eq!(h.llm.request_count(), 1);
+}
+
+#[tokio::test]
+async fn settings_do_not_change_in_memory_if_validation_or_write_fails() {
+    let h = harness(vec![]).await;
+    let original = h.companion.config();
+    let execution = ExecutionSettingsPatch {
+        hotkey: Some("Ctrl+Shift+Space".into()),
+        theme: Some("invalid-theme".into()),
+        ..Default::default()
+    };
+    assert!(h
+        .companion
+        .update_settings(SettingsPatch {
+            execution: Some(execution.clone()),
+            voice: None,
+        })
+        .is_err());
+    assert_eq!(h.companion.config().execution, original.execution);
+
+    // Block writes by making this test's config file path a directory.
+    let config_file = h.companion.config_path();
+    std::fs::rename(config_file, config_file.with_extension("backup")).unwrap();
+    std::fs::create_dir(config_file).unwrap();
+    assert!(h
+        .companion
+        .update_settings(SettingsPatch {
+            execution: Some(ExecutionSettingsPatch {
+                theme: Some("dark".into()),
+                ..execution
+            }),
+            voice: None,
+        })
+        .is_err());
+    assert_eq!(h.companion.config().execution, original.execution);
 }
 
 #[tokio::test]
@@ -1322,36 +1432,99 @@ async fn save_provider_preserves_inline_key_and_discovered_defaults() {
 async fn mock_hex_caps() -> Json<Value> {
     Json(json!({ "serviceCapture": true, "dictationPartials": true }))
 }
-async fn mock_hex_start() -> Json<Value> {
+#[derive(Clone, Default)]
+struct MockCaptureTiming {
+    starts: Arc<AtomicUsize>,
+    finishes: Arc<AtomicUsize>,
+    cancels: Arc<AtomicUsize>,
+    hold_cancel: Arc<AtomicBool>,
+    hold_finish: Arc<AtomicBool>,
+    burst_partials: Arc<AtomicBool>,
+    next_transcript: Arc<Mutex<Option<&'static str>>>,
+    waiting: Arc<tokio::sync::Notify>,
+    resume: Arc<tokio::sync::Notify>,
+}
+
+impl MockCaptureTiming {
+    async fn pause_second_response(&self, counter: &AtomicUsize) {
+        if counter.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.waiting.notify_one();
+            self.resume.notified().await;
+        }
+    }
+
+    async fn wait_until_pending(&self) {
+        tokio::time::timeout(Duration::from_secs(3), self.waiting.notified())
+            .await
+            .expect("mock request reached the local service");
+    }
+}
+
+async fn mock_hex_start(State(timing): State<MockCaptureTiming>) -> Json<Value> {
+    timing.pause_second_response(&timing.starts).await;
     Json(json!({ "id": 7, "ownerToken": "owner-token" }))
 }
-async fn mock_hex_partials() -> Response {
+
+async fn mock_hex_cancel(State(timing): State<MockCaptureTiming>) -> Json<Value> {
+    timing.cancels.fetch_add(1, Ordering::SeqCst);
+    if timing.hold_cancel.swap(false, Ordering::SeqCst) {
+        timing.waiting.notify_one();
+        timing.resume.notified().await;
+    }
+    Json(json!({}))
+}
+async fn mock_hex_partials(State(timing): State<MockCaptureTiming>) -> Response {
+    let builder = Response::builder()
+        .status(200)
+        .header("content-type", "text/event-stream");
+    if timing.burst_partials.load(Ordering::SeqCst) {
+        let stream = futures_util::stream::unfold(0, |seq| async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let data = json!({ "stable": format!("sample {seq}"), "tentative": "" });
+            Some((
+                Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(format!(
+                    "data: {data}\n\n"
+                ))),
+                seq + 1,
+            ))
+        });
+        return builder.body(axum::body::Body::from_stream(stream)).unwrap();
+    }
     let body = "data: {\"stable\":\"hola\",\"tentative\":\" mundo\"}\n\n".to_string();
     let stream = futures_util::stream::once(async move {
         Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(body))
     });
-    Response::builder()
-        .status(200)
-        .header("content-type", "text/event-stream")
-        .body(axum::body::Body::from_stream(stream))
-        .unwrap()
+    builder.body(axum::body::Body::from_stream(stream)).unwrap()
 }
 async fn mock_hex_ok() -> Json<Value> {
     Json(json!({}))
 }
-async fn mock_hex_finish() -> Json<Value> {
-    Json(json!({ "transcript": "hola mundo" }))
+async fn mock_hex_finish(State(timing): State<MockCaptureTiming>) -> Json<Value> {
+    timing.pause_second_response(&timing.finishes).await;
+    if timing.hold_finish.swap(false, Ordering::SeqCst) {
+        timing.waiting.notify_one();
+        timing.resume.notified().await;
+    }
+    let transcript = timing
+        .next_transcript
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap_or("hola mundo");
+    Json(json!({ "transcript": transcript }))
 }
 
 #[tokio::test]
 async fn hex_dictation_streams_partials_and_finishes_through_local_api() {
+    let timing = MockCaptureTiming::default();
     let app = Router::new()
         .route("/capabilities", get(mock_hex_caps))
         .route("/dictations", post(mock_hex_start))
         .route("/dictations/7/partials", get(mock_hex_partials))
         .route("/dictations/7/heartbeat", post(mock_hex_ok))
         .route("/dictations/7/finish", post(mock_hex_finish))
-        .route("/dictations/7/cancel", post(mock_hex_ok));
+        .route("/dictations/7/cancel", post(mock_hex_cancel))
+        .with_state(timing.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -1393,7 +1566,207 @@ async fn hex_dictation_streams_partials_and_finishes_through_local_api() {
     })
     .await;
     assert!(final_ev.is_some(), "final dictation event expected");
+
+    // Stop while the service is opening its second capture. The delayed
+    // response must be discarded and the remote handle explicitly cancelled.
+    let pending = companion.clone();
+    let startup = tokio::spawn(async move { pending.dictation_start().await });
+    timing.wait_until_pending().await;
     companion.dictation_cancel().await.unwrap();
+    timing.resume.notify_one();
+    assert!(startup.await.unwrap().is_err());
+    assert_eq!(timing.cancels.load(Ordering::SeqCst), 1);
+
+    // A final transcript arriving after an emergency cannot repopulate the
+    // composer, even if the request was already inside the service.
+    companion.dictation_start().await.unwrap();
+    let pending = companion.clone();
+    let finish = tokio::spawn(async move { pending.dictation_stop().await });
+    timing.wait_until_pending().await;
+    companion.emergency_stop();
+    wait_for(&mut rx, 3_000, |ev| {
+        matches!(ev, CompanionEvent::EmergencyStop { active: true, .. })
+    })
+    .await
+    .expect("emergency stopped dictation");
+    timing.resume.notify_one();
+    assert_eq!(finish.await.unwrap().unwrap(), "");
+    assert_eq!(timing.cancels.load(Ordering::SeqCst), 2);
+    assert!(companion.dictation_start().await.is_err());
+    assert_eq!(timing.starts.load(Ordering::SeqCst), 3);
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(
+            event.event,
+            CompanionEvent::Dictation {
+                final_text: Some(_),
+                ..
+            }
+        ));
+    }
+    // A typed answer is an alternative to recording, not permission to
+    // leave the microphone running after the question closes.
+    companion.clear_emergency();
+    let cancels_before_answer = timing.cancels.load(Ordering::SeqCst);
+    let tasks = companion.clone();
+    let mut question = tokio::spawn(async move {
+        tasks
+            .ask_user_voice(
+                "Which color?".into(),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+    });
+    wait_for(&mut rx, 3_000, |ev| {
+        matches!(ev, CompanionEvent::Dictation {
+            scope: Some(scope), active: true, partial, ..
+        } if scope == "question" && partial.is_empty())
+    })
+    .await
+    .expect("question microphone started");
+    timing.hold_cancel.store(true, Ordering::SeqCst);
+    let typing = companion.clone();
+    let typed = tokio::spawn(async move { typing.answer_live_question("blue".into()).await });
+    timing.wait_until_pending().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut question)
+            .await
+            .is_err(),
+        "answer reached the planner before Hex capture shutdown returned"
+    );
+    timing.resume.notify_one();
+    typed.await.unwrap().unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(3), question)
+        .await
+        .expect("typed answer did not finish")
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer, "blue");
+    assert_eq!(
+        timing.cancels.load(Ordering::SeqCst),
+        cancels_before_answer + 1,
+        "release the question's capture before returning a typed answer"
+    );
+
+    // A user can still type while the slow speech-to-text finish request is
+    // pending. The speech result must never replace that answer.
+    timing.hold_finish.store(true, Ordering::SeqCst);
+    let talk = companion.clone();
+    let question = tokio::spawn(async move {
+        talk.ask_user_voice(
+            "Which color?".into(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+    });
+    timing.wait_until_pending().await;
+    companion
+        .answer_live_question("green".into())
+        .await
+        .unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(2), question)
+        .await
+        .expect("typed answer did not preempt a held finish")
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer, "green");
+    timing.resume.notify_one();
+    assert_eq!(
+        timing.cancels.load(Ordering::SeqCst),
+        cancels_before_answer + 2
+    );
+
+    // Keep changing partials faster than the old polling sleep. The fixed
+    // capture window must still close instead of waiting for quiet forever.
+    timing.burst_partials.store(true, Ordering::SeqCst);
+    let answer = tokio::time::timeout(
+        Duration::from_secs(8),
+        companion.ask_user_voice(
+            "Which color?".into(),
+            tokio_util::sync::CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("continuous partials starved the six-second capture deadline")
+    .unwrap();
+    assert_eq!(answer, "hola mundo");
+    timing.burst_partials.store(false, Ordering::SeqCst);
+
+    // The local emergency phrase is also reserved during a spoken question.
+    // It must not be forwarded to the planner as an ordinary answer.
+    *timing.next_transcript.lock().unwrap() = Some("para");
+    let result = tokio::time::timeout(
+        Duration::from_secs(4),
+        companion.ask_user_voice(
+            "Which color?".into(),
+            tokio_util::sync::CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("spoken emergency did not finish the question");
+    assert!(result.unwrap_err().to_string().contains("emergency stop"));
+    assert!(companion.emergency().is_triggered());
+
+    // A routine Live question does not grant microphone access. A keyboard
+    // answer works without consulting Hex, and stale UI controls are refused.
+    companion.clear_emergency();
+    while rx.try_recv().is_ok() {}
+    let starts_before = timing.starts.load(Ordering::SeqCst);
+    let talk = companion.clone();
+    let question = tokio::spawn(async move {
+        talk.ask_user_question(
+            "Choose a color.".into(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+    });
+    let event = wait_for(&mut rx, 2_000, |ev| {
+        matches!(ev, CompanionEvent::AgentQuestion { active: true, .. })
+    })
+    .await
+    .expect("question should be displayed");
+    let CompanionEvent::AgentQuestion { question_id, .. } = event else {
+        unreachable!()
+    };
+    assert!(companion.start_question_microphone("outdated").is_err());
+    assert!(companion
+        .answer_live_question_for("outdated", "red".into())
+        .is_err());
+    assert_eq!(timing.starts.load(Ordering::SeqCst), starts_before);
+    companion
+        .answer_live_question_for(&question_id, "blue".into())
+        .unwrap();
+    assert_eq!(question.await.unwrap().unwrap(), "blue");
+    assert_eq!(timing.starts.load(Ordering::SeqCst), starts_before);
+    assert!(companion.start_question_microphone(&question_id).is_err());
+
+    // One explicit microphone request is bound to the displayed ID and is
+    // used once. OpenDive handles the normal one-window voice answer.
+    let talk = companion.clone();
+    let question = tokio::spawn(async move {
+        talk.ask_user_question(
+            "Choose a color.".into(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+    });
+    let event = wait_for(&mut rx, 2_000, |ev| {
+        matches!(ev, CompanionEvent::AgentQuestion { active: true, .. })
+    })
+    .await
+    .expect("question should be displayed");
+    let CompanionEvent::AgentQuestion { question_id, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(timing.starts.load(Ordering::SeqCst), starts_before);
+    companion.start_question_microphone(&question_id).unwrap();
+    assert!(companion.start_question_microphone(&question_id).is_err());
+    let answer = tokio::time::timeout(Duration::from_secs(4), question)
+        .await
+        .expect("voice answer did not finish")
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer, "hola mundo");
+    assert_eq!(timing.starts.load(Ordering::SeqCst), starts_before + 1);
     std::env::remove_var("SEER_HEX");
 }
 

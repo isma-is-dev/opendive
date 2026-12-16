@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use companion_platform::{PlatformBackend, PlatformError, PlatformResult};
@@ -29,6 +30,7 @@ struct MockState {
     active_window_id: Option<u64>,
     clipboard: String,
     opened_apps: Vec<String>,
+    last_app_dispatch: Option<Instant>,
     input_log: Vec<String>,
     screen_seed: u64,
     screen_size: (u32, u32),
@@ -132,6 +134,7 @@ impl MockPlatform {
                 active_window_id: Some(100),
                 clipboard: String::new(),
                 opened_apps: Vec::new(),
+                last_app_dispatch: None,
                 input_log: Vec::new(),
                 screen_seed: 0,
                 screen_size: (320, 200),
@@ -173,6 +176,15 @@ impl MockPlatform {
             .unwrap_or_else(|e| e.into_inner())
             .opened_apps
             .clone()
+    }
+
+    /// Monotonic time when the mock accepted an application launch, before
+    /// any post-action verification, storage or UI completion notification.
+    pub fn last_app_dispatch(&self) -> Option<Instant> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_app_dispatch
     }
 
     pub fn input_log(&self) -> Vec<String> {
@@ -344,6 +356,7 @@ impl PlatformBackend for MockPlatform {
             entry.push(' ');
             entry.push_str(arg);
         }
+        state.last_app_dispatch = Some(Instant::now());
         state.opened_apps.push(entry.clone());
         let id = state.next_window_id;
         state.next_window_id += 1;
