@@ -799,6 +799,41 @@ async fn remote_provider_requires_explicit_authorization_and_offline_blocks_it()
 }
 
 #[tokio::test]
+async fn settings_do_not_change_in_memory_if_validation_or_write_fails() {
+    let h = harness(vec![]).await;
+    let original = h.companion.config();
+    let execution = ExecutionSettingsPatch {
+        hotkey: Some("Ctrl+Shift+Space".into()),
+        theme: Some("invalid-theme".into()),
+        ..Default::default()
+    };
+    assert!(h
+        .companion
+        .update_settings(SettingsPatch {
+            execution: Some(execution.clone()),
+            voice: None,
+        })
+        .is_err());
+    assert_eq!(h.companion.config().execution, original.execution);
+
+    // Block writes by making this test's config file path a directory.
+    let config_file = h.companion.config_path();
+    std::fs::rename(config_file, config_file.with_extension("backup")).unwrap();
+    std::fs::create_dir(config_file).unwrap();
+    assert!(h
+        .companion
+        .update_settings(SettingsPatch {
+            execution: Some(ExecutionSettingsPatch {
+                theme: Some("dark".into()),
+                ..execution
+            }),
+            voice: None,
+        })
+        .is_err());
+    assert_eq!(h.companion.config().execution, original.execution);
+}
+
+#[tokio::test]
 async fn settings_persist_and_validate_and_grants_can_be_revoked() {
     let h = harness(vec![]).await;
     let snapshot = h

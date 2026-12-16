@@ -13,18 +13,20 @@ let contexts = 0;
 let audits = 0;
 
 // This function runs only in the isolated browser, never in the app bundle.
-function installMock({ language, pending, failStop, initialVoice }) {
+function installMock({ language, pending, failStop, initialVoice, shortcutTest }) {
   const handlers = new Map();
   const calls = [];
   const requests = new Map(pending.map(r => [r.id, r]));
   let listener;
   let stopAttempts = 0;
+  let shortcutAttempts = 0;
   let hold;
   let release;
   const snapshot = {
     settings: {
-      execution: { language, theme: "dark", textScale: 1, reduceMotion: true, profile: "offline", onboardingDone: true },
+      execution: { language, theme: "dark", textScale: 1, reduceMotion: true, profile: "offline", onboardingDone: true, hotkey: "Alt+Space" },
       voice: { language, mode: "hands_free" },
+      platform: { platform: "linux", backend: "fixture" },
     },
     models: [], sessions: [], providers: [], permissions: [], platform: {}, opencode: {}, hex: {},
     voice: { state: initialVoice, listening: initialVoice !== "idle", partial: "", lastTranscript: "" },
@@ -48,6 +50,14 @@ function installMock({ language, pending, failStop, initialVoice }) {
           listener = handlers.get(args.handler);
           return 1;
         case "get_snapshot": return structuredClone(snapshot);
+        case "update_settings":
+          if (!shortcutTest) throw Error("Unexpected settings change");
+          if (shortcutAttempts++ === 0) {
+            return { settings: structuredClone(snapshot.settings), hotkeyRegistered: false, hotkeyError: "Fixture: system reserved shortcut" };
+          }
+          snapshot.settings.execution.hotkey = args.patch.execution.hotkey;
+          return { settings: structuredClone(snapshot.settings), hotkeyRegistered: true, hotkeyError: null };
+        case "toggle_overlay": return { overlayVisible: true, pinned: false };
         case "dictation_start": return;
         case "hex_status": return {};
         case "pending_confirmations": return [...requests.values()].filter(r => r.expiresAtUnixMs > Date.now());
@@ -101,7 +111,7 @@ function installMock({ language, pending, failStop, initialVoice }) {
 }
 
 async function open(view, options = {}) {
-  const { language = "es", pending = [], failStop = false, initialVoice = "idle", width = 460 } = options;
+  const { language = "es", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false } = options;
   const page = await browser.newPage({
     offline: true, serviceWorkers: "block", permissions: [],
     viewport: view === "statusbar" ? { width, height: 52 } : { width: 1080, height: 720 },
@@ -120,7 +130,7 @@ async function open(view, options = {}) {
       url.pathname.endsWith(".css") ? "text/css" : "text/html";
     await route.fulfill({ contentType, body: await readFile(new URL(url.pathname.slice(1), dist)) });
   });
-  await page.addInitScript(installMock, { language, pending, failStop, initialVoice });
+  await page.addInitScript(installMock, { language, pending, failStop, initialVoice, shortcutTest });
   await page.goto(origin + "/index.html?view=" + view);
   await page.waitForFunction(() => window.fixture.ready);
   return page;
@@ -337,6 +347,24 @@ try {
     await close(dialogPage);
     console.log("PASS " + view + " deny-by-default, queued requests, visible scope and stale prompt cleanup");
   }
+  const shortcuts = await open("main", { language: "en", shortcutTest: true });
+  const button = shortcuts.getByRole("button", { name: "Open overlay (Alt+Space)", exact: true });
+  await button.waitFor();
+  await shortcuts.getByRole("button", { name: "Settings", exact: true }).click();
+  const field = shortcuts.getByLabel("Overlay shortcut", { exact: true });
+  await field.fill("Ctrl+Shift+Space");
+  await shortcuts.getByRole("button", { name: "Save", exact: true }).press("Enter");
+  await shortcuts.getByText("Could not set the overlay shortcut. Fixture: system reserved shortcut", { exact: true }).waitFor();
+  assert.equal(await button.isVisible(), true);
+  assert.equal(await shortcuts.getByText("Saved", { exact: true }).count(), 0);
+  assert.equal(await field.inputValue(), "Ctrl+Shift+Space");
+  await shortcuts.getByRole("button", { name: "Save", exact: true }).press("Enter");
+  const updated = shortcuts.getByRole("button", { name: "Open overlay (Ctrl+Shift+Space)", exact: true });
+  await updated.click();
+  assert.equal((await calls(shortcuts, "toggle_overlay")).length, 1);
+  await close(shortcuts);
+  console.log("PASS reserved shortcut keeps the current binding; replacement label and manual overlay work");
+
   console.log("PASS " + audits + " focused axe checks for the capsule, composers and permission dialogs");
   console.log("PASS " + contexts + " isolated browser contexts; no native actions or network requests");
 } catch (error) {

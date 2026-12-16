@@ -104,9 +104,11 @@ Anthropic), set its API key in the environment variable named in the config
 
 ## 4. Use the overlay
 
-Press **Alt+Space** (configurable in Settings → Hotkeys; on macOS the default
-is ⌥Space-style local equivalent) to open the floating overlay over the active
-application. Type or dictate; results stream in place. Use the pin button to
+Use the active shortcut displayed by the **Overlay** button (default
+**Alt+Space**) to open the floating overlay over the active application.
+If your OS reserves that key or does not register global shortcuts, use the
+Overlay button or the tray menu. Change the key in **Settings → General →
+Overlay shortcut**. An invalid or reserved replacement keeps the old binding. Type or dictate; results stream in place. Use the pin button to
 keep it above other windows, expand to move the conversation into the main
 window, and close it (`Esc`) without losing the session.
 

@@ -632,8 +632,10 @@ impl Companion {
 
     pub fn update_settings(&self, patch: SettingsPatch) -> RuntimeResult<SettingsSnapshot> {
         let mut config = self.config.write().unwrap_or_else(|e| e.into_inner());
-        config.apply_patch(patch)?;
-        config.save(&self.config_path)?;
+        let mut updated = config.clone();
+        updated.apply_patch(patch)?;
+        updated.save(&self.config_path)?;
+        *config = updated;
         self.permissions.set_policy(config.policy.clone());
         *self.providers.write().unwrap_or_else(|e| e.into_inner()) =
             build_provider_runtime(&config);

@@ -28,6 +28,7 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
+#[derive(Clone)]
 struct HotkeyState {
     current: String,
     registered: bool,
@@ -195,47 +196,68 @@ fn toggle_overlay_window(app: &AppHandle) -> WindowMode {
     overlay_mode(app)
 }
 
-fn register_hotkey(app: &AppHandle, hotkey: &str) -> (bool, Option<String>) {
+fn switch_hotkey(
+    state: &mut HotkeyState,
+    hotkey: &str,
+    register: impl Fn(Shortcut) -> Result<(), String>,
+    unregister: impl Fn(Shortcut) -> Result<(), String>,
+) -> Result<(), String> {
+    let candidate = hotkey
+        .parse::<Shortcut>()
+        .map_err(|err| format!("invalid shortcut '{hotkey}': {err}"))?;
+    let previous = state
+        .registered
+        .then(|| state.current.parse::<Shortcut>())
+        .transpose()
+        .map_err(|err| format!("the active shortcut is invalid: {err}"))?;
+    if previous != Some(candidate) {
+        // Acquire the replacement first. An invalid/reserved shortcut must
+        // not remove the user's existing way to open the overlay.
+        register(candidate).map_err(|err| {
+            format!("shortcut '{hotkey}' could not be registered (it may be reserved): {err}")
+        })?;
+        if let Some(old) = previous {
+            if let Err(err) = unregister(old) {
+                let rollback = unregister(candidate).err();
+                return Err(match rollback {
+                    Some(rollback) => format!(
+                        "could not replace the shortcut: {err}; could not remove the new shortcut: {rollback}"
+                    ),
+                    None => format!("could not unregister the previous shortcut: {err}"),
+                });
+            }
+        }
+    }
+    state.current = hotkey.to_string();
+    state.registered = true;
+    state.error = None;
+    Ok(())
+}
+
+fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let old = {
-        state
-            .hotkey
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .current
-            .clone()
-    };
-    if !old.is_empty() {
-        if let Ok(shortcut) = old.parse::<Shortcut>() {
-            let _ = app.global_shortcut().unregister(shortcut);
-        }
+    let mut hotkey_state = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+    let shortcuts = app.global_shortcut();
+    switch_hotkey(
+        &mut hotkey_state,
+        hotkey,
+        |candidate| shortcuts.register(candidate).map_err(err_str),
+        |previous| shortcuts.unregister(previous).map_err(err_str),
+    )
+}
+
+fn restore_hotkey(app: &AppHandle, previous: HotkeyState) -> Result<(), String> {
+    if previous.registered {
+        return register_hotkey(app, &previous.current);
     }
-    let parsed = match hotkey.parse::<Shortcut>() {
-        Ok(shortcut) => shortcut,
-        Err(err) => {
-            let message = format!("invalid shortcut '{hotkey}': {err}");
-            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-            hk.registered = false;
-            hk.error = Some(message.clone());
-            return (false, Some(message));
-        }
-    };
-    match app.global_shortcut().register(parsed) {
-        Ok(()) => {
-            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-            hk.current = hotkey.to_string();
-            hk.registered = true;
-            hk.error = None;
-            (true, None)
-        }
-        Err(err) => {
-            let message = format!("shortcut '{hotkey}' could not be registered (it may be reserved by the system or another app): {err}");
-            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-            hk.registered = false;
-            hk.error = Some(message.clone());
-            (false, Some(message))
-        }
+    let state = app.state::<AppState>();
+    let mut hotkey_state = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+    if hotkey_state.registered {
+        let shortcut = hotkey_state.current.parse::<Shortcut>().map_err(err_str)?;
+        app.global_shortcut().unregister(shortcut).map_err(err_str)?;
     }
+    *hotkey_state = previous;
+    Ok(())
 }
 
 fn apply_autostart(enabled: bool) {
@@ -576,25 +598,37 @@ async fn update_settings(
     patch: SettingsPatch,
 ) -> Result<SettingsUpdateResult, String> {
     let old = state.companion.config();
-    let settings = state.companion.update_settings(patch).map_err(err_str)?;
-    if old.execution.hotkey != settings.execution.hotkey {
-        let (registered, error) = register_hotkey(&app, &settings.execution.hotkey);
-        if registered {
-            let _ = app
-                .notification()
-                .builder()
-                .title("OpenDive")
-                .body(format!(
-                    "Overlay shortcut set to {}",
-                    settings.execution.hotkey
-                ))
-                .show();
+    let hotkey = patch
+        .execution
+        .as_ref()
+        .and_then(|execution| execution.hotkey.as_deref())
+        .map(str::trim)
+        .filter(|hotkey| *hotkey != old.execution.hotkey);
+    let previous = if let Some(hotkey) = hotkey {
+        let previous = state.hotkey.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        register_hotkey(&app, hotkey)?;
+        Some(previous)
+    } else {
+        None
+    };
+    let settings = match state.companion.update_settings(patch) {
+        Ok(settings) => settings,
+        Err(err) => {
+            if let Some(previous) = previous {
+                if let Err(rollback) = restore_hotkey(&app, previous) {
+                    return Err(format!("could not save settings: {err}; could not restore the shortcut: {rollback}"));
+                }
+            }
+            return Err(err_str(err));
         }
-        return Ok(SettingsUpdateResult {
-            settings,
-            hotkey_registered: registered,
-            hotkey_error: error,
-        });
+    };
+    if previous.is_some() {
+        let _ = app
+            .notification()
+            .builder()
+            .title("OpenDive")
+            .body(format!("Overlay shortcut set to {}", settings.execution.hotkey))
+            .show();
     }
     if old.execution.autostart != settings.execution.autostart {
         apply_autostart(settings.execution.autostart);
@@ -1457,12 +1491,10 @@ pub fn run() {
             };
             app.manage(state);
             let handle = app.handle().clone();
-            let (registered, error) = register_hotkey(&handle, &initial_hotkey);
-            {
+            if let Err(error) = register_hotkey(&handle, &initial_hotkey) {
                 let st = handle.state::<AppState>();
                 let mut hk = st.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-                hk.registered = registered;
-                hk.error = error;
+                hk.error = Some(error);
             }
             if companion.config().execution.autostart {
                 apply_autostart(true);
@@ -1731,6 +1763,52 @@ pub fn run() {
 mod tests {
     use super::*;
     use companion_protocol::Rect;
+
+    #[test]
+    fn denied_shortcut_keeps_the_previous_binding() {
+        let mut state = HotkeyState {
+            current: "Alt+Space".into(),
+            registered: true,
+            error: None,
+        };
+        let invalid = switch_hotkey(&mut state, "Ctrl+UnknownKey", |_| panic!("invalid shortcut"), |_| {
+            panic!("must keep the previous binding")
+        });
+        assert!(invalid.is_err());
+        let reserved = switch_hotkey(&mut state, "Ctrl+Shift+Space", |_| Err("reserved".into()), |_| {
+            panic!("must not unregister the previous binding when registration fails")
+        });
+        assert!(reserved.unwrap_err().contains("reserved"));
+        assert_eq!(state.current, "Alt+Space");
+        assert!(state.registered);
+    }
+
+    #[test]
+    fn replacement_registers_first_and_undoes_it_on_removal_failure() {
+        use std::cell::RefCell;
+        let mut state = HotkeyState {
+            current: "Alt+Space".into(),
+            registered: true,
+            error: None,
+        };
+        let previous = "Alt+Space".parse::<Shortcut>().unwrap();
+        let replacement = "Ctrl+Shift+Space".parse::<Shortcut>().unwrap();
+        let calls = RefCell::new(Vec::new());
+        let result = switch_hotkey(
+            &mut state,
+            "Ctrl+Shift+Space",
+            |key| { calls.borrow_mut().push((true, key)); Ok(()) },
+            |key| {
+                calls.borrow_mut().push((false, key));
+                if key == previous { Err("old binding could not be removed".into()) } else { Ok(()) }
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(*calls.borrow(), [(true, replacement), (false, previous), (false, replacement)]);
+        assert_eq!(state.current, "Alt+Space");
+        switch_hotkey(&mut state, "Ctrl+Shift+Space", |_| Ok(()), |_| Ok(())).unwrap();
+        assert_eq!(state.current, "Ctrl+Shift+Space");
+    }
 
     fn cursor(active: bool) -> CompanionEvent {
         CompanionEvent::AgentCursor {

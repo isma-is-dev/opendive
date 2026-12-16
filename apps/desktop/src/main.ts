@@ -965,19 +965,30 @@ function renderSessionList(): void {
   }
 }
 
+function overlayShortcut(snap = state.snapshot): string {
+  return snap?.hotkeyRegistered ? (snap.settings.execution.hotkey ?? "") : "";
+}
+
+function composerShortcutHint(snap = state.snapshot): string {
+  const key = overlayShortcut(snap);
+  return t("enterHint") + (key ? ` · ${key} ${t("overlayLabel")}` : "");
+}
+
 function renderTopbar(): void {
   const bar = $("#topbar");
   if (!bar) return;
   const titles: Record<ViewName, string> = { chat: t("chat"), live: t("live"), guide: t("guide"), code: t("code"), settings: t("settingsTitle") };
   const snap = state.snapshot;
+  const key = overlayShortcut(snap);
+  const overlayTitle = t("overlayHint") + (key ? ` (${key})` : "");
   bar.replaceChildren(
     h("span", { class: "topbar-title" }, titles[state.view]),
     h("span", { class: "topbar-meta truncate" }, state.view === "chat" && snap?.session ? `· ${snap.session.title}` : ""),
     h("span", { class: "spacer" }),
     h("span", { class: "badge" + (snap?.settings.execution.profile === "offline" ? " badge-ok" : " badge-accent") }, profileLabel(snap?.settings.execution.profile ?? "free")),
     h("button", {
-      class: "btn btn-sm", title: t("overlayHint"), "aria-label": t("overlayHint"), onclick: async () => { try { await api.toggleOverlay(); } catch (err) { toast(errorMessage(err), "error"); } },
-    }, icon("window", "icon icon-sm"), h("span", {}, "Overlay")),
+      class: "btn btn-sm", title: overlayTitle, "aria-label": overlayTitle, onclick: async () => { try { await api.toggleOverlay(); } catch (err) { toast(errorMessage(err), "error"); } },
+    }, icon("window", "icon icon-sm"), h("span", {}, t("overlayLabel"))),
     h("button", {
       class: "btn btn-danger btn-sm", title: t("emergency"),
       onclick: async () => { try { await api.emergencyStop(); } catch (err) { toast(errorMessage(err), "error"); } },
@@ -1065,6 +1076,8 @@ async function refreshSnapshot(): Promise<void> {
     renderSidebar();
     renderTopbar();
     renderBanner();
+    const hint = $("#composer-keyhint");
+    if (hint) hint.textContent = composerShortcutHint(snap);
     updateVoiceStrip();
   } catch { /* ignore */ }
 }
@@ -1202,7 +1215,7 @@ function renderChatView(): HTMLElement {
     fileInput,
   );
   composerWrap.append(composer, h("div", { class: "composer-foot" },
-    h("span", {}, t("enterHint")),
+    h("span", { id: "composer-keyhint" }, composerShortcutHint(snap)),
     h("span", { id: "composer-status" }, snap.session?.ephemeral ? t("ephemeralHint") : ""),
   ));
   view.append(strip, composerWrap);
@@ -1723,14 +1736,24 @@ async function refreshModelsUI(): Promise<void> {
 }
 
 async function saveExecution(patch: Partial<T.ExecutionSettings>): Promise<boolean> {
+  const changesShortcut = patch.hotkey !== undefined && patch.hotkey !== state.snapshot?.settings.execution.hotkey;
   try {
     const result = await api.updateSettings({ execution: patch });
     state.snapshot!.settings = result.settings;
+    state.snapshot!.hotkeyRegistered = result.hotkeyRegistered;
+    state.snapshot!.hotkeyError = result.hotkeyError;
     applyAppearance();
     await refreshSnapshot();
+    if (changesShortcut && !result.hotkeyRegistered) {
+      toast(t("hotkeySaveFailed") + (result.hotkeyError ? ` ${result.hotkeyError}` : ""), "error");
+      return false;
+    }
     toast(t("saved"), "ok");
     return true;
-  } catch (err) { toast(errorMessage(err), "error"); return false; }
+  } catch (err) {
+    toast((changesShortcut ? t("hotkeySaveFailed") + " " : "") + errorMessage(err), "error");
+    return false;
+  }
 }
 async function saveVoice(patch: Partial<T.VoiceSettings>): Promise<boolean> {
   try {
@@ -1791,7 +1814,7 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
       h("div", { class: "form-grid" },
         field(t("profile"), profileSel),
         field(t("defaultModel"), defaultModelSel),
-        field(t("hotkey"), hotkey, t("hotkeyHint")),
+        field(t("hotkey"), hotkey, t("hotkeyHint") + (overlayShortcut() ? "" : " " + t("hotkeyUnavailable"))),
       ),
       checkboxRow(t("ephemeralDefault"), exec.ephemeralByDefault, (v) => void saveExecution({ ephemeralByDefault: v }), t("ephemeralHint")),
       checkboxRow(t("memory"), exec.memoryEnabled, (v) => void saveExecution({ memoryEnabled: v }), t("memoryHint")),
@@ -2440,7 +2463,7 @@ async function initOverlay(): Promise<void> {
         micBtn, listenBtn, modelSel, dictationEl,
         h("span", { class: "spacer" }),
         sendBtn),
-      h("div", { class: "overlay-hint" }, h("span", {}, t("enterHint")), h("span", {}, snap.settings.execution.profile)),
+      h("div", { class: "overlay-hint" }, h("span", { id: "composer-keyhint" }, composerShortcutHint(snap)), h("span", {}, snap.settings.execution.profile)),
     ),
   );
   $("#app")!.replaceChildren(shell);
@@ -2541,6 +2564,8 @@ async function initOverlay(): Promise<void> {
       renderOverlayMessages();
     } else if (ev.type === "dictation") {
       if (!ev.scope || ev.scope === "composer") handleDictationEvent(ev);
+    } else if (ev.type === "settings_changed") {
+      void refreshSnapshot();
     } else if (ev.type === "agent_question" || ev.type === "agent_cursor") {
       // rendered by the Live HUD overlay windows
     } else if (ev.type === "confirmation_requested") {
