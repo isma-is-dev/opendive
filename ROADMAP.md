@@ -34,4 +34,17 @@ tracked honestly here and in `STATUS.md`.
 | 7 | Visual collaboration (natural annotations, dynamic anchoring) | Partial: Guide annotations + stale detection and agent-driven `annotate` overlay (boxes/highlights/circles/arrows/ink/labels/cards/text, element-targeted) exist; dynamic anchoring to moving elements and full teach/do transitions pending |
 | 8 | Local and free experience (capability routing, onboarding, hardware profiles) | Partial: OpenCode/Go + local providers, offline profile, model discovery; simplified Free/Local/BYOM onboarding pending |
 | 9 | Hardening, real desktop benchmarks, accessibility | Partial: unit/integration/a11y/axe checks and mock plus sandboxed D6 pass; real VM/OSWorld runs and manual screen-reader passes pending |
-| 10 | Public release candidate (installer, docs, checksums, landing material) | In progress: unsigned Windows NSIS installer, docs and release notes exist; public GitHub Release and signed artifacts pending owner approval |
+| 10 | Public release candidate (installer, docs, checksums, landing material) | In progress: unsigned Windows NSIS installer, docs and release notes exist; native Debian debug bundle inspected, GUI and physical microphone still untested in headless CI; public Release and signing pending owner approval |
+
+### Product iteration
+
+Continue through the full roadmap in small, independently verified changes
+rather than measuring progress by the name of the development branch.
+Keep CI claims, physical test results and simulated evidence distinct.
+
+| Focus | Next concrete check |
+|---|---|
+| First run and distribution | Open the packaged app on a real Windows 11 or Linux desktop, check Doctor with no account, then record platform support and any missing device or dependency. No signed or public build without maintainer approval. |
+| Accessible desktop and voice | Make Live questions answerable by keyboard from the main and overlay composers. Require a deliberate user action before opening a microphone for a question. Test both parties to a late reply: the old question and a newer capture. |
+| Portability and assurance | Keep the Linux package and offline UI smoke checks in PR CI. Exercise Linux X11 and Wayland capabilities separately with a disposable user session; validate the physical microphone and screen reader on supported hardware. |
+| Local-first onboarding | Make unavailable audio and models clear before asking for credentials, templates or permissions. Reproduce new-account and no-device flows without network services. |

@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Keep one run per proposed revision; do not interrupt main/develop runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   rust:
     name: Rust (${{ matrix.os }})
@@ -69,6 +74,34 @@ jobs:
       - name: Tauri HUD/event unit tests
         working-directory: apps/desktop
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+      - name: Install Chromium for isolated frontend checks
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: npx playwright install --with-deps chromium --only-shell
+      - name: Check voice controls and accessibility with synthetic events
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: npm run smoke:voice
+      - name: Prove Debian package layout and runtime dependencies
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run tauri build -- --debug --bundles deb
+          shopt -s nullglob
+          packages=(src-tauri/target/debug/bundle/deb/*.deb)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one Debian package; found ${#packages[@]}" >&2
+            exit 1
+          fi
+          dependencies="$(dpkg-deb -f "${packages[0]}" Depends)"
+          contents="$(dpkg-deb -c "${packages[0]}")"
+          for dependency in 'libasound2t64 | libasound2' libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1; do
+            grep -Fq -- "$dependency" <<< "$dependencies" || { echo "Missing runtime dependency: $dependency" >&2; exit 1; }
+          done
+          grep -E '^-rwx.*[[:space:]](\./)?usr/bin/opendive-desktop$' <<< "$contents"
+          grep -E '[[:space:]](\./)?usr/share/applications/OpenDive\.desktop$' <<< "$contents"
 
   audit:
     name: Supply chain and secrets

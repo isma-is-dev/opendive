@@ -16,6 +16,9 @@ root, `node scripts/unsigned-artifacts.mjs stage windows` collects files from
 `target/release` and `apps/desktop/src-tauri/target/release/bundle/nsis` into
 `target/unsigned/windows`. Use `linux` or `macos` on those hosts. A second
 run against an existing output directory fails rather than mixing builds.
+Staging also rejects a single old installer if its filename does not match the
+version in `apps/desktop/src-tauri/tauri.conf.json`. This is a filename check, not
+a binary provenance check. Verifying an already staged older version still works.
 
 To check an extracted artifact before use, point the script at the directory
 containing all three files. For example, from a trusted checkout:

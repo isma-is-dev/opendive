@@ -12,6 +12,8 @@ async function fixture(t, bundle, cli, installer) {
   const installerDir = join(root, "apps/desktop/src-tauri/target/release/bundle", bundle);
   await mkdir(cliDir, { recursive: true });
   await mkdir(installerDir, { recursive: true });
+  const config = join(root, "apps/desktop/src-tauri/tauri.conf.json");
+  await writeFile(config, JSON.stringify({ version: "0.1.0" }));
   await writeFile(join(cliDir, cli), "abc");
   await writeFile(join(cliDir, "companion.d"), "not a binary");
   await writeFile(join(installerDir, installer), "synthetic installer fixture");
@@ -46,6 +48,20 @@ test("missing, empty or ambiguous artifacts fail before staging", async t => {
   await writeFile(join(installerDir, "OpenDive_0.0.9_amd64.deb"), "two");
   await assert.rejects(stage("linux", root), /exactly one/);
   await assert.rejects(stage("../other", root), /Expected windows/);
+});
+
+test("staging refuses a solitary stale installer before creating any output", async t => {
+  const { root } = await fixture(t, "deb", "opendive", "OpenDive_0.0.9_amd64.deb");
+  await assert.rejects(stage("linux", root), /does not match configured OpenDive version 0\.1\.0/);
+  await assert.rejects(readdir(join(root, "target/unsigned")), { code: "ENOENT" });
+});
+
+test("verification does not reject historical versions", async t => {
+  const { root } = await fixture(t, "dmg", "opendive", "OpenDive_0.1.0_aarch64.dmg");
+  const out = await stage("macos", root);
+  await writeFile(join(root, "apps/desktop/src-tauri/tauri.conf.json"), JSON.stringify({ version: "0.2.0" }));
+  await verify("macos", out);
+  await assert.rejects(stage("macos", root), /does not match configured OpenDive version 0\.2\.0/);
 });
 
 test("verification refuses injected files and malformed manifests", async t => {

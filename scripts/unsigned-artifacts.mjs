@@ -59,6 +59,14 @@ export async function stage(platform, root) {
   const target = targetFor(platform);
   const bundle = join(root, "apps/desktop/src-tauri/target/release/bundle", target.bundle);
   const installer = installerName(await readdir(bundle), target);
+  const configPath = join(root, "apps/desktop/src-tauri/tauri.conf.json");
+  const { version } = JSON.parse(await readFile(configPath, "utf8"));
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
+    throw new Error("Expected an explicit OpenDive version in tauri.conf.json");
+  }
+  if (!installer.toLowerCase().startsWith("opendive_" + version.toLowerCase() + "_")) {
+    throw new Error("Installer filename does not match configured OpenDive version " + version + ": " + installer);
+  }
   const files = [
     [target.cli, join(root, "target/release", target.cli)],
     [installer, join(bundle, installer)],
