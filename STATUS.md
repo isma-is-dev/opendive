@@ -23,6 +23,11 @@ integration for Code Mode.
   exercised the keyboard Overlay button and saving settings without replacing
   a shortcut on an unsupported session. These are not native desktop results.
   See the [manual desktop checks](docs/development/TESTING.md#manual-trayless-linux-check).
+- **Microphone discovery without recording:** the CLI and Offline Doctor
+  distinguish a valid empty ALSA configuration from a missing or malformed
+  configuration. The simulated desktop can retry a probe without starting
+  a capture or discarding a selected microphone. A reported input is not
+  proof of recording or permission.
 - **Not tested here:** installing the package, opening its GUI on a user's
   desktop, Linux X11/Wayland actions, Windows/macOS packaging on this branch,
   and physical microphone input. The test environment could not open the

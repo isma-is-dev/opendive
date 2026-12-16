@@ -32,7 +32,11 @@ npm run tauri dev
 Use **Settings → Doctor** to check platform capabilities and available audio
 inputs before setting up a model. Missing providers do not prevent launch.
 Choose **Offline** before adding any remote provider if you only want local
-services. Missing voice input does not prevent typing. If Alt+Space is taken
+services. Missing voice input does not prevent typing. In **Settings → Voice**,
+select **Check microphones** to list the inputs reported by the audio system.
+It does not record, test microphone permission or contact a speech service.
+If the check fails, OpenDive says the result is unknown rather than claiming
+there are no inputs. If Alt+Space is taken
 by your desktop, choose a different shortcut in Settings.
 
 ### Using OpenDive without a system tray
@@ -77,6 +81,10 @@ From the repository root, `cargo run -p opendive-cli -- doctor` runs the CLI
 against the native backend and reports capabilities without launching the GUI.
 On Linux it needs `libasound2-dev` and `pkg-config` to build, but not WebKitGTK.
 The CLI binary is `opendive`; the desktop binary is `opendive-desktop`.
+Run `opendive --json voice --devices` for the local audio device check without
+opening a user profile. `inputStatus` is `detected`, `none_reported` or
+`unavailable`. The first two mean a platform query completed, not that
+recording is allowed or that all hardware was discovered.
 For a safe simulated workflow with no desktop actions, use
 `cargo run -p opendive-cli -- --mock bench daily`. If a CLI Live task asks a
 question, type the reply when prompted. The question cannot start the microphone.

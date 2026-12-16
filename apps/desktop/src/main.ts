@@ -1848,7 +1848,7 @@ function renderSettingsView(): HTMLElement {
     ["accessibility", t("tabAccessibility")], ["doctor", t("tabDoctor")],
   ];
   const tabBar = h("div", { class: "settings-tabs", role: "tablist", "aria-label": t("settingsTitle") }, ...tabs.map(([id, label]) =>
-    h("button", { class: `settings-tab${state.settingsTab === id ? " active" : ""}`, role: "tab", "aria-selected": state.settingsTab === id ? "true" : "false", onclick: () => { state.settingsTab = id; if (id === "voice") void loadDevices(); renderView(); } }, label),
+    h("button", { class: `settings-tab${state.settingsTab === id ? " active" : ""}`, role: "tab", "aria-selected": state.settingsTab === id ? "true" : "false", onclick: () => { state.settingsTab = id; renderView(); } }, label),
   ));
   const content = h("div", { class: "settings-content", id: "settings-content" });
   page.append(h("div", { class: "page-inner", style: "max-width:1080px" }, h("div", { class: "page-head" }, h("h2", {}, t("settingsTitle")), h("p", {}, t("validConfig"))), h("div", { class: "settings-layout" }, tabBar, content)));
@@ -1869,9 +1869,6 @@ function renderSettingsView(): HTMLElement {
   return page;
 }
 
-async function loadDevices(): Promise<void> {
-  try { state.devices = await api.voiceDevices(); } catch { state.devices = { inputs: [], outputs: [] }; }
-}
 async function refreshModelsUI(): Promise<void> {
   try { state.models = await api.listModels(true); state.snapshot = await api.snapshot(); renderSidebar(); (document.querySelector("#settings-content") && (window as any).__noop)?.(); if (state.view === "settings") renderView(); } catch (err) { toast(errorMessage(err), "error"); }
 }
@@ -2353,6 +2350,15 @@ function renderProviderCard(p: T.ProviderStatus | null, snap: T.AppSnapshot, isN
   );
 }
 
+function microphoneStatus(status?: T.VoiceInputStatus): string {
+  switch (status) {
+    case "detected": return t("micDetected");
+    case "none_reported": return t("micNoneReported");
+    case "unavailable": return t("micCheckFailed");
+    default: return t("micNotChecked");
+  }
+}
+
 function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
   const modeSel = selectOf([["push_to_talk", t("pushToTalk")], ["hands_free", t("handsFree")]], voice.mode, () => undefined);
   const langInput = h("input", { class: "input", value: voice.language }) as HTMLInputElement;
@@ -2366,9 +2372,33 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
   const rate = h("input", { type: "range", min: "0.5", max: "2", step: "0.05", value: String(voice.speechRate) }) as HTMLInputElement;
   const rateOut = h("output", {}, `${voice.speechRate.toFixed(2)}×`);
   rate.oninput = () => { rateOut.textContent = `${Number(rate.value).toFixed(2)}×`; };
-  const micSel = h("select", { class: "select" }) as HTMLSelectElement;
-  micSel.append(h("option", { value: "" }, t("defaultMic")));
-  for (const d of state.devices?.inputs ?? []) micSel.append(h("option", { value: d.name, selected: d.name === voice.microphone }, d.name + (d.isDefault ? " (default)" : "")));
+  const micSel = h("select", { class: "select", "aria-describedby": "mic-probe-status" }) as HTMLSelectElement;
+  const refreshMicOptions = (selected: string) => {
+    const inputs = state.devices?.inputStatus === "detected" ? state.devices.inputs : [];
+    micSel.replaceChildren(h("option", { value: "" }, t("defaultMic")));
+    for (const d of inputs) {
+      micSel.append(h("option", { value: d.name }, d.name + (d.isDefault ? " (" + t("defaultMic") + ")" : "")));
+    }
+    if (selected && !inputs.some(d => d.name === selected)) {
+      micSel.append(h("option", { value: selected }, selected + " (" + t("savedMic") + ")"));
+    }
+    micSel.value = selected;
+  };
+  refreshMicOptions(voice.microphone ?? "");
+  const probeStatus = h("span", { class: "hint", id: "mic-probe-status", role: "status" }, microphoneStatus(state.devices?.inputStatus));
+  const checkMic = h("button", { class: "btn btn-sm", type: "button", "aria-controls": "mic-probe-status", onclick: async () => {
+    if (checkMic.getAttribute("aria-disabled") === "true") return;
+    checkMic.setAttribute("aria-disabled", "true");
+    probeStatus.textContent = t("checkingMicrophones");
+    try {
+      state.devices = await api.voiceDevices();
+    } catch {
+      state.devices = { inputs: [], outputs: [], inputStatus: "unavailable" };
+    }
+    refreshMicOptions(micSel.value);
+    probeStatus.textContent = microphoneStatus(state.devices.inputStatus);
+    checkMic.removeAttribute("aria-disabled");
+  } }, t("checkMicrophones")) as HTMLButtonElement;
   const speakChk = h("input", { type: "checkbox", checked: voice.speakResponses }) as HTMLInputElement;
   const wakeChk = h("input", { type: "checkbox", checked: voice.wakeWordEnabled }) as HTMLInputElement;
   const save = h("button", { class: "btn btn-primary", onclick: async () => {
@@ -2406,7 +2436,7 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
       h("div", { class: "form-grid" },
         field(t("mode") || "Mode", modeSel),
         field(t("languageVoice"), langInput),
-        field(t("microphone"), micSel),
+        field(t("microphone"), h("div", { class: "col" }, micSel, checkMic, probeStatus)),
       ),
       h("hr", { class: "divider" }),
       h("div", { class: "eyebrow" }, t("asrEngine")),
@@ -2536,7 +2566,7 @@ function settingsDoctor(): HTMLElement[] {
   const btn = h("button", { class: "btn btn-primary", onclick: async () => { btn.disabled = true; try { state.doctor = await api.doctor(); renderView(); } catch (err) { toast(errorMessage(err), "error"); } finally { btn.disabled = false; } } }, t("runDoctor"));
   out.push(h("div", { class: "panel" },
     h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("tabDoctor")), h("span", { class: "spacer" }), btn),
-    h("div", { class: "hint muted" }, "Checks platform capabilities, storage, providers, OCR, voice engines, OpenCode and plugins. No data leaves your computer."),
+    h("div", { class: "hint muted" }, t("doctorNote")),
   ));
   const dataDir = state.snapshot!.settings.dataDir.replace(/[\\/]+$/, "");
   const logPath = `${dataDir}\\opendive.log`;
@@ -2565,7 +2595,7 @@ function settingsDoctor(): HTMLElement[] {
         h("dt", {}, "Sessions"), h("dd", {}, String(report.dataCounts.sessions)),
         h("dt", {}, "Messages"), h("dd", {}, String(report.dataCounts.messages)),
         h("dt", {}, "Action log"), h("dd", {}, String(report.dataCounts.actions)),
-        h("dt", {}, "Voice inputs"), h("dd", {}, report.voice.inputs.join(", ") || "(none)"),
+        h("dt", {}, t("microphone")), h("dd", {}, report.voice.inputs.join(", ") || microphoneStatus(report.voice.inputStatus)),
         h("dt", {}, "OpenCode"), h("dd", {}, report.opencodeDetail),
       ),
     ));

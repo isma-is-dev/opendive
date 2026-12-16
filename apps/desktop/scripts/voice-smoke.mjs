@@ -13,7 +13,7 @@ let contexts = 0;
 let audits = 0;
 
 // This function runs only in the isolated browser, never in the app bundle.
-function installMock({ language, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts }) {
+function installMock({ language, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts, microphoneTest }) {
   const handlers = new Map();
   const calls = [];
   const requests = new Map(pending.map(r => [r.id, r]));
@@ -21,6 +21,7 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
   let stopAttempts = 0;
   let shortcutAttempts = 0;
   let companionPauses = 0;
+  let microphoneChecks = 0;
   let hold;
   let release;
   const snapshot = {
@@ -28,6 +29,9 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
       execution: { language, theme: "dark", textScale: 1, reduceMotion: true, profile: "offline", onboardingDone: true, hotkey: "Alt+Space" },
       voice: { language, mode: "hands_free" },
       platform: { platform: "linux", backend: "fixture" },
+      voice: microphoneTest ? {
+        speechRate: 1, language: "es-ES", microphone: "Saved headset",
+      } : {},
     },
     models: readyModel ? [{
       reference: { provider: "ollama", model: "fixture" }, name: "Fixture model",
@@ -63,7 +67,22 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
         case "get_last_agent_question": return null;
         case "answer_live_question":
         case "start_question_microphone": return;
+        case "voice_devices":
+          if (!microphoneTest) throw Error("Unexpected microphone check");
+          switch (++microphoneChecks) {
+            case 1: return { inputStatus: "none_reported", inputs: [], outputs: [] };
+            case 2: return { inputStatus: "unavailable", inputs: [], outputs: [] };
+            case 3: return {
+              inputStatus: "detected", outputs: [],
+              inputs: [{ id: "usb", name: "USB microphone", isDefault: true }],
+            };
+            default: throw Error("Local device bridge unavailable");
+          }
         case "update_settings":
+          if (microphoneTest && args.patch.voice) {
+            Object.assign(snapshot.settings.voice, args.patch.voice);
+            return { settings: structuredClone(snapshot.settings), hotkeyRegistered: true };
+          }
           if (noGlobalShortcuts) return { settings: structuredClone(snapshot.settings), hotkeyRegistered: false };
           if (!shortcutTest) throw Error("Unexpected settings change");
           if (shortcutAttempts++ === 0) {
@@ -132,7 +151,7 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
 }
 
 async function open(view, options = {}) {
-  const { language = "es", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false, readyModel = false, noGlobalShortcuts = false } = options;
+  const { language = "es", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false, readyModel = false, noGlobalShortcuts = false, microphoneTest = false } = options;
   const page = await browser.newPage({
     offline: true, serviceWorkers: "block", permissions: [],
     viewport: view === "statusbar" ? { width, height: 52 }
@@ -152,7 +171,7 @@ async function open(view, options = {}) {
       url.pathname.endsWith(".css") ? "text/css" : "text/html";
     await route.fulfill({ contentType, body: await readFile(new URL(url.pathname.slice(1), dist)) });
   });
-  await page.addInitScript(installMock, { language, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts });
+  await page.addInitScript(installMock, { language, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts, microphoneTest });
   await page.goto(origin + "/index.html?view=" + view);
   await page.waitForFunction(() => window.fixture.ready);
   return page;
@@ -436,6 +455,41 @@ try {
     await close(page);
   }
   console.log("PASS EN/ES manual overlay and settings without a global shortcut provider");
+
+  const audio = await open("main", { language: "en", microphoneTest: true });
+  await audio.getByRole("button", { name: "Settings", exact: true }).click();
+  await audio.getByRole("tab", { name: "Voice", exact: true }).click();
+  const status = audio.locator("#mic-probe-status");
+  const checkMic = audio.getByRole("button", { name: "Check microphones", exact: true });
+  const selected = audio.getByLabel("Microphone", { exact: true });
+  const spoken = audio.getByLabel("Spoken language", { exact: true });
+  assert.equal((await calls(audio, "voice_devices")).length, 0, "Opening Settings does not probe audio");
+  assert.match(await status.innerText(), /not been checked/);
+  assert.equal(await selected.inputValue(), "Saved headset");
+  await spoken.fill("en-GB");
+  await checkMic.press("Enter");
+  await audio.getByText(/system reported no microphone inputs/).waitFor();
+  await checkMic.press("Enter");
+  await audio.getByText(/Could not check microphone inputs/).waitFor();
+  await checkAccessibility(audio, "#settings-content");
+  assert.equal(await selected.inputValue(), "Saved headset");
+  assert.equal(await spoken.inputValue(), "en-GB", "A probe must not replace the settings form");
+  await checkMic.press("Enter");
+  await audio.getByText(/Recording has not been tested/).waitFor();
+  await selected.selectOption("USB microphone");
+  await checkMic.press("Enter");
+  await audio.getByText(/Could not check microphone inputs/).waitFor();
+  assert.equal(await selected.inputValue(), "USB microphone");
+  assert.equal(await audio.evaluate(() => document.activeElement?.textContent?.trim()), "Check microphones");
+  assert.equal((await calls(audio, "voice_devices")).length, 4);
+  for (const command of ["voice_start", "voice_push", "dictation_start", "start_question_microphone"]) {
+    assert.deepEqual(await calls(audio, command), [], "A device probe must not start capture");
+  }
+  await audio.getByRole("button", { name: "Save", exact: true }).press("Enter");
+  await audio.getByText("Saved", { exact: true }).waitFor();
+  assert.equal((await calls(audio, "update_settings"))[0].patch.voice.microphone, "USB microphone");
+  await close(audio);
+  console.log("PASS microphone check distinguishes empty and failed detection, preserves settings and never starts audio");
 
   const firstRun = await open("main");
   await firstRun.waitForFunction(() => window.fixture.calls.some(call => call.command === "list_providers"));

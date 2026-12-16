@@ -111,7 +111,7 @@ export interface DoctorReport {
   ok: boolean; platform: PlatformCapabilities; providers: ProviderStatus[];
   opencodeAvailable: boolean; opencodeDetail: string; storagePath: string;
   dataCounts: { sessions: number; messages: number; actions: number; memories: number };
-  voice: { inputs: string[]; asrEngine: string; ttsEngine: string; notes: string[] };
+  voice: { inputs: string[]; inputStatus: VoiceInputStatus; asrEngine: string; ttsEngine: string; notes: string[] };
   profile: string; checks: { name: string; ok: boolean; detail: string }[]; version: string;
 }
 export interface OpenCodeStatus { available: boolean; baseUrl?: string | null; detail: string; cliVersion?: string | null; }
@@ -137,7 +137,8 @@ export interface AppSnapshot {
   version: string; hotkeySupported: boolean; hotkeyRegistered: boolean; hotkeyError?: string | null;
 }
 export interface CompanionEventEnvelope { seq: number; timestampUnixMs: number; event: Record<string, unknown> & { type: string }; }
-export interface VoiceDevices { inputs: { id: string; name: string; isDefault: boolean }[]; outputs: { id: string; name: string; isDefault: boolean }[]; }
+export type VoiceInputStatus = "detected" | "none_reported" | "unavailable";
+export interface VoiceDevices { inputStatus: VoiceInputStatus; inputs: { id: string; name: string; isDefault: boolean }[]; outputs: { id: string; name: string; isDefault: boolean }[]; }
 export interface PreviewResult { dataUrl?: string | null; width: number; height: number; error?: string | null; }
 export interface ChatSendResult { sessionId: string; messageId: string; }
 export interface SessionsPage { sessions: SessionSummary[]; }

@@ -62,6 +62,19 @@ Record the build, compositor and result of each step. The Rust session and
 close-policy tests and the isolated browser smoke tests do not exercise a
 real window manager, global shortcut registration or screen reader.
 
+## Microphone discovery without recording
+
+On Linux, `cargo test -p opendive-cli --test microphone_diagnostics` runs the
+compiled CLI against isolated ALSA configurations. It checks an empty device
+list, a missing configuration and a syntax error, both directly and through
+Offline Doctor. None requires hardware or audio capture. The desktop smoke
+test checks the user-facing status, keyboard control and preservation of the
+saved input on a failed check with a simulated bridge.
+
+These checks do not prove that the microphone works or that hardware
+unavailable to the operating system is physically missing. Test recording
+separately, on a machine where the user grants access.
+
 ## Manual microphone check (Hex)
 
 Use a machine with a microphone and a local Hex installation. Open Hex first,
