@@ -1665,23 +1665,37 @@ async function renderLiveState(): Promise<void> {
 function renderGuidePanel(): HTMLElement {
   const page = h("div", { class: "page" });
   const inner = h("div", { class: "page-inner" });
-  const input = h("input", { class: "input", placeholder: t("guidePlaceholder"), "aria-label": t("guidePlaceholder") }) as HTMLInputElement;
-  const startBtn = h("button", { class: "btn btn-primary", onclick: async () => {
-    const text = input.value.trim();
-    if (!text) return;
-    startBtn.disabled = true;
-    try {
-      const res = await api.startGuide(text);
-      state.guide = res.guide;
-      input.value = "";
-      renderView();
-    } catch (err) { toast(errorMessage(err), "error"); }
-    finally { startBtn.disabled = false; }
-  } }, t("guideStart"));
+  const readiness = state.snapshot?.guideReadiness;
+  const blocked = readiness === "unavailable";
+  const hint = blocked ? t("guideUnavailable")
+    : readiness === "accessible_only" ? t("guideAccessibleOnly")
+    : readiness === "limited_capture" ? t("guideLimitedCapture")
+    : "";
+  const describedBy = hint ? "guide-readiness" : null;
+  const input = h("input", {
+    id: "guide-instruction", class: "input", placeholder: t("guidePlaceholder"),
+    "aria-label": t("guidePlaceholder"), "aria-describedby": describedBy, disabled: blocked,
+  }) as HTMLInputElement;
+  const startBtn = h("button", {
+    class: "btn btn-primary", disabled: blocked, "aria-describedby": describedBy,
+    onclick: async () => {
+      const text = input.value.trim();
+      if (blocked || !text) return;
+      startBtn.disabled = true;
+      try {
+        const res = await api.startGuide(text);
+        state.guide = res.guide;
+        input.value = "";
+        renderView();
+      } catch (err) { toast(errorMessage(err), "error"); }
+      finally { startBtn.disabled = false; }
+    },
+  }, t("guideStart"));
   input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") startBtn.click(); });
   inner.append(
     h("div", { class: "panel" },
       h("div", { class: "page-head" }, h("h2", {}, t("guideTitle")), h("p", {}, t("guideHint"))),
+      hint ? h("p", { id: "guide-readiness", class: "hint", role: "status" }, hint) : null,
       h("div", { class: "row" }, input, startBtn),
     ),
   );

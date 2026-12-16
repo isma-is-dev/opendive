@@ -48,6 +48,11 @@ integration for Code Mode.
   disappearing opener. Focus stays on Deny when the next request opens and
   returns to the preceding control or composer after the queue clears.
   Native focus switching and screen readers were not tested.
+- **Guide preflight:** native Linux CLI rejected Guide in a headless session
+  before looking for a model. Mock-runtime tests confirmed the accessibility-only
+  path skips frames, and isolated Chromium showed EN/ES capability warnings
+  without invoking capture or asking for permission. No native desktop,
+  compositor-specific capture or permission dialog was exercised.
 - **Not tested here:** installing the package, opening its GUI on a user's
   desktop, Linux X11/Wayland actions, Windows/macOS packaging on this branch,
   and physical microphone input. The test environment could not open the

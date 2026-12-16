@@ -14,7 +14,7 @@ use companion_protocol::{
     SessionDetail, SessionSummary, TaskInfo, TaskState, VoiceMode,
 };
 use companion_runtime::{
-    ActionLogEntry, ChatSendRequest, Companion, DoctorReport, HexStatus, LiveStartInfo,
+    ActionLogEntry, ChatSendRequest, Companion, DoctorReport, GuideReadiness, HexStatus, LiveStartInfo,
     OpenCodeAccounts, OpenCodeConnectRequest, OpenCodeOAuthAttempt, OpenCodeOAuthStatus,
     OpenCodePromptInput, OpenCodeStatus, PreviewResult, SettingsPatch,
     SettingsSnapshot,
@@ -73,6 +73,7 @@ struct AppSnapshot {
     pending_confirmations: Vec<ConfirmationRequest>,
     active_task: Option<TaskInfo>,
     guide: Option<GuideSession>,
+    guide_readiness: GuideReadiness,
     opencode: Option<OpenCodeStatus>,
     hex: Option<HexStatus>,
     emergency_active: bool,
@@ -453,6 +454,7 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         sessions: companion.list_sessions(None, 120).unwrap_or_default(),
         models,
         providers,
+        guide_readiness: GuideReadiness::from(&platform),
         platform,
         permissions,
         pending_confirmations,

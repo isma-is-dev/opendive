@@ -13,7 +13,7 @@ let contexts = 0;
 let audits = 0;
 
 // This function runs only in the isolated browser, never in the app bundle.
-function installMock({ language, profile, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts, microphoneTest }) {
+function installMock({ language, profile, guideReadiness, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts, microphoneTest }) {
   const handlers = new Map();
   const calls = [];
   const requests = new Map(pending.map(r => [r.id, r]));
@@ -40,7 +40,7 @@ function installMock({ language, profile, pending, failStop, initialVoice, short
     providers: readyModel ? [{
       id: "ollama", name: "Ollama", kind: "ollama", enabled: true, reachable: true, local: true, modelsCount: 1,
     }] : [],
-    sessions: [], permissions: [], platform: {}, opencode: null, hex: null,
+    sessions: [], permissions: [], platform: {}, opencode: null, hex: null, guideReadiness,
     voice: { state: initialVoice, listening: initialVoice !== "idle", partial: "", lastTranscript: "" },
     pendingConfirmations: pending, emergencyActive: false, version: "test",
     hotkeySupported: !noGlobalShortcuts, hotkeyRegistered: !noGlobalShortcuts,
@@ -90,6 +90,8 @@ function installMock({ language, profile, pending, failStop, initialVoice, short
           }
           snapshot.settings.execution.hotkey = args.patch.execution.hotkey;
           return { settings: structuredClone(snapshot.settings), hotkeyRegistered: true, hotkeyError: null };
+        case "start_guide":
+          return { guide: { instruction: args.instruction, active: false, steps: [], currentStep: 0 } };
         case "toggle_overlay": return { overlayVisible: true, pinned: false };
         case "companion_resume":
         case "companion_exit": return;
@@ -151,7 +153,7 @@ function installMock({ language, profile, pending, failStop, initialVoice, short
 }
 
 async function open(view, options = {}) {
-  const { language = "es", profile = "offline", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false, readyModel = false, noGlobalShortcuts = false, microphoneTest = false } = options;
+  const { language = "es", profile = "offline", guideReadiness = "capture_available", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false, readyModel = false, noGlobalShortcuts = false, microphoneTest = false } = options;
   const page = await browser.newPage({
     offline: true, serviceWorkers: "block", permissions: [],
     viewport: view === "statusbar" ? { width, height: 52 }
@@ -171,7 +173,7 @@ async function open(view, options = {}) {
       url.pathname.endsWith(".css") ? "text/css" : "text/html";
     await route.fulfill({ contentType, body: await readFile(new URL(url.pathname.slice(1), dist)) });
   });
-  await page.addInitScript(installMock, { language, profile, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts, microphoneTest });
+  await page.addInitScript(installMock, { language, profile, guideReadiness, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts, microphoneTest });
   await page.goto(origin + "/index.html?view=" + view);
   await page.waitForFunction(() => window.fixture.ready);
   return page;
@@ -579,6 +581,46 @@ try {
   assert.deepEqual(await calls(free, "list_models"), [{ refresh: true }]);
   await close(free);
   console.log("PASS Offline startup makes no discovery or audio calls, cached models work and service checks are explicit");
+
+  for (const [guideReadiness, language, hint, canStart] of [
+    ["unavailable", "en", /Neither screen capture nor accessible window controls/, false],
+    ["unavailable", "es", /ni captura de pantalla ni controles accesibles/, false],
+    ["accessible_only", "en", /Guide may use accessible window controls instead/, true],
+    ["limited_capture", "es", /La captura de pantalla tiene limitaciones/, true],
+    ["capture_available", "en", null, true],
+  ]) {
+    const page = await open("main", { guideReadiness, language });
+    const english = language === "en";
+    await page.getByRole("button", { name: english ? "Settings" : "Ajustes", exact: true }).click();
+    await page.locator("#open-guide-panel").press("Enter");
+    const start = page.getByRole("button", { name: english ? "Show me" : "Enséñame", exact: true });
+    const panel = page.getByRole("heading", { name: english ? "Guide Mode" : "Modo Guía", exact: true });
+    await panel.waitFor();
+    const notice = page.locator("#guide-readiness");
+    if (hint) {
+      await notice.waitFor();
+      assert.match(await notice.innerText(), hint);
+      if (guideReadiness === "unavailable") await checkAccessibility(page, "#guide-readiness");
+    } else assert.equal(await notice.count(), 0);
+    const instruction = page.locator("#guide-instruction");
+    assert.equal(await instruction.isEnabled(), canStart);
+    assert.equal(await start.isEnabled(), canStart);
+    const noSideEffects = async () => {
+      for (const command of ["capture_preview", "pending_confirmations", "start_live", "voice_start"]) {
+        assert.deepEqual(await calls(page, command), [], "Opening Guide must not invoke " + command);
+      }
+    };
+    await noSideEffects();
+    assert.deepEqual(await calls(page, "start_guide"), []);
+    if (canStart) {
+      await instruction.fill("How do I save this document?");
+      await instruction.press("Enter");
+      assert.deepEqual(await calls(page, "start_guide"), [{ instruction: "How do I save this document?" }]);
+      await noSideEffects();
+    }
+    await close(page);
+  }
+  console.log("PASS Guide capability warnings are passive, in EN/ES; unavailable Guide never starts");
 
   const hud = await open("livehud", { language: "en" });
   await emit(hud, { type: "agent_question", active: true, questionId: "q-hud", question: "Which label?", x: 120, y: 120 });

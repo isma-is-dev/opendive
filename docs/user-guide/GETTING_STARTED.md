@@ -209,6 +209,13 @@ draws highlights/arrows on the overlay without controlling the computer. It
 follows the target element when windows move or monitors change; if the
 element disappears the annotation is marked stale.
 
+Opening the Guide panel does not capture the screen or ask for permission.
+The panel uses the capabilities the platform reports to warn about limited
+or unavailable capture. When only accessible window controls are available,
+Guide does not attempt a screenshot. If neither source is available, Guide
+does not start; ask for text instructions in Chat instead. A reported
+capability is not proof of permission or a successful capture.
+
 ## 9. Code Mode
 
 Start `opencode serve --hostname 127.0.0.1 --port 4096` (set

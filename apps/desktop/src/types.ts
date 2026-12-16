@@ -86,6 +86,7 @@ export interface TaskInfo {
   createdAtUnixMs: number; updatedAtUnixMs: number; steps: number; actionsExecuted: number;
   lastError?: string | null; summary?: string | null;
 }
+export type GuideReadiness = "capture_available" | "limited_capture" | "accessible_only" | "unavailable";
 export interface GuideStep {
   index: number; text: string; shape: "highlight" | "arrow" | "circle" | "dim_outside";
   rect: { x: number; y: number; width: number; height: number }; monitorId?: number | null;
@@ -132,7 +133,7 @@ export interface AppSnapshot {
   settings: SettingsSnapshot; session?: SessionDetail | null; sessions: SessionSummary[];
   models: ModelInfo[]; providers: ProviderStatus[]; platform: PlatformCapabilities;
   permissions: PermissionGrant[]; pendingConfirmations: ConfirmationRequest[];
-  activeTask?: TaskInfo | null; guide?: GuideSession | null; opencode: OpenCodeStatus | null; hex: HexStatus | null;
+  activeTask?: TaskInfo | null; guide?: GuideSession | null; guideReadiness: GuideReadiness; opencode: OpenCodeStatus | null; hex: HexStatus | null;
   emergencyActive: boolean; voice: { state: string; listening: boolean; partial: string; lastTranscript: string; speaking?: boolean };
   version: string; hotkeySupported: boolean; hotkeyRegistered: boolean; hotkeyError?: string | null;
 }
