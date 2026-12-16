@@ -13,7 +13,7 @@ let contexts = 0;
 let audits = 0;
 
 // This function runs only in the isolated browser, never in the app bundle.
-function installMock({ language, pending, failStop, initialVoice, shortcutTest }) {
+function installMock({ language, pending, failStop, initialVoice, shortcutTest, readyModel }) {
   const handlers = new Map();
   const calls = [];
   const requests = new Map(pending.map(r => [r.id, r]));
@@ -28,7 +28,14 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest }
       voice: { language, mode: "hands_free" },
       platform: { platform: "linux", backend: "fixture" },
     },
-    models: [], sessions: [], providers: [], permissions: [], platform: {}, opencode: {}, hex: {},
+    models: readyModel ? [{
+      reference: { provider: "ollama", model: "fixture" }, name: "Fixture model",
+      capabilities: { text: true }, local: true, source: "discovered",
+    }] : [],
+    providers: readyModel ? [{
+      id: "ollama", name: "Ollama", kind: "ollama", enabled: true, reachable: true, local: true, modelsCount: 1,
+    }] : [],
+    sessions: [], permissions: [], platform: {}, opencode: {}, hex: {},
     voice: { state: initialVoice, listening: initialVoice !== "idle", partial: "", lastTranscript: "" },
     pendingConfirmations: pending, emergencyActive: false, version: "test", hotkeyRegistered: true,
   };
@@ -76,7 +83,9 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest }
         case "status_bar_visible":
         case "expand_overlay":
         case "hide_overlay": return;
-        case "list_models": return [];
+        case "list_models": return structuredClone(snapshot.models);
+        case "list_providers": return structuredClone(snapshot.providers);
+        case "opencode_accounts": return { integrations: [], credentials: [] };
         default:
           window.unexpectedCommand = command;
           throw Error("Unexpected mock command: " + command);
@@ -111,7 +120,7 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest }
 }
 
 async function open(view, options = {}) {
-  const { language = "es", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false } = options;
+  const { language = "es", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false, readyModel = false } = options;
   const page = await browser.newPage({
     offline: true, serviceWorkers: "block", permissions: [],
     viewport: view === "statusbar" ? { width, height: 52 } : { width: 1080, height: 720 },
@@ -130,7 +139,7 @@ async function open(view, options = {}) {
       url.pathname.endsWith(".css") ? "text/css" : "text/html";
     await route.fulfill({ contentType, body: await readFile(new URL(url.pathname.slice(1), dist)) });
   });
-  await page.addInitScript(installMock, { language, pending, failStop, initialVoice, shortcutTest });
+  await page.addInitScript(installMock, { language, pending, failStop, initialVoice, shortcutTest, readyModel });
   await page.goto(origin + "/index.html?view=" + view);
   await page.waitForFunction(() => window.fixture.ready);
   return page;
@@ -364,6 +373,28 @@ try {
   assert.equal((await calls(shortcuts, "toggle_overlay")).length, 1);
   await close(shortcuts);
   console.log("PASS reserved shortcut keeps the current binding; replacement label and manual overlay work");
+
+  const firstRun = await open("main");
+  await firstRun.waitForFunction(() => window.fixture.calls.some(call => call.command === "list_providers"));
+  const setupModel = firstRun.getByRole("button", { name: "Configurar un modelo", exact: true });
+  await setupModel.waitFor();
+  await checkAccessibility(firstRun, "#model-setup");
+  const discoveriesBefore = (await calls(firstRun, "list_models")).length;
+  await setupModel.press("Enter");
+  await firstRun.getByRole("tab", { name: "Modelos", selected: true }).waitFor();
+  assert.equal((await calls(firstRun, "list_models")).length, discoveriesBefore);
+  assert.deepEqual(await calls(firstRun, "test_provider"), []);
+  assert.deepEqual(await calls(firstRun, "opencode_accounts"), []);
+  await firstRun.locator("#opencode-accounts-host").getByRole("button", { name: "Actualizar", exact: true }).press("Enter");
+  await firstRun.waitForFunction(() => window.fixture.calls.some(call => call.command === "opencode_accounts"));
+  assert.equal((await calls(firstRun, "opencode_accounts")).length, 1);
+  await close(firstRun);
+  const knownModel = await open("main", { language: "en", readyModel: true });
+  await knownModel.waitForFunction(() => window.fixture.calls.some(call => call.command === "list_providers"));
+  assert.equal(await knownModel.getByRole("button", { name: "Set up a model" }).count(), 0);
+  assert.match(await knownModel.locator(".composer-model").inputValue(), /ollama\/fixture/);
+  await close(knownModel);
+  console.log("PASS no-model keyboard setup opens Models without probing again; a known local model is selected");
 
   console.log("PASS " + audits + " focused axe checks for the capsule, composers and permission dialogs");
   console.log("PASS " + contexts + " isolated browser contexts; no native actions or network requests");

@@ -81,6 +81,11 @@ Open Settings → General → Execution profile (or edit the config file; run
 
 ## 3. Configure a model
 
+If the welcome screen offers **Set up a model**, open it to go directly to
+**Settings → Models**. The built-in catalog is not proof of an installed model.
+Select a provider and use **Discover** or **Test** when you are ready. Basic
+desktop commands and the Offline capability check can work without a model.
+
 **Local (Offline-capable):**
 1. Install Ollama (or llama.cpp server / LM Studio / vLLM).
 2. `ollama pull qwen2.5vl:7b` (vision+tools) or another tool-capable model.

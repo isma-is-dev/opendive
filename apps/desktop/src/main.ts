@@ -2,6 +2,7 @@ import "./styles.css";
 import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
+import { suggestAutomaticModel } from "./modelChoice";
 import {
   ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
   clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape, statusFromSnapshot, statusFromVoice,
@@ -281,12 +282,18 @@ async function bootstrap(): Promise<void> {
     if (pending.length) openConfirmation(pending[0]);
     // Discover models from configured providers in the background (OpenCode
     // free models, Ollama, etc.) without blocking the first paint.
-    void api.listModels(true).then((models) => {
+    void api.listModels(true).then(async (models) => {
+      const providers = await api.listProviders();
       state.models = models;
+      if (state.snapshot) state.snapshot.providers = providers;
       const sel = document.querySelector(".composer-model") as HTMLSelectElement | null;
       if (sel) modelOptions(sel, sel.value || state.snapshot?.settings.execution.defaultModel || preferredModelRef());
       const label = document.querySelector(".sidebar-foot .status-line .label");
       if (label) label.textContent = modelLabelForFooter();
+      if (state.view === "chat" && !state.snapshot?.session?.messages.length
+        && !$("#model-setup")?.contains(document.activeElement)) {
+        void renderMessages();
+      }
     }).catch(() => {});
   } catch (err) {
     const root = $("#app")!;
@@ -912,12 +919,8 @@ function profileLabel(p: string): string {
 }
 
 function preferredModelRef(): string {
-  // With no explicit default, suggest a free OpenCode model first (works out
-  // of the box when the local OpenCode service is running), then any free
-  // remote model, then a local one.
-  const preferred = state.models.find((m) => m.free === true && m.reference.provider === "opencode")
-    ?? state.models.find((m) => m.free === true && !m.local)
-    ?? state.models.find((m) => m.local);
+  const snap = state.snapshot;
+  const preferred = snap && suggestAutomaticModel(state.models, snap.providers, snap.settings.execution.profile);
   return preferred ? shortModel(preferred.reference) : "";
 }
 function modelLabelForFooter(): string {
@@ -1354,11 +1357,19 @@ async function renderMessages(): Promise<void> {
     const hints: [string, string][] = getLang() === "es"
       ? [["folder", "Busca mi currículum en Descargas"], ["window", "¿Qué ventanas tengo abiertas?"], ["live", "Abre Firefox y busca una receta de tortilla"], ["book", "Enséñame cómo guardar este archivo"]]
       : [["folder", "Find my CV in Downloads"], ["window", "What windows do I have open?"], ["live", "Open Firefox and search for a tortilla recipe"], ["book", "Show me how to save this file"]];
+    const needsModel = !session?.model && !snap.settings.execution.defaultModel?.trim() && !preferredModelRef();
     inner.append(h("div", { class: "welcome" },
       brandMarkSvg("welcome-mark"),
       h("h1", {}, t("emptyChatTitle")),
-      h("p", {}, t("emptyChatBody")),
-      h("div", { class: "hints" }, ...hints.map(([iconName, text]) => h("button", {
+      h("p", {}, needsModel ? t("firstModelHint") : t("emptyChatBody")),
+      needsModel ? h("div", { id: "model-setup" },
+        h("button", { class: "btn btn-primary", type: "button", onclick: () => {
+          state.settingsTab = "models";
+          switchView("settings");
+          $("#settings-content .btn")?.focus();
+        } }, t("setUpModels")),
+      ) : null,
+      h("div", { class: "hints" }, ...(needsModel ? hints.slice(0, 2) : hints).map(([iconName, text]) => h("button", {
         class: "hint-card", type: "button",
         onclick: () => { state.composerCtl?.set(text); state.composerCtl?.focus(); state.composerCtl?.update(); },
       }, icon(iconName), h("span", {}, text)))),
@@ -1707,7 +1718,7 @@ function renderSettingsView(): HTMLElement {
     ["accessibility", t("tabAccessibility")], ["doctor", t("tabDoctor")],
   ];
   const tabBar = h("div", { class: "settings-tabs", role: "tablist", "aria-label": t("settingsTitle") }, ...tabs.map(([id, label]) =>
-    h("button", { class: `settings-tab${state.settingsTab === id ? " active" : ""}`, role: "tab", "aria-selected": state.settingsTab === id ? "true" : "false", onclick: () => { state.settingsTab = id; if (id === "voice") void loadDevices(); if (id === "models") void refreshModelsUI(); renderView(); } }, label),
+    h("button", { class: `settings-tab${state.settingsTab === id ? " active" : ""}`, role: "tab", "aria-selected": state.settingsTab === id ? "true" : "false", onclick: () => { state.settingsTab = id; if (id === "voice") void loadDevices(); renderView(); } }, label),
   ));
   const content = h("div", { class: "settings-content", id: "settings-content" });
   page.append(h("div", { class: "page-inner", style: "max-width:1080px" }, h("div", { class: "page-head" }, h("h2", {}, t("settingsTitle")), h("p", {}, t("validConfig"))), h("div", { class: "settings-layout" }, tabBar, content)));
@@ -1985,7 +1996,7 @@ function renderOpenCodeAccountsInto(host: HTMLElement): void {
   }
   const accounts = state.opencodeAccounts;
   if (!accounts) {
-    host.append(h("div", { class: "hint muted" }, openCodeLang("Cargando cuentas de OpenCode…", "Loading OpenCode accounts…")));
+    host.append(h("div", { class: "hint muted" }, openCodeLang("Pulsa Actualizar para comprobar las cuentas de OpenCode.", "Click Refresh to check OpenCode accounts.")));
     return;
   }
   for (const integration of accounts.integrations) {
@@ -2105,7 +2116,8 @@ function settingsModels(): HTMLElement[] {
   const accountsHost = h("div", { id: "opencode-accounts-host", class: "panel" });
   out.push(accountsHost);
   renderOpenCodeAccountsInto(accountsHost);
-  void refreshOpenCodeAccountsPanel();
+  // Checking linked account metadata is an explicit action, not part of
+  // drawing the model setup screen.
   for (const p of snap.providers) {
     out.push(renderProviderCard(p, snap));
   }
