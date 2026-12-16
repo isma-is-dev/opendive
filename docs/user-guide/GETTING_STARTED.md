@@ -106,6 +106,12 @@ not probe OpenCode or Hex. Use **Discover models** in Models or **Refresh**
 in the Hex panel to check them explicitly. Neither viewing Settings nor
 refreshing Hex starts a recording.
 
+**Doctor** and `opendive --json opencode status` distinguish a stopped local
+OpenCode service from a configuration blocked by Offline. The explicit check
+uses `localhost`, `127.0.0.1` or `[::1]`, without a proxy or redirects. A
+non-local setting is reported without making a request. In JSON, check
+`blockedByOffline` to distinguish that result from ordinary connection failure.
+
 ## 3. Configure a model
 
 If the welcome screen offers **Set up a model**, open it to go directly to

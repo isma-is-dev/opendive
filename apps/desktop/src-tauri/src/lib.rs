@@ -392,6 +392,7 @@ async fn snapshot_integrations(
         .await
         .unwrap_or_else(|_| OpenCodeStatus {
             available: false,
+            blocked_by_offline: false,
             base_url: None,
             detail: "checking OpenCode server…".into(),
             cli_version: None,
@@ -1932,6 +1933,7 @@ mod tests {
             async {
                 OpenCodeStatus {
                     available: true,
+                    blocked_by_offline: false,
                     base_url: None,
                     detail: "test service".into(),
                     cli_version: None,

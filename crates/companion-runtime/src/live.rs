@@ -1328,7 +1328,7 @@ impl Companion {
         let opencode = self.opencode_status().await;
         checks.push(DoctorCheck {
             name: "opencode".into(),
-            ok: true,
+            ok: !opencode.blocked_by_offline,
             detail: if opencode.available {
                 format!(
                     "reachable at {}",

@@ -114,7 +114,7 @@ export interface DoctorReport {
   voice: { inputs: string[]; inputStatus: VoiceInputStatus; asrEngine: string; ttsEngine: string; notes: string[] };
   profile: string; checks: { name: string; ok: boolean; detail: string }[]; version: string;
 }
-export interface OpenCodeStatus { available: boolean; baseUrl?: string | null; detail: string; cliVersion?: string | null; }
+export interface OpenCodeStatus { available: boolean; blockedByOffline?: boolean; baseUrl?: string | null; detail: string; cliVersion?: string | null; }
 export interface OpenCodeSession { id: string; title?: string; parentId?: string | null; updatedAt?: number | null; }
 export interface OpenCodeAgent { name: string; id?: string | null; description?: string | null; mode?: string | null; }
 export interface OpenCodeModel { providerId: string; modelId: string; name?: string; free: boolean; variants: string[]; }

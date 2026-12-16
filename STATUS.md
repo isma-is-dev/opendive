@@ -39,6 +39,10 @@ integration for Code Mode.
   discovery or audio capture, continued use of cached local models and
   explicit model discovery and Hex refresh. The UI walkthrough used a
   simulated bridge, not a native desktop.
+- **Explicit OpenCode check in Offline:** CLI tests distinguish blocked
+  configuration from a stopped local service. A disposable loopback HTTP
+  fixture verified direct status checks and refusal to follow redirects.
+  No external endpoint was contacted.
 - **Not tested here:** installing the package, opening its GUI on a user's
   desktop, Linux X11/Wayland actions, Windows/macOS packaging on this branch,
   and physical microphone input. The test environment could not open the

@@ -388,3 +388,61 @@ async fn connection_errors_are_reported_as_network() {
     let result = client.health().await;
     assert!(result.is_err());
 }
+
+#[test]
+fn offline_transport_rejects_non_local_configuration_without_a_request() {
+    // Constructor-only checks with reserved fixture domains: never contacted.
+    for url in [
+        "https://opencode.invalid:4096",
+        "file:///tmp/not-an-opencode-service",
+        "http://localhost:4096/#not-a-service-base",
+    ] {
+        assert!(matches!(
+            OpenCodeClient::new(url).into_local_only(),
+            Err(companion_opencode::OpenCodeError::OfflineEndpoint),
+        ));
+    }
+}
+
+#[tokio::test]
+async fn offline_transport_connects_to_localhost_and_requires_a_direct_response() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let redirect_calls = calls.clone();
+    let app = Router::new()
+        .route(
+            "/service/api/info",
+            get(|| async { Json(json!({ "version": "2.4.1" })) }),
+        )
+        .route(
+            "/redirects/api/info",
+            get(|| async { axum::response::Redirect::temporary("/redirected/api/info") }),
+        )
+        .route(
+            "/redirected/api/info",
+            get(move || {
+                let hit = redirect_calls.clone();
+                async move {
+                    hit.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({ "version": "2.4.1" }))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let client = OpenCodeClient::new(format!("http://localhost:{port}/service"))
+        .into_local_only()
+        .unwrap();
+    assert!(client.health().await.unwrap().healthy);
+    let response = OpenCodeClient::new(format!("http://localhost:{port}/redirects"))
+        .into_local_only()
+        .unwrap()
+        .health()
+        .await;
+    assert!(matches!(
+        response,
+        Err(companion_opencode::OpenCodeError::Http { status: 307, .. })
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}

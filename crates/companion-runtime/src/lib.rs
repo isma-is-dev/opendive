@@ -375,9 +375,6 @@ fn build_opencode_client(cfg: &ProviderConfig, offline: bool) -> Result<OpenCode
                 .unwrap_or_else(|| "http://127.0.0.1:4096".into()),
         },
     };
-    if offline && !companion_models::url_is_local(&url) {
-        return Err("the Offline profile only allows a local (loopback) OpenCode server".into());
-    }
     let password = cfg
         .api_key
         .clone()
@@ -406,7 +403,11 @@ fn build_opencode_client(cfg: &ProviderConfig, offline: bool) -> Result<OpenCode
     if let Some(pw) = password {
         client = client.with_password(pw);
     }
-    Ok(client)
+    if offline {
+        client.into_local_only().map_err(|err| err.to_string())
+    } else {
+        Ok(client)
+    }
 }
 
 pub(crate) fn build_provider_runtime(config: &CompanionConfig) -> ProviderRuntime {
