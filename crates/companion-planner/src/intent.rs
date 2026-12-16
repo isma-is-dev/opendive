@@ -318,9 +318,9 @@ impl IntentRouter {
                 .or_else(|| prefix.get(2))
                 .map(|m| m.as_str().to_ascii_lowercase());
             let engine = match provider.as_deref() {
-                Some("google") => SearchEngine::Google,
+                Some("duckduckgo") => SearchEngine::DuckDuckGo,
                 Some("bing") => SearchEngine::Bing,
-                _ => SearchEngine::DuckDuckGo,
+                _ => SearchEngine::Google,
             };
             if query.is_empty()
                 || query.contains([';', '\n', '\r'])

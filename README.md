@@ -79,7 +79,8 @@ navigation, bring a browser to the foreground, open the overlay and enter
 
 For a direct web search, try **search Google for Rust async** or **busca en
 Bing trenes a Madrid**. **Abre el navegador y busca vuelos a Madrid** uses
-DuckDuckGo in your default browser. These shortcuts send the query to the
+Google in your default browser. Name DuckDuckGo or Bing to use either instead.
+These shortcuts send the query to the
 search engine, require no model and are disabled in Offline. Requests to
 compare results or report a price still need a planner and visible evidence.
 
