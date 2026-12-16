@@ -102,6 +102,13 @@ which may use a local or remote model depending on your settings.
 - "Nueva pestaña", "Siguiente pestaña", "Pestaña anterior", "Barra de direcciones"
   and "Buscar en la página" map to browser shortcuts. English examples include
   "new tab", "next tab", "previous tab", "address bar" and "find on page".
+- "Vuelve atrás", "ve adelante", "recarga la página", "baja una página",
+  "sube una página", "ve al final de la página" and "ve al principio de la página"
+  control browser navigation. Try "go back", "go forward", "reload page",
+  "page down", "page up", "scroll to the bottom" or "scroll to the top".
+- "Aumenta el zoom", "reduce el zoom" and "restablece el zoom" correspond
+  to "zoom in", "zoom out" and "reset zoom".
+
   The browser must be Chrome, Edge, Firefox, Brave, Chromium, Opera, Vivaldi or Zen.
   OpenDive checks the foreground window before sending the keys.
 

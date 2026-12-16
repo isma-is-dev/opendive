@@ -909,13 +909,14 @@ impl Companion {
                     if foreground.map(|w| w.id) != target {
                         return Err("Foreground window changed before the next step".into());
                     }
-                    if let Action::PressKeys { keys } = &action {
-                        self.events.publish(CompanionEvent::TaskProgress {
-                            task_id: task_id.clone(),
-                            step,
-                            note: format!("{step}/{total} · {}", keys.join(" + ").to_uppercase()),
-                        });
-                    }
+                }
+                if let Action::PressKeys { keys } = &action {
+                    let chord = keys.join(" + ").to_uppercase();
+                    self.events.publish(CompanionEvent::TaskProgress {
+                        task_id: task_id.clone(),
+                        step,
+                        note: if total > 1 { format!("{step}/{total} · {chord}") } else { chord },
+                    });
                 }
                 if let DirectIntent::FocusControl { label, .. } = intent {
                     self.events.publish(CompanionEvent::TaskProgress {

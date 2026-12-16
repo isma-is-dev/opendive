@@ -297,6 +297,31 @@ impl IntentRouter {
             | "address bar" => Some((&["ctrl", "l"], true)),
             "buscar en la pagina" | "busca en esta pagina" | "find on page"
             | "find in page" => Some((&["ctrl", "f"], true)),
+            "vuelve atras" | "ir atras" | "ve atras" | "go back" | "go back a page" => {
+                Some((&["alt", "left"], true))
+            }
+            "ve adelante" | "ir adelante" | "go forward" => Some((&["alt", "right"], true)),
+            "recarga la pagina" | "actualiza la pagina" | "reload this page"
+            | "reload page" | "refresh the page" => Some((&["ctrl", "r"], true)),
+            "aumenta el zoom" | "amplia la pagina" | "zoom in" => {
+                Some((&["ctrl", "+"], true))
+            }
+            "reduce el zoom" | "aleja la pagina" | "zoom out" => {
+                Some((&["ctrl", "-"], true))
+            }
+            "restablece el zoom" | "restaura el zoom" | "reset zoom" => {
+                Some((&["ctrl", "0"], true))
+            }
+            "baja una pagina" | "desplazate hacia abajo" | "scroll down"
+            | "page down" | "scroll down one page" => Some((&["pagedown"], true)),
+            "sube una pagina" | "desplazate hacia arriba" | "scroll up"
+            | "page up" | "scroll up one page" => Some((&["pageup"], true)),
+            "ve al principio de la pagina" | "scroll to the top" => {
+                Some((&["ctrl", "home"], true))
+            }
+            "ve al final de la pagina" | "scroll to the bottom" => {
+                Some((&["ctrl", "end"], true))
+            }
             _ => None,
         };
         navigation.map(|(keys, browser_only)| DirectIntent::Navigate {
