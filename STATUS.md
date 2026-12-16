@@ -8,6 +8,18 @@ Project renamed from "OpenCode Companion" to **OpenDive** on 2026-12-15 to
 avoid implying affiliation with OpenCode. OpenCode remains an optional
 integration for Code Mode.
 
+## Development branch evidence (2026-12-16)
+
+- **Debian 13 x86-64, headless:** `npm run tauri build -- --debug --bundles deb`
+  completed from `apps/desktop`. Package inspection found the native
+  `opendive-desktop` binary, its desktop launcher and ALSA, GTK, WebKitGTK and
+  tray dependencies. Native `opendive --json doctor` reported Linux headless,
+  Offline, no configured providers, no microphone devices and no actions.
+- **Not tested here:** installing the package, opening its GUI on a user's
+  desktop, Linux X11/Wayland actions, Windows/macOS packaging on this branch,
+  and physical microphone input. The test environment could not open the
+  Unix socket needed by its virtual X server. No installer was published.
+
 ## Verified in this milestone (automated tests pass on Windows 11)
 
 Run `cargo test --workspace` to reproduce. `cargo clippy --workspace --all-targets -- -D warnings` is clean (0 warnings/errors) and CI enforces it. Highlights:

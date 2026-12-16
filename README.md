@@ -63,29 +63,23 @@ maintainers.
 The app reports a live capability matrix in Settings → Doctor so you always
 see what your platform/backend can actually do.
 
-## Quick start (Windows)
+## Quick start
 
-1. Install [Rust](https://rustup.rs), Node.js 20+ (Node 24 recommended for
-   `npm test`), npm and (for the UI) MSVC build tools + WebView2.
-2. Clone and test:
-   ```powershell
-   git clone https://github.com/isma-is-dev/opendive
-   cd opendive
-   cargo test --workspace
-   ```
-3. Run the CLI: `cargo run -p opendive-cli -- doctor`
-4. Run the desktop app:
-   ```powershell
-   cd apps/desktop
-   npm install --no-audit --no-fund --legacy-peer-deps
-   npm run tauri dev
-   ```
-   Build a local Windows NSIS installer with `npm run tauri build`. The
-   [unsigned artifact workflow](docs/development/UNSIGNED_ARTIFACTS.md)
-   produces development files in Actions, not a public GitHub Release.
+**No public desktop installer is available for this development build.**
+Follow [the source setup and platform-specific build guide](docs/user-guide/GETTING_STARTED.md).
+Windows 11 x64 is the primary target; Linux and macOS are experimental.
 
-No account, subscription or API key is required to start: configure a local
-model or pick a free model provider.
+After installing native prerequisites, open a terminal in the repo:
+
+```sh
+cd apps/desktop
+npm install --no-audit --no-fund --legacy-peer-deps
+npm run tauri dev
+```
+
+No account, subscription or API key is required to launch. To check native
+capabilities without the GUI, run `cargo run -p opendive-cli -- doctor` from the
+repository root. Choose a local model or a provider separately.
 
 ## Using free and local models
 

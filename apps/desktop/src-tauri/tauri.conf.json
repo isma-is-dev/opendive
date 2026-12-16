@@ -50,6 +50,11 @@
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico", "icons/icon.png"],
+    "linux": {
+      "deb": {
+        "depends": ["libasound2t64 | libasound2"]
+      }
+    },
     "category": "Productivity",
     "shortDescription": "Any model. Any desktop. Your voice. Your rules.",
     "longDescription": "OpenDive is an open source, local-first desktop assistant with a global overlay, model-agnostic chat, voice mode, semantic and visual computer use, guide mode and OpenCode integration."

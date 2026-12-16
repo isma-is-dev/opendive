@@ -1,23 +1,71 @@
 # Getting Started
 
-## 1. Install
+## 1. Run OpenDive from source
 
-### From source (all platforms, verified on Windows 11)
+There is no public installer for this development build. GitHub Actions
+artifacts, if available, are unsigned build outputs, not public releases.
+Build from a checkout you trust. Use current stable Rust, Git and Node 24.
+Setup and building download dependencies; launching and checking the app
+does not require a model account.
 
-Requirements: Rust stable 1.82+, Node.js 20+ (Node 24 recommended for the HUD unit tests), npm. Windows needs MSVC Build
-Tools and WebView2 (preinstalled on Windows 11); Linux needs `libasound2-dev`,
-`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`; macOS needs Xcode command line tools.
+For native build tools, follow the [Tauri prerequisites for your OS](https://v2.tauri.app/start/prerequisites/).
+On Windows 11 choose the MSVC Rust toolchain, Visual Studio C++ Build Tools
+and WebView2. On Debian/Ubuntu install Tauri's WebKitGTK and GTK prerequisites
+plus the OpenDive audio development headers:
 
-```bash
-git clone https://github.com/isma-is-dev/opendive
-cd opendive
-cargo build --release -p opendive-cli
-cargo run -p opendive-cli -- doctor
-cd apps/desktop && npm install --no-audit --no-fund --legacy-peer-deps && npm run tauri build
+```sh
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libayatana-appindicator3-dev librsvg2-dev libasound2-dev
 ```
 
-Build outputs are unsigned unless you provide your own signing certificates.
-Never treat an unsigned build as verified.
+On macOS install Xcode Command Line Tools. Linux and macOS desktop support
+remain experimental; a successful build is not an end-to-end desktop test.
+
+```sh
+git clone https://github.com/isma-is-dev/opendive.git
+cd opendive
+cd apps/desktop
+npm install --no-audit --no-fund --legacy-peer-deps
+npm run tauri dev
+```
+
+Use **Settings → Doctor** to check platform capabilities and available audio
+inputs before setting up a model. Missing providers do not prevent launch.
+Choose **Offline** before adding any remote provider if you only want local
+services. Missing voice input does not prevent typing. If Alt+Space is taken
+by your desktop, choose a different shortcut in Settings.
+
+### Build a local installer
+
+Run the command for your own OS from `apps/desktop`. The output is under
+`src-tauri/target/release/bundle/<type>` with the default Cargo target directory.
+
+| Host | Command | Expected output |
+| --- | --- | --- |
+| Windows 11 x64 | `npm run tauri build -- --bundles nsis` | `nsis/OpenDive_*-setup.exe` |
+| Debian/Ubuntu x64 | `npm run tauri build -- --bundles deb` | `deb/OpenDive_*_amd64.deb` |
+| macOS | `npm run tauri build -- --bundles dmg` | `dmg/OpenDive_*.dmg` |
+
+For Debian/Ubuntu, inspect the package without installing it with
+`dpkg-deb -f path/to/OpenDive_0.1.0_amd64.deb Package Version Architecture Depends`.
+The package must include the desktop webview, GTK, tray and ALSA dependencies.
+A package is built against the target OS's libraries; do not assume one
+Debian build runs on older Debian/Ubuntu releases.
+
+These are unsigned development bundles, not production release candidates.
+Do not bypass OS security warnings to run a package from an unverified
+source. See [unsigned artifact verification](../development/UNSIGNED_ARTIFACTS.md)
+for checksum limits and [the microphone check](../development/TESTING.md#manual-microphone-check-hex)
+for what actually proves spoken input.
+
+### CLI only
+
+From the repository root, `cargo run -p opendive-cli -- doctor` runs the CLI
+against the native backend and reports capabilities without launching the GUI.
+On Linux it needs `libasound2-dev` and `pkg-config` to build, but not WebKitGTK.
+The CLI binary is `opendive`; the desktop binary is `opendive-desktop`.
+For a safe simulated workflow with no desktop actions, use
+`cargo run -p opendive-cli -- --mock bench daily`.
 
 ## 2. Choose a profile
 
