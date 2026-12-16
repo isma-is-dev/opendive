@@ -390,6 +390,13 @@ try {
 
     const dialog = dialogPage.getByRole("dialog", { name: "Se requiere permiso" });
     const deny = dialog.getByRole("button", { name: "Denegar" });
+    await draft.focus();
+    await dialogPage.evaluate(() => {
+      window.backgroundFocusVisits = 0;
+      document.addEventListener("focusin", event => {
+        if (!event.target.closest("#modal-root")) window.backgroundFocusVisits++;
+      });
+    });
     await emit(dialogPage, { type: "confirmation_requested", request: request("first") });
     await dialog.waitFor();
     assert.equal(await deny.evaluate(el => document.activeElement === el), true);
@@ -400,13 +407,24 @@ try {
     await voice(dialogPage, "final_transcript", { text: "aprobar" });
     assert.equal(await dialog.locator(".confirm-summary").textContent(), "Private action first");
     assert.deepEqual(await calls(dialogPage, "respond_confirmation"), []);
+    await dialogPage.evaluate(() => window.fixture.holdNext("respond_confirmation"));
     await dialogPage.keyboard.press("Escape");
-    await dialogPage.getByText("Private action next", { exact: true }).waitFor();
+    await emit(dialogPage, { type: "confirmation_resolved", id: "first" });
+    await dialog.getByText("Private action next", { exact: true }).waitFor();
+    assert.equal(await dialogPage.evaluate(() => window.backgroundFocusVisits), 0,
+      "focus must not jump to the background between queued confirmations");
+    assert.equal(await deny.evaluate(el => document.activeElement === el), true);
+    await dialogPage.evaluate(() => window.fixture.complete());
+    assert.equal(await deny.evaluate(el => document.activeElement === el), true,
+      "late IPC for the first confirmation must not change focus or close the next");
     assert.deepEqual(await calls(dialogPage, "respond_confirmation"), [{ id: "first", approved: false, scope: null }]);
     await dialog.getByRole("radio", { name: "Permitir en esta sesión" }).check();
     assert.equal(await dialog.getByRole("button", { name: "Permitir en esta sesión" }).isVisible(), true);
     await emit(dialogPage, { type: "task_state_changed", state: "cancelled", taskId: "task-next" });
     await dialog.waitFor({ state: "detached" });
+    await draft.evaluate(el => {
+      if (document.activeElement !== el) throw Error("focus did not return to the original composer");
+    });
     assert.equal((await calls(dialogPage, "respond_confirmation")).length, 1);
     await emit(dialogPage, { type: "confirmation_requested", request: { ...request("old"), expiresAtUnixMs: 1 } });
     assert.equal(await dialog.count(), 0, "expired requests must not be actionable");
@@ -415,9 +433,41 @@ try {
     assert.deepEqual((await calls(dialogPage, "respond_confirmation")).at(-1),
       { id: "single", approved: true, scope: "once" });
     await dialog.waitFor({ state: "detached" });
+    await emit(dialogPage, { type: "agent_question", active: true, questionId: "q-focus", question: "Foco provisional" });
+    const temporaryOpener = question.getByRole("textbox", { name: "Responde a la pregunta" });
+    await temporaryOpener.focus();
+    await emit(dialogPage, { type: "confirmation_requested", request: request("focus-fallback") });
+    await dialog.waitFor();
+    await emit(dialogPage, { type: "agent_question", active: false, questionId: "q-focus" });
+    await temporaryOpener.waitFor({ state: "detached" });
+    // Avoid the separate double-Escape emergency shortcut in this fixture.
+    await deny.press("Enter");
+    await dialog.waitFor({ state: "detached" });
+    await draft.evaluate(el => {
+      if (document.activeElement !== el) throw Error("focus did not fall back when the opener disappeared");
+    });
+    assert.deepEqual((await calls(dialogPage, "respond_confirmation")).at(-1),
+      { id: "focus-fallback", approved: false, scope: null });
     await close(dialogPage);
     console.log("PASS " + view + " deny-by-default, queued requests, visible scope and stale prompt cleanup");
   }
+  const settingsPage = await open("main", { language: "en" });
+  await settingsPage.getByRole("button", { name: "Settings", exact: true }).click();
+  await settingsPage.getByRole("tab", { name: "Data & privacy", exact: true }).click();
+  const deleteData = settingsPage.getByRole("button", { name: "Delete all local data", exact: true });
+  await deleteData.press("Enter");
+  const generic = settingsPage.getByRole("dialog");
+  await generic.waitFor();
+  await settingsPage.waitForFunction(() => document.activeElement?.textContent === "Cancel");
+  await settingsPage.keyboard.press("Shift+Tab");
+  assert.equal(await generic.evaluate(el => el.contains(document.activeElement)), true);
+  await settingsPage.keyboard.press("Escape");
+  await generic.waitFor({ state: "detached" });
+  assert.equal(await deleteData.evaluate(el => document.activeElement === el), true);
+  assert.deepEqual(await calls(settingsPage, "delete_all_data"), [], "No destructive action in the generic modal");
+  await close(settingsPage);
+  console.log("PASS a generic modal still traps focus and restores its opening button");
+
   const shortcuts = await open("main", { language: "en", shortcutTest: true });
   const button = shortcuts.getByRole("button", { name: "Open overlay (Alt+Space)", exact: true });
   await button.waitFor();

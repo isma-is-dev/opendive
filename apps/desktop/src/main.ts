@@ -316,10 +316,9 @@ async function bootstrap(): Promise<void> {
 let confirmKeyHandler: ((ev: KeyboardEvent) => void) | null = null;
 let confirmationExpiry: number | null = null;
 let confirmationRevision = 0;
-let modalReturnFocus: HTMLElement | null = null;
+let modalFocusReturn: { opener: HTMLElement | null } | null = null;
 
 function showModal(content: HTMLElement, wide = false): HTMLElement {
-  modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   let container: HTMLElement | null = $("#modal-root");
   if (!container) {
     const created = h("div", { id: "modal-root" }) as HTMLElement;
@@ -327,6 +326,13 @@ function showModal(content: HTMLElement, wide = false): HTMLElement {
     container = created;
   }
   const root = container;
+  const active = document.activeElement;
+  const opener = active instanceof HTMLElement && active !== document.body
+    && active !== document.documentElement && !root.contains(active) ? active : null;
+  // When one dialog replaces another, keep the opener outside the modal.
+  // If the user moved focus during a delayed queue read, remember that instead.
+  if (!modalFocusReturn || opener) modalFocusReturn = { opener };
+
   const backdrop = h("div", { class: "modal-backdrop" }, h("div", { class: `modal${wide ? " wide" : ""}`, role: "dialog", "aria-modal": "true" }, content));
   root.replaceChildren(backdrop);
   // Move keyboard focus into the dialog and make Escape close generic modals.
@@ -363,7 +369,7 @@ function showModal(content: HTMLElement, wide = false): HTMLElement {
   }, 20);
   return backdrop;
 }
-function closeModal(): void {
+function closeModal(keepFocusForQueue = false): void {
   if (confirmationExpiry !== null) {
     window.clearTimeout(confirmationExpiry);
     confirmationExpiry = null;
@@ -372,15 +378,33 @@ function closeModal(): void {
   const root = $("#modal-root");
   if (root) root.onkeydown = null;
   if (confirmKeyHandler) { document.removeEventListener("keydown", confirmKeyHandler); confirmKeyHandler = null; }
-  const target = modalReturnFocus;
-  modalReturnFocus = null;
-  if (target && document.contains(target)) target.focus();
+  if (!keepFocusForQueue) restoreModalFocus();
 }
 
-function dismissConfirmation(): void {
+function restoreModalFocus(): void {
+  if (!modalFocusReturn || $("#modal-root")?.childElementCount) return;
+  const { opener } = modalFocusReturn;
+  modalFocusReturn = null;
+  const active = document.activeElement;
+  // Don't steal focus if the user moved on while the queue was loading.
+  if (active && active !== document.body && active !== document.documentElement) return;
+  const candidates = [
+    opener,
+    $(".composer textarea, .overlay-composer textarea"),
+    $('.settings-tabs [aria-selected="true"]'),
+    $(".new-chat-btn"),
+  ];
+  for (const target of candidates) {
+    if (!target?.isConnected || target.matches(":disabled") || target.closest("[hidden], [inert]")) continue;
+    target.focus({ preventScroll: true });
+    if (document.activeElement === target) return;
+  }
+}
+
+function dismissConfirmation(keepFocusForQueue = false): void {
   if (!state.confirmation) return;
   state.confirmation = null;
-  closeModal();
+  closeModal(keepFocusForQueue);
 }
 
 let questionRevision = 0;
@@ -503,7 +527,7 @@ function handleWindowLifecycle(ev: any): void {
     }
   } else if (ev.type === "confirmation_resolved") {
     confirmationRevision++;
-    if (request?.id === ev.id) dismissConfirmation();
+    if (request?.id === ev.id) dismissConfirmation(true);
     if (!state.confirmation) void refreshConfirmations();
   } else if (ev.type === "emergency_stop") {
     if (state.snapshot) state.snapshot.emergencyActive = ev.active;
@@ -513,6 +537,7 @@ function handleWindowLifecycle(ev: any): void {
       state.liveQuestion = null;
       renderLiveQuestion();
       dismissConfirmation();
+      restoreModalFocus(); // also covers a cancelled in-flight queue read
       discardDictation();
       void handleVoiceEvent({ type: "state_changed", state: "idle" });
     }
@@ -523,8 +548,8 @@ function handleWindowLifecycle(ev: any): void {
     state.liveQuestion = null;
     renderLiveQuestion();
     confirmationRevision++;
-    if (ev.taskId && request?.taskId === ev.taskId) {
-      dismissConfirmation();
+    if (ev.taskId && request?.taskId === ev.taskId) dismissConfirmation(true);
+    if (!state.confirmation && modalFocusReturn && !$("#modal-root")?.childElementCount) {
       void refreshConfirmations();
     }
   }
@@ -560,7 +585,7 @@ function openConfirmation(request: T.ConfirmationRequest): void {
   async function respond(approved: boolean): Promise<void> {
     if (responding || state.confirmation !== request) return;
     if (Date.now() >= request.expiresAtUnixMs) {
-      dismissConfirmation();
+      dismissConfirmation(true);
       void refreshConfirmations();
       return;
     }
@@ -574,7 +599,7 @@ function openConfirmation(request: T.ConfirmationRequest): void {
       // The resolution event can arrive before IPC returns and already have
       // opened another request. Never close or approve that next dialog.
       if (state.confirmation === request) {
-        dismissConfirmation();
+        dismissConfirmation(true);
         void refreshConfirmations();
       }
     }
@@ -610,7 +635,7 @@ function openConfirmation(request: T.ConfirmationRequest): void {
   deny.focus();
   confirmationExpiry = window.setTimeout(() => {
     if (state.confirmation !== request) return;
-    dismissConfirmation();
+    dismissConfirmation(true);
     void refreshConfirmations();
   }, Math.max(0, request.expiresAtUnixMs - Date.now()));
 }
@@ -621,6 +646,9 @@ async function refreshConfirmations(): Promise<void> {
     const pending = await api.pendingConfirmations();
     if (confirmationRevision === revision && !state.confirmation && pending.length) openConfirmation(pending[0]);
   } catch { /* No local grant or fallback on a failed queue read. */ }
+  finally {
+    if (confirmationRevision === revision && !state.confirmation) restoreModalFocus();
+  }
 }
 
 async function refreshSessions(): Promise<void> {

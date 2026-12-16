@@ -62,6 +62,16 @@ Record the build, compositor and result of each step. The Rust session and
 close-policy tests and the isolated browser smoke tests do not exercise a
 real window manager, global shortcut registration or screen reader.
 
+## Keyboard focus across consecutive confirmations
+
+The Chromium smoke test uses synthetic requests in Chat and Overlay. Deny
+the first request with Escape while its reply is still pending. The next
+request should open on **Deny** without moving focus to the background between
+dialogs. A late reply for the first cannot close or move focus in the second.
+After the queue clears, keyboard focus returns to its original control or to
+the composer if that control was removed. These checks do not replace testing
+native window switching or a screen reader with multiple desktop windows.
+
 ## Microphone discovery without recording
 
 On Linux, `cargo test -p opendive-cli --test microphone_diagnostics` runs the

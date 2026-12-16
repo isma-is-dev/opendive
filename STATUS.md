@@ -43,6 +43,11 @@ integration for Code Mode.
   configuration from a stopped local service. A disposable loopback HTTP
   fixture verified direct status checks and refusal to follow redirects.
   No external endpoint was contacted.
+- **Confirmation keyboard focus:** isolated Chromium exercised queued
+  confirmations from Chat and Overlay, including an out-of-order reply and a
+  disappearing opener. Focus stays on Deny when the next request opens and
+  returns to the preceding control or composer after the queue clears.
+  Native focus switching and screen readers were not tested.
 - **Not tested here:** installing the package, opening its GUI on a user's
   desktop, Linux X11/Wayland actions, Windows/macOS packaging on this branch,
   and physical microphone input. The test environment could not open the
