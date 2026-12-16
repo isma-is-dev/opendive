@@ -80,8 +80,9 @@ see what your platform/backend can actually do.
    npm install --no-audit --no-fund --legacy-peer-deps
    npm run tauri dev
    ```
-   Build an installer with `npm run tauri build` (NSIS/MSI requires the Tauri
-   bundler tools; unsigned builds are produced by CI).
+   Build a local Windows NSIS installer with `npm run tauri build`. The
+   [unsigned artifact workflow](docs/development/UNSIGNED_ARTIFACTS.md)
+   produces development files in Actions, not a public GitHub Release.
 
 No account, subscription or API key is required to start: configure a local
 model or pick a free model provider.
@@ -195,8 +196,8 @@ See [SECURITY.md](SECURITY.md), [PRIVACY.md](PRIVACY.md) and
   detection of its own, so spoken questions use a fixed short 6 s window
   (partials can end it earlier) and Hex partials are optional depending on GPU
   streaming.
-- Releases are currently **unsigned**; no auto-update is enabled. Do not
-  assume notarisation or code-signing that has not been performed.
+- Development artifacts are **unsigned**; no auto-update is enabled.
+  Checksums detect corruption, not authenticity or notarisation.
 - Benchmarks measure this app's own operations; they are not a claim of
   parity with any proprietary product.
 

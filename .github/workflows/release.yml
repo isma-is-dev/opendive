@@ -6,7 +6,7 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -16,16 +16,19 @@ jobs:
         include:
           - os: windows-latest
             target: windows
+            bundle: nsis
           - os: ubuntu-22.04
             target: linux
+            bundle: deb
           - os: macos-latest
             target: macos
+            bundle: dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - uses: dtolnay/rust-toolchain@stable
       - name: Linux dependencies
         if: runner.os == 'Linux'
@@ -35,23 +38,18 @@ jobs:
         run: npm install --no-audit --no-fund --legacy-peer-deps
       # NOTE: unsigned builds. Signing/notarisation is the maintainer's
       # responsibility and is NOT claimed by this workflow.
-      - name: Build Tauri app (bundles installer where supported)
+      - name: Test unsigned artifact staging
+        run: node --test scripts/unsigned-artifacts.test.mjs
+      - name: Build platform installer
         working-directory: apps/desktop
-        run: npm run tauri build
+        run: npm run tauri build -- --bundles ${{ matrix.bundle }}
       - name: Build CLI
         run: cargo build --release -p opendive-cli
-      - name: Upload bundles
+      - name: Stage and verify the CLI, installer and SHA256SUMS
+        run: node scripts/unsigned-artifacts.mjs stage ${{ matrix.target }}
+      - name: Upload unsigned development artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: companion-${{ matrix.target }}
-          path: |
-            target/release/companion*
-            apps/desktop/src-tauri/target/release/bundle/**
-      - name: Checksums
-        shell: bash
-        run: |
-          find target/release apps/desktop/src-tauri/target/release/bundle -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -print0 2>/dev/null | xargs -0 -r sha256sum > SHA256SUMS-${{ matrix.target }}.txt || true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: checksums-${{ matrix.target }}
-          path: SHA256SUMS-${{ matrix.target }}.txt
+          name: opendive-${{ matrix.target }}-unsigned
+          path: target/unsigned/${{ matrix.target }}/
+          if-no-files-found: error
