@@ -11,17 +11,19 @@ use companion_computer::testing::{MockPlatform, MockWindow};
 use companion_computer::{ExecuteOptions, ExecutionStatus, Executor};
 use companion_planner::intent::{KnownFolder, SearchDirectory};
 use companion_planner::prompt::build_task_user_message;
-use companion_planner::{DirectIntent, IntentRouter};
+use companion_planner::{DirectIntent, GuideEngine, GuideStepSpec, GuideTarget, IntentRouter};
 use companion_platform::PlatformBackend;
 use companion_protocol::{
-    new_id, now_unix_ms, Action, ActionEnvelope, CaptureRequest, CompanionEvent, ExecutionProfile,
-    ModelRef, MouseButton, ObservationToken, ProviderConfig, ProviderKind, Rect, TaskState,
+    new_id, now_unix_ms, Action, ActionEnvelope, Authorization, AxTreeOptions, CaptureRequest,
+    CompanionEvent, ExecutionProfile, GuideShape, ModelRef, MouseButton, ObservationToken,
+    ProviderConfig, ProviderKind, Rect, TaskState,
 };
 use companion_runtime::{
     ChatSendRequest, Companion, ExecutionSettingsPatch, SettingsPatch, VoiceTurnResult,
 };
 use companion_security::{
-    AuthContext, EmergencyStop, PermissionEngine, PolicyConfig, UntrustedContent, UntrustedSource,
+    AuthContext, ConfirmationOutcome, EmergencyStop, PermissionEngine, PolicyConfig, UntrustedContent,
+    UntrustedSource,
 };
 use serde_json::json;
 
@@ -122,6 +124,105 @@ fn truncate(text: &str, max: usize) -> String {
         .take(max)
         .collect::<String>()
         .replace('\n', " ")
+}
+
+// These are intentionally partial scenarios. They exercise real policy and
+// guide logic, but a CLI fixture cannot verify a native dialog or HUD pixels.
+fn check_denial() -> Result<Scenario, String> {
+    let started = Instant::now();
+    let engine = PermissionEngine::new(PolicyConfig::default());
+    let ctx = AuthContext::session("bench-denial");
+    let recipient = "fixture@example.invalid";
+    let action = Action::SendMessage {
+        channel: "mock".into(),
+        recipient: recipient.into(),
+        text: "Synthetic draft".into(),
+    };
+    // Policy only. No transport, platform or executor is involved.
+    let request = engine
+        .create_confirmation(&ctx, &action)
+        .map_err(|e| e.to_string())?;
+    let named = request.summary.contains(recipient) && request.consequences.contains(recipient);
+    let decision = engine
+        .resolve_confirmation(&request.id, false, None, None)
+        .map_err(|e| e.to_string())?;
+    let denied = decision == ConfirmationOutcome::Denied;
+    let still_requires_consent = matches!(
+        engine.authorize(&ctx, &action),
+        Authorization::Confirm { .. }
+    );
+    Ok(Scenario {
+        id: "D8",
+        name: "Send message requires specific confirmation",
+        kind: "confirmation",
+        status: if named && denied && still_requires_consent {
+            "partial"
+        } else {
+            "fail"
+        },
+        duration_ms: started.elapsed().as_millis() as u64,
+        details: format!(
+            "recipient_named={named} denied={denied} fresh_consent_required={still_requires_consent}; policy only, no dialog or delivery"
+        ),
+    })
+}
+
+async fn check_guide() -> Result<Scenario, String> {
+    let started = Instant::now();
+    let platform = MockPlatform::new();
+    let monitors = platform.monitors().await.map_err(|e| e.to_string())?;
+    let engine = GuideEngine::new(monitors);
+    let mut tree = platform
+        .accessibility_tree(None, &AxTreeOptions::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    let index = tree
+        .nodes
+        .iter()
+        .position(|node| node.automation_id.as_deref() == Some("saveButton"))
+        .ok_or("mock editor has no Save button")?;
+    let spec = GuideStepSpec {
+        text: "Select Save".into(),
+        shape: GuideShape::Highlight,
+        target: GuideTarget::Element {
+            runtime_id: tree.nodes[index].runtime_id.clone(),
+        },
+    };
+    let guide = engine.create_session(
+        "bench-guide",
+        "Save this file",
+        &[spec],
+        Some(&tree),
+        tree.window_id,
+        now_unix_ms(),
+    );
+    let anchored = guide.steps.first().is_some_and(|step| {
+        !step.stale && Some(step.rect) == tree.nodes[index].bounds && step.monitor_id.is_some()
+    });
+    let moved_to = Rect::new(480, 340, 80, 32);
+    tree.nodes[index].bounds = Some(moved_to);
+    let moved = engine.rebind(&guide, Some(&tree), None, now_unix_ms());
+    let follows = moved
+        .steps
+        .first()
+        .is_some_and(|step| !step.stale && step.rect == moved_to);
+    tree.nodes.remove(index);
+    let gone = engine.rebind(&moved, Some(&tree), None, now_unix_ms());
+    let stale = gone.steps.first().is_some_and(|step| step.stale);
+    Ok(Scenario {
+        id: "D13",
+        name: "Guide: show me how to save this file",
+        kind: "guide",
+        status: if anchored && follows && stale {
+            "partial"
+        } else {
+            "fail"
+        },
+        duration_ms: started.elapsed().as_millis() as u64,
+        details: format!(
+            "save_anchored={anchored} follows_move={follows} missing_marked_stale={stale}; mock geometry only, no live planner or native HUD"
+        ),
+    })
 }
 
 pub async fn run(json_output: bool) -> Result<(), String> {
@@ -309,14 +410,14 @@ pub async fn run(json_output: bool) -> Result<(), String> {
         });
     }
 
-    // D6/D7 - model-driven planner tasks (blocked by free-tier quota in this run).
+    // D6/D7 need a live planner. This runner does not contact one.
     out.push(Scenario {
         id: "D6",
         name: "Organise Downloads by file type",
         kind: "planner-multi-step",
         status: "blocked",
         duration_ms: 0,
-        details: "Requires a live tool-calling planner model; OpenCode free tier returned 'Free usage limit reached' during this benchmark run. The confirmation/approval mechanism is covered by planner tests (confirmation_approved_once_executes_action, runtime live confirmation tests).".into(),
+        details: "Not attempted: this mock runner does not use a live planner or move real files.".into(),
     });
     out.push(Scenario {
         id: "D7",
@@ -324,18 +425,10 @@ pub async fn run(json_output: bool) -> Result<(), String> {
         kind: "planner-multi-step",
         status: "blocked",
         duration_ms: 0,
-        details: "Requires a live planner model and a real browser session; free-tier quota exhausted during this run. Stale-screen rejection and semantic re-observation are covered by automated planner/executor tests.".into(),
+        details: "Not attempted: this mock runner does not use a live planner or open a real browser.".into(),
     });
 
-    // D8 - send message confirmation.
-    out.push(Scenario {
-        id: "D8",
-        name: "Send message requires specific confirmation",
-        kind: "confirmation",
-        status: "partial",
-        duration_ms: 0,
-        details: "Verified by automated planner test confirmation_approved_once_executes_action (specific confirmation naming target/consequences; denial path in confirmation_denied_reports_honestly); not replayed through the desktop modal in this CLI run.".into(),
-    });
+    out.push(check_denial()?);
 
     // D9 - voice emergency stop ("para") cancels locally and blocks new actions.
     {
@@ -497,15 +590,7 @@ pub async fn run(json_output: bool) -> Result<(), String> {
         });
     }
 
-    // D13 - Guide Mode geometry/annotations (live planner blocked).
-    out.push(Scenario {
-        id: "D13",
-        name: "Guide: show me how to save this file",
-        kind: "guide",
-        status: "partial",
-        duration_ms: 0,
-        details: "Guide geometry, stale detection, rebinding and annotation canvas are covered by automated planner/guide tests and HUD screenshot verification; the live Guide task needs a planner model, blocked here by free-tier quota.".into(),
-    });
+    out.push(check_guide().await?);
 
     // D14 - delete history and local data.
     {
@@ -563,7 +648,7 @@ pub async fn run(json_output: bool) -> Result<(), String> {
             "arch": std::env::consts::ARCH,
             "backend": "mock (in-memory deterministic platform; no real desktop actions)",
             "profile": "default Free + Offline scenario D12",
-            "model": "none for deterministic/safety/privacy scenarios; planner scenarios D6/D7/D13 blocked by OpenCode free-tier quota",
+            "model": "none; no live planner or provider quota checks",
             "scenarios": out.iter().map(|s| json!({
                 "id": s.id,
                 "name": s.name,
@@ -627,4 +712,23 @@ pub async fn run(json_output: bool) -> Result<(), String> {
 
 fn companion_perception_windows_ocr() -> bool {
     cfg!(target_os = "windows") || false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn denial_is_exercised_without_claiming_a_live_dialog() {
+        let row = check_denial().expect("synthetic permission");
+        assert_eq!(row.status, "partial");
+        assert!(row.details.contains("fresh_consent_required=true"));
+    }
+
+    #[tokio::test]
+    async fn guide_rebinds_and_marks_missing_targets_without_claiming_a_live_hud() {
+        let row = check_guide().await.expect("synthetic guide");
+        assert_eq!(row.status, "partial");
+        assert!(row.details.contains("missing_marked_stale=true"));
+    }
 }
