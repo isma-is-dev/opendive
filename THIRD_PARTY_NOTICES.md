@@ -67,8 +67,8 @@ before redistribution):
 ## Design ideas adapted from Freefall (MIT)
 
 [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar is
-MIT-licensed. OpenDive reimplemented three ideas from it in its own code (no
-Freefall source files are copied verbatim):
+MIT-licensed. OpenDive independently implemented the following ideas. No Freefall
+source files or visual assets are bundled.
 
 - password/secure fields never expose their values in the Windows UI
   Automation tree (`crates/companion-windows`);
@@ -77,6 +77,17 @@ Freefall source files are copied verbatim):
   boundaries (`crates/companion-security/src/redact.rs`);
 - double-Esc kill switch within one second in the main/overlay windows
   (`apps/desktop`); a global OS keyboard hook is not implemented yet.
+
+The Windows shortcut and voice work also draws on the following parts of
+[Freefall revision 3008523](https://github.com/walidboulanouar/freefall/tree/30085234f8fe4fee8a42e2bc31a25843f294ed7a).
+
+- [Early transcription](https://github.com/walidboulanouar/freefall/blob/30085234f8fe4fee8a42e2bc31a25843f294ed7a/src/freefall/audio/early.py)
+  inspired overlapping local decoding with the user's pause. OpenDive uses
+  a sample-counted quiet tail for auto-discovered Hex.
+- [Instant commands](https://github.com/walidboulanouar/freefall/blob/30085234f8fe4fee8a42e2bc31a25843f294ed7a/src/freefall/instant.py)
+  informed the browser-only shortcut set in the Rust intent router.
+- The [onboarding demo](https://github.com/walidboulanouar/freefall/blob/30085234f8fe4fee8a42e2bc31a25843f294ed7a/app/Sources/FreefallClient/UI/DemoStage.swift)
+  inspired the editable, non-executing shortcut example in the overlay.
 
 ## Accessibility audit tool
 
