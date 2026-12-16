@@ -2422,6 +2422,36 @@ async function initOverlay(): Promise<void> {
   const dictationEl = h("span", { class: "dictation-status hidden", "aria-live": "polite" });
   const strip = h("div", { class: "voice-strip hidden", id: "voice-strip", style: "margin:6px 8px 0" });
   const visionHint = h("span", {}, t("overlayKeys"));
+  const previewHint = h("span", { class: "command-preview hidden", role: "status", "aria-live": "polite" });
+  let previewTimer: number | undefined;
+  let previewDraft = "";
+  let previewRevision = 0;
+  function previewDraftCommand(text: string): void {
+    if (text === previewDraft) return;
+    previewDraft = text;
+    const revision = ++previewRevision;
+    window.clearTimeout(previewTimer);
+    previewHint.classList.add("hidden");
+    previewHint.replaceChildren();
+    visionHint.hidden = false;
+    if (!text || text.length > 2048) return;
+    previewTimer = window.setTimeout(async () => {
+      const plan = await api.previewCommand(text).catch(() => null);
+      if (!plan || revision !== previewRevision || textarea.value.trim() !== text) return;
+      if (plan.kind === "search") {
+        previewHint.textContent = snap.settings.execution.profile === "offline"
+          ? t("previewOffline") : t("previewSearch", { engine: plan.engine });
+      } else {
+        previewHint.append(h("span", {}, t(plan.browser ? "previewBrowser" : "previewActive")));
+        plan.chords.forEach((keys, index) => {
+          if (index) previewHint.append(h("span", { "aria-hidden": "true" }, "→"));
+          previewHint.append(h("kbd", {}, keys.join(" + ").toUpperCase()));
+        });
+      }
+      visionHint.hidden = true;
+      previewHint.classList.remove("hidden");
+    }, 140);
+  }
   const visionBtn = h("button", {
     class: "vision-toggle", type: "button", title: t("visionHint"), "aria-label": t("visionHint"),
     onclick: () => {
@@ -2491,7 +2521,7 @@ async function initOverlay(): Promise<void> {
         micBtn, listenBtn, modelSel, dictationEl,
         h("span", { class: "spacer" }),
         sendBtn),
-      h("div", { class: "overlay-hint" }, visionHint, visionBtn),
+      h("div", { class: "overlay-hint" }, visionHint, previewHint, visionBtn),
     ),
   );
   $("#app")!.replaceChildren(shell, h("div", { id: "toast-stack", class: "toast-stack", "aria-live": "polite" }));
@@ -2546,11 +2576,12 @@ async function initOverlay(): Promise<void> {
     visionBtn.setAttribute("aria-pressed", String(visual));
     const windowsTyping = hexChecked && snap.platform.platform.toLowerCase().startsWith("win")
       && !snap.hex.installed && !snap.hex.available;
+    previewDraftCommand(busy || d.active || visual || questionId ? "" : textarea.value.trim());
     visionHint.textContent = t(visual ? "visionHint" : windowsTyping ? "windowsVoiceKeys" : "overlayKeys");
     const status = cancelling ? t("stoppingTask") : starting ? t("startingTask") : running ? route + " · " + (stepNote || stateLabel(running.state)) : "";
     activity.classList.toggle("hidden", !status);
     if (activity.textContent !== status) activity.textContent = status;
-    for (const btn of messages.querySelectorAll<HTMLButtonElement>(".quick-action")) {
+    for (const btn of messages.querySelectorAll<HTMLButtonElement>(".quick-action, .shortcut-sample")) {
       btn.disabled = busy || d.active || !!textarea.value.trim();
     }
     autoGrow(textarea);
@@ -2665,6 +2696,15 @@ async function initOverlay(): Promise<void> {
   }).catch(() => {});
   function receive(envelope: T.CompanionEventEnvelope): void {
     const ev = envelope.event as any;
+    if (ev.type === "settings_changed") {
+      void api.snapshot().then(({ settings }) => {
+        snap.settings = settings;
+        applyAppearance();
+        previewDraftCommand("");
+        updateOverlayChrome();
+      }).catch(() => {});
+      return;
+    }
     if (starting && ["task_state_changed", "task_progress", "task_finished", "message_started", "message_delta", "message_completed", "message_failed", "generation_cancelled"].includes(ev.type)) {
       if (ev.sessionId && state.overlay.sessionId && ev.sessionId !== state.overlay.sessionId) return;
       const previous = early[early.length - 1]?.event;
@@ -2746,7 +2786,17 @@ async function initOverlay(): Promise<void> {
         ["window", "quickWindows"], ["live", "quickSystem"], ["code", "quickProcesses"],
       ];
       messages.append(h("div", { class: "quick-list" },
-        h("p", { class: "quick-title" }, t("localShortcuts")),
+        h("div", { class: "quick-title" }, t("localShortcuts"),
+          h("button", {
+            type: "button", class: "shortcut-sample",
+            onclick: () => {
+              if (textarea.value.trim() || starting || running || state.dictation.active || questionId) return;
+              textarea.value = t("shortcutSample");
+              updateOverlayChrome();
+              textarea.focus();
+            },
+          }, t("tryShortcut")),
+        ),
         ...shortcuts.map(([glyph, key]) => h("button", {
           type: "button", class: "quick-action",
           onclick: () => void submit(t(key)),

@@ -144,6 +144,9 @@ export interface SessionsPage { sessions: SessionSummary[]; }
 export interface ActionLogPage { actions: ActionLogEntry[]; }
 export interface OpenCodeConnectRequest { url?: string | null; password?: string | null; directory?: string | null; }
 export interface GuideStartResult { guide: GuideSession; }
+export type CommandPreview =
+  | { kind: "navigation"; browser: boolean; chords: string[][] }
+  | { kind: "search"; engine: string };
 export interface LiveStartResult { task: TaskInfo; direct: boolean; model?: string | null; }
 export interface SettingsUpdateResult { settings: SettingsSnapshot; hotkeyRegistered: boolean; hotkeyError?: string | null; }
 export interface GuideActivation { active: boolean; }

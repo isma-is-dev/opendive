@@ -648,6 +648,11 @@ async fn respond_confirmation(
 }
 
 #[tauri::command]
+fn preview_command(objective: String) -> Option<companion_runtime::CommandPreview> {
+    Companion::preview_command(&objective)
+}
+
+#[tauri::command]
 fn needs_desktop_focus(objective: String) -> bool {
     Companion::needs_desktop_focus(&objective)
 }
@@ -1694,6 +1699,7 @@ pub fn run() {
             revoke_all_grants,
             pending_confirmations,
             respond_confirmation,
+            preview_command,
             needs_desktop_focus,
             start_live,
             cancel_live,

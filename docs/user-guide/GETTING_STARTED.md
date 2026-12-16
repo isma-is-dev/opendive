@@ -112,6 +112,15 @@ which may use a local or remote model depending on your settings.
   The browser must be Chrome, Edge, Firefox, Brave, Chromium, Opera, Vivaldi or Zen.
   OpenDive checks the foreground window before sending the keys.
 
+### Preview a shortcut before sending
+
+Open the empty overlay and select **Preview a shortcut** or **Ver ejemplo
+de atajo**. The example fills the draft. The local parser shows the two
+key combinations in order. You can edit or clear the draft without running
+anything. The preview also names the destination for direct web searches.
+It does not inspect the current window or contact a search engine. Press
+Enter to submit. At execution time OpenDive checks focus and permissions.
+
 ### Navigate within one app
 
 With a browser focused, open the overlay and try **siguiente pestaña y busca

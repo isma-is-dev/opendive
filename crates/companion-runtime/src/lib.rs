@@ -19,7 +19,7 @@ pub use config::{
     VoiceSettings, VoiceSettingsPatch, DEFAULT_HOTKEY, VERSION,
 };
 pub use hex::HexStatus;
-pub use live::{DoctorCheck, DoctorReport, DoctorVoiceStatus, LiveStartInfo};
+pub use live::{CommandPreview, DoctorCheck, DoctorReport, DoctorVoiceStatus, LiveStartInfo};
 pub use opencode_bridge::{
     OpenCodeAccounts, OpenCodeConnectRequest, OpenCodeOAuthAttempt, OpenCodeOAuthStatus,
     OpenCodePromptInput, OpenCodeStatus,
