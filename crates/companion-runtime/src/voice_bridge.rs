@@ -297,7 +297,7 @@ impl Companion {
         mode: VoiceMode,
         language: Option<String>,
     ) -> RuntimeResult<()> {
-        self.require_audio_enabled()?;
+        self.await_audio_ready().await?;
         let generation = self.reset_voice_capture().await;
         self.require_audio_enabled()?;
         let config = self.config();
@@ -497,52 +497,52 @@ impl Companion {
         )
     }
 
-    /// Cancel any ongoing speech playback (barge-in or emergency stop).
-    pub(crate) async fn cancel_speaking(&self) {
-        let token = {
-            let mut v = self.voice.lock().await;
-            let t = v.speak_cancel.take();
-            if v.speaking {
-                v.speaking = false;
-            }
-            t
-        };
-        if let Some(token) = token {
-            token.cancel();
-        }
+    pub async fn speak_text(self: &Arc<Self>, text: String) -> RuntimeResult<()> {
+        self.await_audio_ready().await?;
+        let generation = self.voice.lock().await.generation;
+        self.speak_for_generation(text, generation).await
     }
 
-    pub async fn speak_text(self: &Arc<Self>, text: String) -> RuntimeResult<()> {
+    async fn speak_for_generation(
+        self: &Arc<Self>,
+        text: String,
+        generation: u64,
+    ) -> RuntimeResult<()> {
         self.require_audio_enabled()?;
         let trimmed: String = text.trim().chars().take(1500).collect();
         if trimmed.is_empty() {
             return Ok(());
         }
         let config = self.config();
-        let tts = {
+        let (tts, playback) = {
             let v = self.voice.lock().await;
-            v.tts.clone()
+            if v.generation != generation {
+                return Ok(());
+            }
+            (v.tts.clone(), v.playback.clone())
         };
         let tts = match tts {
             Some(t) => t,
             None => build_tts(&config.voice)?,
         };
-        let playback = {
-            let v = self.voice.lock().await;
-            v.playback.clone()
-        };
-        self.cancel_speaking().await;
         let token = CancellationToken::new();
         {
             let mut v = self.voice.lock().await;
             self.require_audio_enabled()?;
-            v.speak_cancel = Some(token.clone());
+            if v.generation != generation {
+                return Ok(());
+            }
+            // Cancel and replace under the same lock. The old worker can
+            // finish later but must never clear its successor's Stop handle.
+            if let Some(previous) = v.speak_cancel.replace(token.clone()) {
+                previous.cancel();
+            }
             v.speaking = true;
             v.state = VoiceState::Speaking;
+            self.events.publish_voice(VoiceEvent::SpeakingStarted {
+                text: trimmed.clone(),
+            });
         }
-        self.events.publish_voice(VoiceEvent::SpeakingStarted {
-            text: trimmed.clone(),
-        });
         let options = TtsOptions {
             voice: config.voice.tts_voice.clone(),
             language: Some(config.voice.language.clone()),
@@ -556,16 +556,17 @@ impl Companion {
             token.clone(),
         )
         .await;
-        {
-            let mut v = self.voice.lock().await;
-            v.speaking = false;
-            v.speak_cancel = None;
-            if v.active {
-                v.state = VoiceState::Listening;
-            } else {
-                v.state = VoiceState::Idle;
-            }
+        let mut v = self.voice.lock().await;
+        if token.is_cancelled() || v.generation != generation {
+            return Ok(());
         }
+        v.speaking = false;
+        v.speak_cancel = None;
+        v.state = if v.active {
+            VoiceState::Listening
+        } else {
+            VoiceState::Idle
+        };
         match result {
             Ok(PlaybackOutcome::Finished) => {
                 self.events.publish_voice(VoiceEvent::SpeakingFinished)
@@ -593,10 +594,13 @@ impl Companion {
         if !config.voice.speak_responses {
             return;
         }
-        let active = { self.voice.lock().await.active };
-        if !active {
-            return;
-        }
+        let generation = {
+            let v = self.voice.lock().await;
+            if !v.active {
+                return;
+            }
+            v.generation
+        };
         let content = match self.get_session(session_id) {
             Ok(Some(detail)) => detail
                 .messages
@@ -611,7 +615,7 @@ impl Companion {
         }
         let this = self.clone();
         tokio::spawn(async move {
-            let _ = this.speak_text(content).await;
+            let _ = this.speak_for_generation(content, generation).await;
         });
     }
 
@@ -635,6 +639,7 @@ impl Companion {
                 phrase: phrase.to_string(),
             });
         }
+        self.await_audio_ready().await?;
         match self.run_voice_chat(trimmed).await? {
             Some(reply) => Ok(VoiceTurnResult::Reply { text: reply }),
             None => Ok(VoiceTurnResult::Empty),
@@ -815,20 +820,26 @@ async fn voice_capture_loop(
                         turn.cancel();
                     }
                     if let Some(companion) = &companion {
-                        let (was_speaking, was_thinking, speaking_token) = {
+                        let (was_speaking, was_thinking) = {
                             let mut v = companion.voice.lock().await;
+                            if !v.active || cancel.is_cancelled() || emergency.is_triggered() {
+                                break;
+                            }
                             let was_speaking = v.speaking;
                             let was_thinking = matches!(v.state, VoiceState::Transcribing | VoiceState::Thinking);
                             v.state = VoiceState::Capturing;
-                            let token = if v.speaking { v.speak_cancel.take() } else { None };
-                            (was_speaking, was_thinking, token)
+                            v.speaking = false;
+                            if let Some(token) = v.speak_cancel.take() {
+                                token.cancel();
+                            }
+                            (was_speaking, was_thinking)
                         };
-                        if let Some(token) = speaking_token {
-                            token.cancel();
-                        }
                         if was_thinking {
                             // A new spoken instruction supersedes the in-flight reply.
                             companion.cancel_all_chat_generations().await;
+                        }
+                        if cancel.is_cancelled() || emergency.is_triggered() {
+                            break;
                         }
                         if was_speaking || was_thinking {
                             events.publish_voice(VoiceEvent::SpeechInterrupted {
@@ -917,21 +928,27 @@ async fn handle_voice_segment(
     cancel: &CancellationToken,
     turn_cancel: &CancellationToken,
 ) {
-    if cancel.is_cancelled() || turn_cancel.is_cancelled() {
-        return;
-    }
-    let asr = { companion.voice.lock().await.asr.clone() };
-    let Some(asr) = asr else {
-        events.publish_voice(VoiceEvent::Error {
-            message: "no ASR engine configured".into(),
-        });
-        return;
-    };
-    {
+    let cancelled = || cancel.is_cancelled() || turn_cancel.is_cancelled();
+    let stale = || cancelled() || emergency.is_triggered();
+    let asr = {
         let mut v = companion.voice.lock().await;
+        if !v.active || stale() {
+            return;
+        }
+        let Some(asr) = v.asr.clone() else {
+            events.publish_voice(VoiceEvent::Error {
+                message: "no ASR engine configured".into(),
+            });
+            return;
+        };
         v.state = VoiceState::Transcribing;
         v.partial.clear();
-    }
+        events.publish_voice(VoiceEvent::StateChanged {
+            state: v.state,
+            mode: v.mode.unwrap_or(VoiceMode::PushToTalk),
+        });
+        asr
+    };
     let options = AsrOptions {
         language: Some(settings.language.clone()).filter(|s| !s.trim().is_empty()),
         partial: true,
@@ -942,46 +959,57 @@ async fn handle_voice_segment(
 
     // Use the controller for a clean single-shot path when there is only one
     // chunk, otherwise stream partials through the transcriber.
-    let outcome = if chunk_count <= 1 || cancel.is_cancelled() {
-        let controller = VoiceController::new(asr.clone(), None);
-        controller
-            .transcribe_segment(&segment, sample_rate, &options, emergency)
-            .await
-    } else {
-        let transcriber =
-            StreamingTranscriber::new(asr.clone(), settings.partial_interval_ms.max(100));
-        let events_partial = events.clone();
-        transcriber
-            .transcribe_streaming(
-                chunks,
-                sample_rate,
-                &options,
-                move |partial| {
-                    events_partial.publish_voice(VoiceEvent::PartialTranscript {
-                        text: partial.to_string(),
-                        latency_ms: 0,
-                    });
-                },
-                emergency,
-            )
-            .await
+    let recognize = async {
+        if chunk_count <= 1 {
+            let controller = VoiceController::new(asr.clone(), None);
+            controller
+                .transcribe_segment(&segment, sample_rate, &options, emergency)
+                .await
+        } else {
+            let transcriber =
+                StreamingTranscriber::new(asr.clone(), settings.partial_interval_ms.max(100));
+            transcriber
+                .transcribe_streaming(
+                    chunks,
+                    sample_rate,
+                    &options,
+                    |partial| {
+                        if stale() {
+                            return;
+                        }
+                        events.publish_voice(VoiceEvent::PartialTranscript {
+                            text: partial.to_string(),
+                            latency_ms: 0,
+                        });
+                    },
+                    emergency,
+                )
+                .await
+        }
     };
-
-    if cancel.is_cancelled() || turn_cancel.is_cancelled() {
-        // A newer utterance (or stop) superseded this turn while transcribing.
+    // Do not wait for a slow recognizer to return or request further chunks
+    // once the user has interrupted this turn or stopped the microphone.
+    let outcome = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return,
+        _ = turn_cancel.cancelled() => return,
+        result = recognize => result,
+    };
+    if cancelled()
+        || (emergency.is_triggered() && !matches!(outcome, Ok(TurnOutcome::Emergency { .. })))
+    {
         return;
     }
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(err) => {
-            events.publish_voice(VoiceEvent::Error {
-                message: err.to_string(),
-            });
             let mut v = companion.voice.lock().await;
-            if v.active {
+            if v.active && !stale() {
+                events.publish_voice(VoiceEvent::Error {
+                    message: err.to_string(),
+                });
                 v.state = VoiceState::Listening;
                 let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
-                drop(v);
                 events.publish_voice(VoiceEvent::StateChanged {
                     state: VoiceState::Listening,
                     mode,
@@ -1003,10 +1031,9 @@ async fn handle_voice_segment(
         }
         TurnOutcome::Empty => {
             let mut v = companion.voice.lock().await;
-            if v.active {
+            if v.active && !stale() {
                 v.state = VoiceState::Listening;
                 let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
-                drop(v);
                 events.publish_voice(VoiceEvent::StateChanged {
                     state: VoiceState::Listening,
                     mode,
@@ -1014,25 +1041,19 @@ async fn handle_voice_segment(
             }
         }
         TurnOutcome::UserUtterance { text, language } => {
-            if cancel.is_cancelled() || turn_cancel.is_cancelled() {
-                return;
-            }
-            events.publish_voice(VoiceEvent::FinalTranscript {
-                text: text.clone(),
-                language,
-            });
-            {
+            let gated = {
                 let mut v = companion.voice.lock().await;
+                if !v.active || stale() {
+                    return;
+                }
+                events.publish_voice(VoiceEvent::FinalTranscript {
+                    text: text.clone(),
+                    language,
+                });
                 v.last_transcript = text.clone();
                 v.partial.clear();
-                if v.active {
-                    v.state = VoiceState::Thinking;
-                }
-            }
-            // Wake-word gating when enabled (the streaming path bypasses the
-            // controller's wake filter, so apply it here as well).
-            let gated = {
-                let v = companion.voice.lock().await;
+                v.state = VoiceState::Thinking;
+                // The streaming path also needs the configured wake filter.
                 match &v.wake {
                     Some(wake) => match wake.detect(&text) {
                         companion_voice::WakeWordResult::Detected { remainder }
@@ -1058,11 +1079,17 @@ async fn handle_voice_segment(
                 // A newer spoken instruction supersedes any still-running work.
                 companion.cancel_all_chat_generations().await;
                 let live_commands = companion.voice.lock().await.live_commands;
+                if stale() {
+                    return;
+                }
                 if live_commands {
                     // Minimal companion mode: talk to the desktop, not a chat,
                     // preserving the same interaction session across utterances.
                     let _ = companion.cancel_live().await;
                     let session_id = companion.voice_live_session_id().await;
+                    if stale() {
+                        return;
+                    }
                     if let Err(err) = companion.start_live(session_id, utterance).await {
                         events.publish_voice(VoiceEvent::Error {
                             message: err.to_string(),
@@ -1075,10 +1102,9 @@ async fn handle_voice_segment(
                 }
             }
             let mut v = companion.voice.lock().await;
-            if v.active && !v.speaking {
+            if v.active && !v.speaking && !stale() {
                 v.state = VoiceState::Listening;
                 let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
-                drop(v);
                 events.publish_voice(VoiceEvent::StateChanged {
                     state: VoiceState::Listening,
                     mode,
@@ -1094,6 +1120,178 @@ mod tests {
     use companion_computer::testing::MockPlatform;
     use companion_platform::PlatformBackend;
     use companion_voice::ScriptedAsr;
+
+    #[derive(Default)]
+    struct DelayedAsr {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl AsrEngine for DelayedAsr {
+        fn name(&self) -> &str {
+            "delayed-mock"
+        }
+        async fn transcribe(
+            &self,
+            _: &[f32],
+            _: u32,
+            _: &AsrOptions,
+        ) -> Result<companion_voice::Transcript, companion_voice::VoiceError> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok(companion_voice::Transcript {
+                text: "obsolete private preview".into(),
+                language: None,
+                duration_ms: 0,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_streaming_preview_cannot_reach_a_new_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let companion = Companion::open_with_backend(
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(MockPlatform::new())),
+        )
+        .unwrap();
+        let asr = Arc::new(DelayedAsr::default());
+        let cancel = CancellationToken::new();
+        let turn = CancellationToken::new();
+        let mut settings = companion.config().voice;
+        settings.partial_interval_ms = 100;
+        let mut events = companion.events().subscribe();
+        {
+            let mut voice = companion.voice.lock().await;
+            voice.active = true;
+            voice.asr = Some(asr.clone());
+            voice.cancel = Some(cancel.clone());
+        }
+        let current = companion.clone();
+        let old_turn = turn.clone();
+        let worker = tokio::spawn(async move {
+            handle_voice_segment(
+                &current,
+                current.events(),
+                &current.emergency,
+                &settings,
+                vec![0.1; 3200],
+                16000,
+                &cancel,
+                &old_turn,
+            )
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(2), asr.entered.notified())
+            .await
+            .expect("partial recognition has started");
+        turn.cancel();
+        companion.voice.lock().await.state = VoiceState::Capturing;
+        asr.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), worker)
+            .await
+            .expect("a cancelled turn must not wait for final recognition")
+            .unwrap();
+        assert_eq!(companion.voice_snapshot().await.0, VoiceState::Capturing);
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(
+                event.event,
+                CompanionEvent::Voice {
+                    event: VoiceEvent::PartialTranscript { .. }
+                        | VoiceEvent::FinalTranscript { .. }
+                } | CompanionEvent::TaskCreated { .. }
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_playback_completion_cannot_clear_or_orphan_its_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let companion = Companion::open_with_backend(
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(MockPlatform::new())),
+        )
+        .unwrap();
+        {
+            let mut voice = companion.voice.lock().await;
+            voice.tts = Some(Arc::new(companion_voice::MockTts::new()));
+            voice.playback = Arc::new(companion_voice::MockPlayback::with_duration(
+                Duration::from_secs(30),
+            ));
+        }
+        let mut events = companion.events().subscribe();
+        let mut workers = Vec::new();
+        for phrase in ["first", "replacement"] {
+            let current = companion.clone();
+            workers.push(tokio::spawn(async move {
+                current.speak_text(phrase.into()).await
+            }));
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if matches!(events.recv().await.unwrap().event,
+                        CompanionEvent::Voice { event: VoiceEvent::SpeakingStarted { text } } if text == phrase) {
+                        break;
+                    }
+                }
+            }).await.expect("mock playback must start");
+        }
+        tokio::time::timeout(Duration::from_secs(2), workers.remove(0))
+            .await
+            .expect("replaced playback must return")
+            .unwrap()
+            .unwrap();
+        assert!(
+            companion.voice_snapshot().await.4,
+            "replacement is still speaking"
+        );
+        companion.voice_stop().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), workers.remove(0))
+            .await
+            .expect("Stop still owns the replacement")
+            .unwrap()
+            .unwrap();
+        assert_eq!(companion.voice_snapshot().await.0, VoiceState::Idle);
+    }
+
+    #[tokio::test]
+    async fn immediate_clear_cannot_skip_stopping_the_previous_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let companion = Companion::open_with_backend(
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(MockPlatform::new())),
+        )
+        .unwrap();
+        let mic = CancellationToken::new();
+        {
+            let mut voice = companion.voice.lock().await;
+            voice.active = true;
+            voice.cancel = Some(mic.clone());
+            voice.state = VoiceState::Listening;
+        }
+        let mut events = companion.events().subscribe();
+        // Both writes happen before the watcher can run on this thread.
+        companion.emergency_stop();
+        companion.clear_emergency();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if matches!(
+                    events.recv().await.unwrap().event,
+                    CompanionEvent::EmergencyStop { active: false, .. }
+                ) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("clear notification");
+        assert!(
+            mic.is_cancelled(),
+            "the stop transition must not be coalesced away"
+        );
+        assert!(!companion.voice_snapshot().await.1);
+        assert!(companion.require_audio_enabled().is_ok());
+    }
 
     #[tokio::test]
     async fn emergency_cancels_audio_workers_and_requires_an_explicit_restart() {

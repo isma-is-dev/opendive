@@ -53,7 +53,7 @@ impl Companion {
     /// Start dictation through Hex. Launches an installed Hex in the
     /// background if it isn't running and waits for its local API.
     pub async fn dictation_start_scoped(self: &Arc<Self>, scope: &str) -> RuntimeResult<()> {
-        self.require_audio_enabled()?;
+        self.await_audio_ready().await?;
         let generation = self.reset_dictation_capture().await;
         self.require_audio_enabled()?;
         let mut endpoint = hex::discover_endpoint();
@@ -128,37 +128,37 @@ impl Companion {
         let partial_ep = endpoint.clone();
         let partial_cap = capture.clone();
         let partial_cancel = cancel.clone();
-        let stream_task = tokio::spawn(async move {
-            hex::stream_partials(partial_ep, partial_cap, partial_cancel, partial_tx).await;
-        });
-        let forward_events = self.events.clone();
+        let owner = Arc::downgrade(self);
         let forward_cancel = cancel.clone();
-        let forward_scope = scope_owned.clone();
         let partials = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = forward_cancel.cancelled() => break,
-                    item = partial_rx.recv() => match item {
-                        Some(text) => {
-                            forward_events.publish(dictation_event(
-                                &forward_scope,
-                                true,
-                                text,
-                                None,
-                                None,
-                            ));
-                        }
-                        None => break,
-                    },
+            // Keep the HTTP stream and the forwarder in one worker. Aborting
+            // it also drops a request still waiting for its first response.
+            let stream = hex::stream_partials(partial_ep, partial_cap, partial_cancel, partial_tx);
+            let forward = async {
+                while let Some(text) = partial_rx.recv().await {
+                    let Some(owner) = owner.upgrade() else { break };
+                    let state = owner.dictation.lock().await;
+                    if state.generation != generation
+                        || !state.active
+                        || owner.emergency.is_triggered()
+                    {
+                        break;
+                    }
+                    owner
+                        .events
+                        .publish(dictation_event(&state.scope, true, text, None, None));
                 }
+            };
+            tokio::select! {
+                biased;
+                _ = forward_cancel.cancelled() => {},
+                _ = async { tokio::join!(stream, forward); } => {},
             }
-            stream_task.abort();
         });
         let hb_ep = endpoint.clone();
         let hb_cap = capture.clone();
         let hb_cancel = cancel.clone();
-        let hb_events = self.events.clone();
-        let hb_scope = scope_owned.clone();
+        let owner = Arc::downgrade(self);
         let heartbeat = tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -166,9 +166,15 @@ impl Companion {
                     _ = tokio::time::sleep(Duration::from_secs(3)) => {
                         if let Err(code) = hex::heartbeat(&hb_ep, &hb_cap).await {
                             if code.starts_with("dictation-") || code.contains("cancelled") || code.contains("microphone") {
+                                let Some(owner) = owner.upgrade() else { break };
+                                let mut state = owner.dictation.lock().await;
+                                if state.generation != generation || !state.active || owner.emergency.is_triggered() {
+                                    break;
+                                }
+                                state.active = false;
                                 hb_cancel.cancel();
-                                hb_events.publish(dictation_event(
-                                    &hb_scope,
+                                owner.events.publish(dictation_event(
+                                    &state.scope,
                                     false,
                                     String::new(),
                                     None,

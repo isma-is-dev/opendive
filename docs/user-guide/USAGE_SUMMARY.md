@@ -78,6 +78,15 @@ dictation through the runtime. With the capsule focused, Escape invokes the
 same control. A failed bridge call leaves Stop available for another attempt.
 This is different from the emergency latch in the main window (double Escape).
 
+Emergency stop also disarms capture and cancels pending permissions. Clearing
+the emergency does **not** turn the microphone back on. Start a new voice
+session or dictation explicitly. A late reply from the cancelled turn must
+not replace your new draft.
+
+In the main window and overlay, the dictation preview is provisional. The
+final transcript replaces the preview once. If you type over the preview
+while transcription is still running, your manual edit takes precedence.
+
 ## 2c. Minimal Companion orb (no chat, just a ball with a cursor)
 
 Open **Companion mode (minimal)** with the waveform button next to the

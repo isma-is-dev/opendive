@@ -283,6 +283,7 @@ pub struct Companion {
     pub(crate) events: EventBus,
     pub(crate) permissions: Arc<PermissionEngine>,
     pub(crate) emergency: EmergencyStop,
+    stopped_through: tokio::sync::watch::Sender<u64>,
     pub(crate) tasks: Arc<TaskRegistry>,
     pub(crate) backend: Arc<dyn PlatformBackend>,
     pub(crate) executor: Arc<Executor>,
@@ -495,6 +496,7 @@ impl Companion {
             events,
             permissions,
             emergency,
+            stopped_through: tokio::sync::watch::channel(0).0,
             tasks,
             backend,
             executor,
@@ -1714,6 +1716,27 @@ impl Companion {
         Ok(())
     }
 
+    /// Only a new request made after an explicit clear may wait for teardown.
+    /// If another stop arrives in the meantime, discard this request too.
+    pub(crate) async fn await_audio_ready(&self) -> RuntimeResult<()> {
+        self.require_audio_enabled()?;
+        let activation = self.emergency.activation();
+        if *self.stopped_through.borrow() != activation {
+            let mut completed = self.stopped_through.subscribe();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                completed.wait_for(|value| *value >= activation),
+            )
+            .await
+            .map_err(|_| "previous emergency stop has not finished")?
+            .map_err(|_| "emergency watcher unavailable")?;
+        }
+        if self.emergency.activation() != activation {
+            return Err("audio request was cancelled by an emergency stop".into());
+        }
+        self.require_audio_enabled()
+    }
+
     pub fn emergency_stop(&self) {
         self.emergency.trigger("manual emergency stop");
     }
@@ -1725,13 +1748,18 @@ impl Companion {
     fn spawn_emergency_watcher(self: &Arc<Self>) {
         let this = self.clone();
         let mut rx = self.emergency.subscribe();
+        let mut handled = self.emergency.activation();
         tokio::spawn(async move {
             loop {
                 if rx.changed().await.is_err() {
                     break;
                 }
-                let active = *rx.borrow();
-                if active {
+                let active = *rx.borrow_and_update();
+                let activation = this.emergency.activation();
+                // A fast clear can overwrite the watch value before the
+                // watcher runs. Still revoke every previous capture first.
+                if active || activation != handled {
+                    handled = activation;
                     let reason = this
                         .emergency
                         .reason()
@@ -1756,7 +1784,9 @@ impl Companion {
                         active: true,
                         reason,
                     });
-                } else {
+                    this.stopped_through.send_replace(activation);
+                }
+                if !active && !this.emergency.is_triggered() {
                     this.events.publish(CompanionEvent::EmergencyStop {
                         active: false,
                         reason: String::new(),

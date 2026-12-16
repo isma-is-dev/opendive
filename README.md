@@ -240,8 +240,21 @@ or set `OPENDIVE_CHROMIUM` to an existing Chromium executable. Run
 `npm run smoke:voice`. It compiles the production frontend, then opens the
 capsule, main window and overlay in isolated, offline browser contexts.
 The test supplies synthetic Tauri events and records mock responses. It
-checks voice phases, keyboard controls, denial, permission scope and recovery
-after a failed stop. No service, model, account or real desktop action is used.
+checks voice phases, keyboard controls, denial, permission scope, edits during
+dictation, out-of-order replies and recovery after a failed stop. No service,
+model, account or real desktop action is used.
+
+For the matching runtime tests, run these from the repository root:
+
+```bash
+cargo test -p companion-runtime --lib voice_bridge
+cargo test -p companion-runtime --test runtime emergency
+cargo test -p companion-runtime --test runtime hex_dictation_streams
+```
+
+These use fake capture and playback, synthetic audio, and local HTTP test
+doubles. They interrupt delayed recognition, replace an in-flight reply, clear
+an emergency immediately and reject a late decision for the cancelled request.
 
 This is a UI regression test, not evidence that hardware capture, recognition,
 native window focus or a signed installer works. The [usage guide](docs/user-guide/USAGE_SUMMARY.md#2b-voice-and-activity-capsule)

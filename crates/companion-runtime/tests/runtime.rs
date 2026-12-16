@@ -640,12 +640,21 @@ async fn emergency_stop_cancels_pending_live_task_and_actions() {
         .start_live(None, "Close the browser window".into())
         .await
         .unwrap();
-    wait_for(&mut rx, 5_000, |ev| {
+    let confirmation_id = match wait_for(&mut rx, 5_000, |ev| {
         matches!(ev, CompanionEvent::ConfirmationRequested { .. })
     })
     .await
-    .expect("confirmation");
-    h.companion.emergency_stop();
+    .expect("confirmation")
+    {
+        CompanionEvent::ConfirmationRequested { request } => request.id,
+        _ => unreachable!(),
+    };
+    let calls = h.llm.request_count();
+    assert!(matches!(
+        h.companion.process_voice_transcript("para").await.unwrap(),
+        VoiceTurnResult::Emergency { .. }
+    ));
+    assert_eq!(h.llm.request_count(), calls, "stop must be handled locally");
     let stopped = wait_for(&mut rx, 3_000, |ev| {
         matches!(ev, CompanionEvent::EmergencyStop { active: true, .. })
     })
@@ -657,7 +666,7 @@ async fn emergency_stop_cancels_pending_live_task_and_actions() {
     assert!(h.companion.pending_confirmations().await.is_empty());
     assert!(h
         .companion
-        .respond_confirmation(&confirmation_id_dummy(), true, Some("once"))
+        .respond_confirmation(&confirmation_id, true, Some("once"))
         .await
         .is_err());
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -674,21 +683,22 @@ async fn emergency_stop_cancels_pending_live_task_and_actions() {
         .start_live(None, "Abre notepad".into())
         .await
         .unwrap();
-    let _ = wait_for(&mut rx, 3_000, |ev| {
-        matches!(ev, CompanionEvent::TaskFinished { .. })
+    wait_for(&mut rx, 3_000, |ev| {
+        matches!(ev, CompanionEvent::TaskFinished { task_id, .. } if task_id == &started.task.id)
     })
-    .await;
+    .await
+    .expect("the attempted post-stop task must terminate");
     assert!(
         h.platform.opened_apps().is_empty(),
         "emergency latch must block new actions"
     );
     h.companion.clear_emergency();
     assert!(!h.companion.emergency().is_triggered());
-    let _ = started;
-}
-
-fn confirmation_id_dummy() -> String {
-    "cnf_does_not_exist".into()
+    assert!(h
+        .companion
+        .respond_confirmation(&confirmation_id, true, Some("once"))
+        .await
+        .is_err());
 }
 
 #[tokio::test]
