@@ -242,7 +242,10 @@ capsule, main window and overlay in isolated, offline browser contexts.
 The test supplies synthetic Tauri events and records mock responses. It
 checks voice phases, keyboard controls, denial, permission scope, edits during
 dictation, out-of-order replies and recovery after a failed stop. No service,
-model, account or real desktop action is used.
+model, account or real desktop action is used. It also runs the vendored
+axe rules on the visible capsule in both languages and on the two composers
+and permission dialogs. These focused checks are not a full accessibility
+audit or a substitute for testing with a screen reader.
 
 For the matching runtime tests, run these from the repository root:
 

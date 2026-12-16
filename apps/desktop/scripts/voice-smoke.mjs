@@ -6,9 +6,11 @@ import { chromium } from "playwright";
 
 const dist = new URL("../dist/", import.meta.url);
 const origin = "https://opendive.test";
+const axe = await readFile(new URL("./vendor/axe.min.js", import.meta.url), "utf8");
 const browser = await chromium.launch({ executablePath: process.env.OPENDIVE_CHROMIUM || undefined });
 const failures = [];
 let contexts = 0;
+let audits = 0;
 
 // This function runs only in the isolated browser, never in the app bundle.
 function installMock({ language, pending, failStop, initialVoice }) {
@@ -139,6 +141,24 @@ async function close(page) {
   await page.close();
 }
 
+// Use the same vendored rules as the native WebView audit, but only on the
+// visible surfaces under test. Never load scripts from an external origin.
+async function checkAccessibility(page, selector) {
+  if (!await page.evaluate(() => Boolean(window.axe))) await page.addScriptTag({ content: axe });
+  const control = page.locator(selector);
+  assert.equal(await control.isVisible(), true, "audit requires visible content");
+  const violations = await control.evaluate(async node => {
+    const result = await window.axe.run(node, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] },
+    });
+    return result.violations.map(rule => ({
+      rule: rule.id, nodes: rule.nodes.map(n => [n.target, n.failureSummary]),
+    }));
+  });
+  assert.deepEqual(violations, [], "accessibility violations on " + selector);
+  audits++;
+}
+
 async function checkFit(page) {
   assert.equal(await page.locator(".status-pill").evaluate(el => {
     const rect = el.getBoundingClientRect();
@@ -180,6 +200,7 @@ try {
   assert.equal(await label.textContent(), "Permiso pendiente");
   assert.doesNotMatch(await page.locator(".status-pill").textContent(), /Private|hola|sí/);
   await checkFit(page);
+  await checkAccessibility(page, ".status-pill");
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   assert.equal((await calls(page, "expand_overlay")).length, 1);
@@ -199,6 +220,7 @@ try {
   const restored = await open("statusbar", { language: "en", pending: [request("b")], width: 320 });
   assert.equal(await restored.getByRole("status").textContent(), "Permission needed");
   await checkFit(restored);
+  await checkAccessibility(restored, ".status-pill");
   await emit(restored, { type: "task_state_changed", state: "cancelled", taskId: "task-b" });
   assert.equal(await restored.locator(".status-pill").isVisible(), false);
   await voice(restored, "state_changed", { state: "listening" });
@@ -241,6 +263,7 @@ try {
     await draft.fill("borrador");
     await emit(dialogPage, { type: "dictation", active: true, partial: "privado" });
     assert.equal(await draft.inputValue(), "borrador privado");
+    await checkAccessibility(dialogPage, view === "main" ? ".composer" : ".overlay-composer");
     await emit(dialogPage, { type: "emergency_stop", active: true, reason: "mock" });
     await emit(dialogPage, { type: "dictation", active: true, partial: "tarde" });
     await emit(dialogPage, { type: "dictation", active: false, finalText: "tarde" });
@@ -289,6 +312,7 @@ try {
     await emit(dialogPage, { type: "confirmation_requested", request: request("first") });
     await dialog.waitFor();
     assert.equal(await deny.evaluate(el => document.activeElement === el), true);
+    await checkAccessibility(dialogPage, '[role="dialog"]');
     assert.equal(await dialog.locator(".confirm-action strong").count(), 0);
     assert.equal(await dialog.getByRole("radio", { name: "Permitir siempre" }).isDisabled(), true);
     await emit(dialogPage, { type: "confirmation_requested", request: request("next", "low") });
@@ -313,6 +337,7 @@ try {
     await close(dialogPage);
     console.log("PASS " + view + " deny-by-default, queued requests, visible scope and stale prompt cleanup");
   }
+  console.log("PASS " + audits + " focused axe checks for the capsule, composers and permission dialogs");
   console.log("PASS " + contexts + " isolated browser contexts; no native actions or network requests");
 } catch (error) {
   if (failures.length) console.error(failures);
