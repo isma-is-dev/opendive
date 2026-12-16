@@ -2331,6 +2331,9 @@ function settingsAccessibility(exec: T.ExecutionSettings): HTMLElement[] {
       h("div", { class: "form-grid" },
         field(t("theme"), themeSel),
         field(t("language"), langSel),
+        field(t("cursorSpeed"), selectOf([
+          ["fast", t("cursorFast")], ["balanced", t("cursorBalanced")], ["deliberate", t("cursorDeliberate")],
+        ], exec.cursorSpeed ?? "balanced", (v) => void saveExecution({ cursorSpeed: v as T.ExecutionSettings["cursorSpeed"] }))),
         field(t("textScale"), h("div", { class: "scale-row" }, scale, scaleOut)),
       ),
       h("label", { class: "checkbox-row" }, motion, t("reduceMotion")),

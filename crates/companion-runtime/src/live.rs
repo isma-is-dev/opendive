@@ -472,7 +472,10 @@ impl Companion {
             self.broker.clone(),
             Some(self.events.clone()),
             self.profile(),
-            PlannerConfig::default(),
+            PlannerConfig {
+                pacing_ms: self.config().execution.cursor_speed.pacing_ms(160),
+                ..Default::default()
+            },
         );
         let task = self
             .tasks
@@ -840,6 +843,7 @@ impl Companion {
         let ctx = AuthContext::session(&session_id).with_task(&task_id);
         let mut results = Vec::new();
         let total = intents.len();
+        let pacing_ms = self.config().execution.cursor_speed.pacing_ms(120);
         let run = async {
             task.transition(TaskTransition::BeginObservation).await.map_err(|e| e.to_string())?;
             // Resolve every step before the first keypress. In particular,
@@ -905,7 +909,7 @@ impl Companion {
                     ExecuteOptions {
                         timeout_ms: 15_000,
                         cancel: Some(task.cancellation()),
-                        pacing_ms: 120,
+                        pacing_ms,
                     },
                 ).await;
                 if outcome.executed {

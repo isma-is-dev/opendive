@@ -8,6 +8,25 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_HOTKEY: &str = "Alt+Space";
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CursorSpeed {
+    Fast,
+    #[default]
+    Balanced,
+    Deliberate,
+}
+
+impl CursorSpeed {
+    pub(crate) fn pacing_ms(self, balanced_ms: u64) -> u64 {
+        match self {
+            Self::Fast => 40,
+            Self::Balanced => balanced_ms,
+            Self::Deliberate => 400,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ExecutionSettings {
@@ -17,6 +36,7 @@ pub struct ExecutionSettings {
     pub theme: String,
     pub language: String,
     pub reduce_motion: bool,
+    pub cursor_speed: CursorSpeed,
     pub text_scale: f32,
     pub ephemeral_by_default: bool,
     pub memory_enabled: bool,
@@ -33,6 +53,7 @@ impl Default for ExecutionSettings {
             theme: "system".into(),
             language: "en".into(),
             reduce_motion: false,
+            cursor_speed: CursorSpeed::default(),
             text_scale: 1.0,
             ephemeral_by_default: false,
             memory_enabled: false,
@@ -120,6 +141,7 @@ pub struct ExecutionSettingsPatch {
     pub theme: Option<String>,
     pub language: Option<String>,
     pub reduce_motion: Option<bool>,
+    pub cursor_speed: Option<CursorSpeed>,
     pub text_scale: Option<f32>,
     pub ephemeral_by_default: Option<bool>,
     pub memory_enabled: Option<bool>,
@@ -334,6 +356,9 @@ impl CompanionConfig {
                     return Err(format!("unsupported language '{v}'"));
                 }
                 e.language = v;
+            }
+            if let Some(v) = p.cursor_speed {
+                e.cursor_speed = v;
             }
             if let Some(v) = p.reduce_motion {
                 e.reduce_motion = v;

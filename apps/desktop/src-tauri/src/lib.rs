@@ -1753,6 +1753,7 @@ mod tests {
     fn cursor(active: bool) -> CompanionEvent {
         CompanionEvent::AgentCursor {
             active,
+            pacing_ms: 0,
             kind: "click".into(),
             label: "Click".into(),
             x: Some(10),

@@ -15,7 +15,7 @@ mod voice_bridge;
 
 pub use companion_storage::{ActionLogEntry, MemoryEntry};
 pub use config::{
-    resolve_base_dir, CompanionConfig, ExecutionSettings, ExecutionSettingsPatch, SettingsPatch,
+    resolve_base_dir, CompanionConfig, CursorSpeed, ExecutionSettings, ExecutionSettingsPatch, SettingsPatch,
     VoiceSettings, VoiceSettingsPatch, DEFAULT_HOTKEY, VERSION,
 };
 pub use hex::HexStatus;

@@ -131,6 +131,9 @@ pub enum CompanionEvent {
     /// Visible agent cursor / action caption for Live Mode (Skydive-style HUD).
     AgentCursor {
         active: bool,
+        /// Available travel time before input. Zero for observation and focus updates.
+        #[serde(default)]
+        pacing_ms: u64,
         #[serde(default)]
         kind: String,
         #[serde(default)]

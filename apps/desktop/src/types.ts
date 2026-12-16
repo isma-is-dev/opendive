@@ -68,7 +68,7 @@ export interface ExecutionSettings {
   profile: "offline" | "free" | "private_cloud" | "hybrid";
   defaultModel?: string | null;
   hotkey: string; theme: "system" | "light" | "dark" | "contrast";
-  language: "en" | "es"; reduceMotion: boolean; textScale: number;
+  language: "en" | "es"; reduceMotion: boolean; cursorSpeed: "fast" | "balanced" | "deliberate"; textScale: number;
   ephemeralByDefault: boolean; memoryEnabled: boolean; autostart: boolean;
   onboardingDone: boolean;
 }

@@ -138,6 +138,7 @@ pub struct PlannerConfig {
     pub max_tokens: Option<u32>,
     pub max_provider_retries: u32,
     pub retry_delay_ms: u64,
+    pub pacing_ms: u64,
 }
 
 impl Default for PlannerConfig {
@@ -150,6 +151,7 @@ impl Default for PlannerConfig {
             max_tokens: None,
             max_provider_retries: 1,
             retry_delay_ms: 250,
+            pacing_ms: 160,
         }
     }
 }
@@ -866,7 +868,7 @@ impl AgentPlanner {
                     ExecuteOptions {
                         timeout_ms: 15_000,
                         cancel: Some(cancel.child_token()),
-                        pacing_ms: 160,
+                        pacing_ms: self.config.pacing_ms,
                     },
                 )
                 .await;

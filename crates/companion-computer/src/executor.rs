@@ -669,9 +669,15 @@ impl Executor {
                 cy = Some(y);
             }
         }
+        let pacing_ms = if action.risk() == RiskLevel::ReadOnly {
+            0
+        } else {
+            options.pacing_ms.min(2_000)
+        };
         if let Some(bus) = &self.events {
             bus.publish(CompanionEvent::AgentCursor {
                 active: true,
+                pacing_ms,
                 kind: kind.to_string(),
                 label: action.summary(),
                 x: cx,
@@ -681,8 +687,8 @@ impl Executor {
                 action_id: Some(envelope.action_id.clone()),
             });
         }
-        if options.pacing_ms > 0 && action.risk() != RiskLevel::ReadOnly {
-            let delay = std::time::Duration::from_millis(options.pacing_ms.min(2_000));
+        if pacing_ms > 0 {
+            let delay = std::time::Duration::from_millis(pacing_ms);
             match &options.cancel {
                 Some(cancel) => {
                     let _ = tokio::time::timeout(delay, cancel.cancelled()).await;
@@ -712,10 +718,7 @@ impl Executor {
         }
 
         // Focus may have changed during HUD positioning or action pacing.
-        if matches!(
-            action,
-            Action::PressKeys { .. } | Action::TypeText { .. } | Action::FocusElement { .. }
-        ) {
+        if requires_fresh_context(action) {
             if let Some(expected) = envelope.expected_window_id {
                 let active = self.backend.active_window().await.ok().flatten();
                 if active.map(|w| w.id) != Some(expected) {
@@ -862,6 +865,7 @@ impl Executor {
                 {
                     bus.publish(CompanionEvent::AgentCursor {
                         active: true,
+                        pacing_ms: 0,
                         kind: kind.to_string(),
                         label: action.summary(),
                         x: Some(x),
