@@ -4,7 +4,7 @@ import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
 import {
   ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
-  clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape, statusFromSnapshot,
+  clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape, statusFromSnapshot, statusFromVoice,
   isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
   monitorCssSize, normalizeHudKind, normalizeMicLevel, questionStatusFromDictation, resolveQuestionAnchor,
   resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
@@ -295,6 +295,8 @@ async function bootstrap(): Promise<void> {
 }
 
 let confirmKeyHandler: ((ev: KeyboardEvent) => void) | null = null;
+let confirmationExpiry: number | null = null;
+let confirmationRevision = 0;
 let modalReturnFocus: HTMLElement | null = null;
 
 function showModal(content: HTMLElement, wide = false): HTMLElement {
@@ -343,6 +345,10 @@ function showModal(content: HTMLElement, wide = false): HTMLElement {
   return backdrop;
 }
 function closeModal(): void {
+  if (confirmationExpiry !== null) {
+    window.clearTimeout(confirmationExpiry);
+    confirmationExpiry = null;
+  }
   $("#modal-root")?.replaceChildren();
   const root = $("#modal-root");
   if (root) root.onkeydown = null;
@@ -352,66 +358,124 @@ function closeModal(): void {
   if (target && document.contains(target)) target.focus();
 }
 
-function openConfirmation(request: T.ConfirmationRequest): void {
-  if (state.confirmation && state.confirmation.id !== request.id) {
-    // Queue handled by runtime; show the newest only when nothing else is open.
+function dismissConfirmation(): void {
+  if (!state.confirmation) return;
+  state.confirmation = null;
+  closeModal();
+}
+
+// A cancellation may not emit confirmation_resolved. Invalidate in-flight
+// queue reads as well, so they cannot bring a stale dialog back.
+function handleConfirmationLifecycle(ev: any): void {
+  const request = state.confirmation;
+  if (ev.type === "confirmation_resolved") {
+    confirmationRevision++;
+    if (request?.id === ev.id) dismissConfirmation();
+    if (!state.confirmation) void refreshConfirmations();
+  } else if (ev.type === "emergency_stop" && ev.active) {
+    confirmationRevision++;
+    dismissConfirmation();
+  } else if (ev.type === "task_finished" ||
+    (ev.type === "task_state_changed" && ["completed", "failed", "cancelled"].includes(ev.state))) {
+    confirmationRevision++;
+    if (ev.taskId && request?.taskId === ev.taskId) {
+      dismissConfirmation();
+      void refreshConfirmations();
+    }
   }
+}
+
+function openConfirmation(request: T.ConfirmationRequest): void {
+  // Never replace a decision underneath a click or a keyboard shortcut.
+  // The runtime owns the queue and returns the oldest live request first.
+  if (state.confirmation || state.snapshot?.emergencyActive ||
+      !Number.isFinite(request.expiresAtUnixMs) || request.expiresAtUnixMs <= Date.now()) return;
   state.confirmation = request;
+  confirmationRevision++;
   const privileged = request.risk === "privileged";
-  const scopeName = `scope-${request.id}`;
-  const scopeRadio = (value: string, label: string, checked = false, disabled = false) =>
-    h("label", { class: "scope-option" }, h("input", { type: "radio", name: scopeName, value, checked, disabled }), label);
-  let backdrop: HTMLElement;
-  const actions = h("div", { class: "modal-actions" },
-    h("button", { class: "btn", onclick: () => { void respond(false); } }, t("deny")),
-    h("button", { class: "btn btn-primary", onclick: () => {
-      const scope = (document.querySelector(`input[name="${scopeName}"]:checked`) as HTMLInputElement | null)?.value ?? "once";
-      void respond(true, scope as "once" | "session" | "always");
-    } }, t("approveOnce")),
-  );
-  async function respond(approved: boolean, scope?: "once" | "session" | "always"): Promise<void> {
-    closeModal();
-    state.confirmation = null;
+  type Scope = "once" | "session" | "always";
+  const labels = { once: t("approveOnce"), session: t("approveSession"), always: t("approveAlways") };
+  let selected: Scope = "once";
+  let responding = false;
+  const deny = h("button", { class: "btn", type: "button", onclick: () => void respond(false) }, t("deny"));
+  const approve = h("button", {
+    class: "btn btn-primary", type: "button", onclick: () => void respond(true),
+  }, labels.once);
+  const scopeRadio = (scope: Scope) => h("label", { class: "scope-option" },
+    h("input", {
+      type: "radio", name: "confirmation-scope", value: scope,
+      checked: scope === "once", disabled: privileged && scope !== "once",
+      onchange: () => {
+        if (privileged || responding) return;
+        selected = scope;
+        approve.textContent = labels[scope];
+      },
+    }), labels[scope]);
+
+  async function respond(approved: boolean): Promise<void> {
+    if (responding || state.confirmation !== request) return;
+    if (Date.now() >= request.expiresAtUnixMs) {
+      dismissConfirmation();
+      void refreshConfirmations();
+      return;
+    }
+    responding = true;
+    deny.disabled = approve.disabled = true;
     try {
-      await api.respondConfirmation(request.id, approved, scope);
-      if (approved) toast("Permission granted", "ok");
+      await api.respondConfirmation(request.id, approved, approved ? (privileged ? "once" : selected) : undefined);
     } catch (err) {
       toast(errorMessage(err), "error");
+    } finally {
+      // The resolution event can arrive before IPC returns and already have
+      // opened another request. Never close or approve that next dialog.
+      if (state.confirmation === request) {
+        dismissConfirmation();
+        void refreshConfirmations();
+      }
     }
-    void refreshConfirmations();
   }
   const content = h("div", {},
     h("div", { class: "modal-head" },
       h("span", { class: `risk risk_${request.risk}` }, riskLabel(request.risk)),
-      h("h2", {}, t("confirmTitle")),
+      h("h2", { id: "confirmation-title" }, t("confirmTitle")),
       h("span", { class: "spacer" }),
       h("span", { class: "eyebrow mono" }, request.category),
     ),
-    h("div", { class: "confirm-summary" }, request.summary),
-    h("div", { class: "confirm-consequences" }, request.consequences),
+    h("div", { class: "confirm-summary", id: "confirmation-summary" }, request.summary),
+    h("div", { class: "confirm-consequences", id: "confirmation-consequences" }, request.consequences),
     h("div", { class: "confirm-action mono" }, JSON.stringify(request.action, null, 2)),
-    h("div", { class: "scope-options" },
-      scopeRadio("once", t("approveOnce"), true),
-      scopeRadio("session", t("approveSession"), false, privileged),
-      scopeRadio("always", t("approveAlways"), false, privileged),
-    ),
-    privileged ? h("div", { class: "confirm-warning" }, "Privileged actions can only be approved for this single action.") : null,
-    actions,
+    h("div", { class: "scope-options", role: "radiogroup", "aria-label": t("permissionScope") },
+      scopeRadio("once"), scopeRadio("session"), scopeRadio("always")),
+    privileged ? h("div", { class: "confirm-warning" }, t("privilegedWarning")) : null,
+    h("div", { class: "modal-actions" }, deny, approve),
   );
-  backdrop = showModal(content);
-  backdrop.addEventListener("mousedown", (ev) => { if (ev.target === backdrop) { void respond(false); } });
+  const backdrop = showModal(content);
+  const dialog = backdrop.querySelector('[role="dialog"]')!;
+  dialog.setAttribute("aria-labelledby", "confirmation-title");
+  dialog.setAttribute("aria-describedby", "confirmation-summary confirmation-consequences");
+  backdrop.addEventListener("mousedown", (ev) => { if (ev.target === backdrop) void respond(false); });
   confirmKeyHandler = (ev: KeyboardEvent) => {
-    if (ev.key === "Escape") { ev.preventDefault(); void respond(false); }
+    if (ev.key === "Escape" && !ev.repeat && !ev.isComposing) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void respond(false);
+    }
   };
   document.addEventListener("keydown", confirmKeyHandler);
-  setTimeout(() => ($(".modal-actions .btn", content) as HTMLButtonElement | null)?.focus(), 20);
+  deny.focus();
+  confirmationExpiry = window.setTimeout(() => {
+    if (state.confirmation !== request) return;
+    dismissConfirmation();
+    void refreshConfirmations();
+  }, Math.max(0, request.expiresAtUnixMs - Date.now()));
 }
 
 async function refreshConfirmations(): Promise<void> {
+  const revision = ++confirmationRevision;
   try {
     const pending = await api.pendingConfirmations();
-    if (!state.confirmation && pending.length > 0) openConfirmation(pending[0]);
-  } catch { /* ignore */ }
+    if (confirmationRevision === revision && !state.confirmation && pending.length) openConfirmation(pending[0]);
+  } catch { /* No local grant or fallback on a failed queue read. */ }
 }
 
 async function refreshSessions(): Promise<void> {
@@ -530,10 +594,12 @@ function makeVoiceToggleButton(): HTMLButtonElement {
 }
 async function toggleContinuousVoice(): Promise<void> {
   if (continuousVoiceActive()) {
-    try { await api.voiceStop(); } catch (err) { toast(errorMessage(err), "error"); }
-    if (state.snapshot) { state.snapshot.voice.listening = false; state.snapshot.voice.state = "idle"; }
-    updateVoiceStrip();
-    updateVoiceButtons();
+    try { await api.voiceStop(); } catch (err) {
+      // Do not show the microphone as off before the runtime acknowledges it.
+      toast(errorMessage(err), "error");
+      return;
+    }
+    await handleVoiceEvent({ type: "state_changed", state: "idle" });
     return;
   }
   try {
@@ -552,6 +618,7 @@ async function toggleContinuousVoice(): Promise<void> {
 
 async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
   const ev = envelope.event as any;
+  handleConfirmationLifecycle(ev);
   switch (ev.type) {
     case "session_created":
     case "session_updated":
@@ -622,11 +689,6 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
     }
     case "confirmation_requested": {
       openConfirmation(ev.request as T.ConfirmationRequest);
-      break;
-    }
-    case "confirmation_resolved": {
-      if (state.confirmation?.id === ev.id) { closeModal(); state.confirmation = null; }
-      void refreshConfirmations();
       break;
     }
     case "permissions_changed": {
@@ -722,14 +784,16 @@ async function handleVoiceEvent(ev: any): Promise<void> {
     updateVoiceStripLevel(Number(ev.rms || 0));
     return;
   }
-  state.snapshot.voice.state = ev.type === "state_changed" ? ev.state : state.snapshot.voice.state;
-  if (ev.type === "state_changed") state.snapshot.voice.listening = ev.state === "listening" || ev.state === "capturing";
-  if (ev.type === "partial_transcript") state.snapshot.voice.partial = ev.text;
-  if (ev.type === "final_transcript") { state.snapshot.voice.lastTranscript = ev.text; state.snapshot.voice.partial = ""; }
-  if (ev.type === "speech_started") state.snapshot.voice.partial = "";
+  const voice = state.snapshot.voice;
+  const next = reduceStatusEvent(statusFromVoice(voice), { type: "voice", event: ev });
+  voice.state = next.voicePhase;
+  voice.speaking = next.voicePhase === "speaking";
+  voice.listening = next.voiceActive;
+  voice.partial = next.voiceDetail;
+  if (ev.type === "final_transcript" && next.voiceActive) voice.lastTranscript = next.voiceDetail;
   if (ev.type === "error") toast(ev.message, "error");
   if (ev.type === "emergency_command") toast(`Emergency command: ${ev.phrase}`, "error");
-  if (ev.type === "error" || ev.type === "state_changed") updateVoiceButtons();
+  updateVoiceButtons();
   updateVoiceStrip();
 }
 
@@ -971,7 +1035,7 @@ async function refreshSnapshot(): Promise<void> {
 const voiceLevelHistory = [0, 0, 0, 0];
 function updateVoiceStripLevel(rms: number): void {
   const strip = $("#voice-strip");
-  if (!strip) return;
+  if (!strip?.classList.contains("listening")) return;
   voiceLevelHistory.shift();
   voiceLevelHistory.push(normalizeMicLevel(rms));
   strip.querySelectorAll<HTMLElement>(".voice-bars i").forEach((bar, i) => {
@@ -981,17 +1045,21 @@ function updateVoiceStripLevel(rms: number): void {
 function updateVoiceStrip(): void {
   const strip = $("#voice-strip");
   if (!strip || !state.snapshot) return;
-  const v = state.snapshot.voice;
-  const show = v.listening || continuousVoiceActive() || Boolean(v.partial);
-  strip.classList.toggle("hidden", !show);
-  strip.className = "voice-strip" + (v.listening ? " listening" : "") + (show ? "" : " hidden");
+  const status = deriveStatus(statusFromVoice(state.snapshot.voice));
+  const metering = status.active && status.mode === "listening";
+  strip.classList.toggle("hidden", !status.active);
+  strip.classList.toggle("listening", metering);
+  if (!metering) voiceLevelHistory.fill(0);
+  if (!status.active) {
+    strip.replaceChildren();
+    return;
+  }
   strip.replaceChildren(
     h("span", { class: "voice-indicator" },
-      h("span", { class: "voice-bars", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i")),
-      v.listening ? t("listening") : t("notListening"),
+      metering ? h("span", { class: "voice-bars", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i")) : null,
+      t(status.mode),
     ),
-    h("span", { class: "truncate muted", style: "flex:1" }, v.partial || v.lastTranscript || ""),
-    h("span", { class: "eyebrow mono" }, v.state),
+    h("span", { class: "truncate muted", style: "flex:1", dir: "auto" }, status.detail),
   );
   strip.querySelectorAll<HTMLElement>(".voice-bars i").forEach((bar, i) => {
     bar.style.setProperty("--h", (voiceLevelHistory[i] ?? 0).toFixed(3));
@@ -1219,10 +1287,10 @@ function renderChatView(): HTMLElement {
     } finally {
       sending = false;
       updateChrome();
-      textarea.focus();
+      if (!state.confirmation) textarea.focus();
     }
   }
-  setTimeout(() => textarea.focus(), 30);
+  setTimeout(() => { if (!state.confirmation) textarea.focus(); }, 30);
   return view;
 }
 
@@ -2424,7 +2492,7 @@ async function initOverlay(): Promise<void> {
       textarea.value = "";
       renderOverlayMessages();
     } catch (err) { toast(errorMessage(err), "error"); }
-    finally { updateOverlayChrome(); textarea.focus(); }
+    finally { updateOverlayChrome(); if (!state.confirmation) textarea.focus(); }
   }
   textarea.addEventListener("keydown", (ev) => {
     if (isSendEnter(ev.key, ev.shiftKey, ev.isComposing)) {
@@ -2437,6 +2505,7 @@ async function initOverlay(): Promise<void> {
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !state.confirmation) void api.hideOverlay(); });
   await onEvent((envelope) => {
     const ev = envelope.event as any;
+    handleConfirmationLifecycle(ev);
     if (ev.type === "message_started" && ev.sessionId === state.overlay.sessionId) {
       state.overlay.messages.push({ id: ev.messageId, role: "assistant", content: "", attachments: [], toolCalls: [], createdAtUnixMs: Date.now(), model: ev.model ?? null });
       state.overlay.streaming = { messageId: ev.messageId, sessionId: ev.sessionId, text: "" };
@@ -2473,8 +2542,6 @@ async function initOverlay(): Promise<void> {
       // rendered by the Live HUD overlay windows
     } else if (ev.type === "confirmation_requested") {
       openConfirmation(ev.request as T.ConfirmationRequest);
-    } else if (ev.type === "confirmation_resolved") {
-      if (state.confirmation?.id === ev.id) { closeModal(); state.confirmation = null; }
     } else if (ev.type === "task_finished" && overlayLiveTaskId && ev.taskId === overlayLiveTaskId) {
       overlayLiveTaskId = null;
       const summary = String(ev.summary || (ev.state === "completed" ? "Done." : "Task failed."));
@@ -2506,7 +2573,8 @@ async function initOverlay(): Promise<void> {
     }
     messages.scrollTop = messages.scrollHeight;
   }
-  setTimeout(() => { textarea.focus(); updateOverlayChrome(); }, 60);
+  if (snap.pendingConfirmations.length) openConfirmation(snap.pendingConfirmations[0]);
+  setTimeout(() => { if (!state.confirmation) textarea.focus(); updateOverlayChrome(); }, 60);
 }
 
 // ---------------------------------------------------------------------------
@@ -3336,6 +3404,7 @@ async function initGuideOverlay(): Promise<void> {
 // ---------------------------------------------------------------------------
 window.addEventListener("keydown", (ev) => {
   if (WINDOW_VIEW !== "main" || !state.snapshot) return;
+  if (state.confirmation && !((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "e")) return;
   if (ev.key === "Escape" && !state.confirmation) {
     const modalRoot = $("#modal-root");
     if (modalRoot && modalRoot.childElementCount > 0) {

@@ -231,6 +231,21 @@ npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
 
+### Test the voice UI without a microphone
+
+From `apps/desktop`, use Node 24 and install the development dependencies.
+Install a test browser once with `npx playwright install chromium --only-shell`,
+or set `OPENDIVE_CHROMIUM` to an existing Chromium executable. Run
+`npm run smoke:voice`. It compiles the production frontend, then opens the
+capsule, main window and overlay in isolated, offline browser contexts.
+The test supplies synthetic Tauri events and records mock responses. It
+checks voice phases, keyboard controls, denial, permission scope and recovery
+after a failed stop. No service, model, account or real desktop action is used.
+
+This is a UI regression test, not evidence that hardware capture, recognition,
+native window focus or a signed installer works. The [usage guide](docs/user-guide/USAGE_SUMMARY.md#2b-voice-and-activity-capsule)
+describes the controls and the distinction between Stop and emergency stop.
+
 ## Extensions
 
 See [docs/development/EXTENSIONS.md](docs/development/EXTENSIONS.md): a

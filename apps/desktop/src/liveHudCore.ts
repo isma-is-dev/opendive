@@ -218,21 +218,33 @@ export function initialStatusTracker(): StatusTracker {
   };
 }
 
+interface VoiceSnapshot {
+  state: string;
+  listening: boolean;
+  partial: string;
+  speaking?: boolean;
+}
+
+/** Start the composer and the HUD from the same native voice signals. */
+export function statusFromVoice(voice: VoiceSnapshot): StatusTracker {
+  const state = reduceStatusEvent(initialStatusTracker(), { type: "voice", event: {
+    type: "state_changed", state: voice.speaking ? "speaking" : voice.state,
+  } });
+  state.voiceActive = voice.listening;
+  if (state.voiceActive) state.voiceDetail = voice.partial;
+  return state;
+}
+
 /** Restore only live signals on webview startup; never resurrect a previous transcript. */
 export function statusFromSnapshot(snap: {
   emergencyActive: boolean;
-  voice: { state: string; listening: boolean; partial: string; speaking?: boolean };
+  voice: VoiceSnapshot;
   activeTask?: { state: string } | null;
   guide?: { active: boolean } | null;
   pendingConfirmations: PendingReview[];
 }): StatusTracker {
-  let state = initialStatusTracker();
-  if (snap.emergencyActive) return state;
-  state = reduceStatusEvent(state, { type: "voice", event: {
-    type: "state_changed", state: snap.voice.speaking ? "speaking" : snap.voice.state,
-  } });
-  state.voiceActive = snap.voice.listening;
-  if (state.voiceActive) state.voiceDetail = snap.voice.partial;
+  if (snap.emergencyActive) return initialStatusTracker();
+  let state = statusFromVoice(snap.voice);
   state.taskActive = !!snap.activeTask && !isTerminal(snap.activeTask.state);
   state.guideActive = !!snap.guide?.active;
   for (const request of snap.pendingConfirmations) {

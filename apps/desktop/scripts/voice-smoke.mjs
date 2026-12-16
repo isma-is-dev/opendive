@@ -1,0 +1,243 @@
+// Exercise the actual production bundle in an isolated browser. No dev server,
+// native bridge, audio devices, model calls or access to the user's desktop.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { chromium } from "playwright";
+
+const dist = new URL("../dist/", import.meta.url);
+const origin = "https://opendive.test";
+const browser = await chromium.launch({ executablePath: process.env.OPENDIVE_CHROMIUM || undefined });
+const failures = [];
+let contexts = 0;
+
+// This function runs only in the isolated browser, never in the app bundle.
+function installMock({ language, pending, failStop, initialVoice }) {
+  const handlers = new Map();
+  const calls = [];
+  const requests = new Map(pending.map(r => [r.id, r]));
+  let listener;
+  let stopAttempts = 0;
+  const snapshot = {
+    settings: {
+      execution: { language, theme: "dark", textScale: 1, reduceMotion: true, profile: "offline", onboardingDone: true },
+      voice: { language, mode: "hands_free" },
+    },
+    models: [], sessions: [], providers: [], permissions: [], platform: {}, opencode: {}, hex: {},
+    voice: { state: initialVoice, listening: initialVoice !== "idle", partial: "", lastTranscript: "" },
+    pendingConfirmations: pending, emergencyActive: false, version: "test", hotkeyRegistered: true,
+  };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback(callback) {
+      const id = handlers.size + 1;
+      handlers.set(id, callback);
+      return id;
+    },
+    async invoke(command, args) {
+      calls.push({ command, args });
+      switch (command) {
+        case "plugin:event|listen":
+          if (args.event !== "opendive://event") throw Error("Unexpected listener");
+          listener = handlers.get(args.handler);
+          return 1;
+        case "get_snapshot": return structuredClone(snapshot);
+        case "pending_confirmations": return [...requests.values()].filter(r => r.expiresAtUnixMs > Date.now());
+        case "respond_confirmation":
+          if (!requests.delete(args.id)) throw Error("Stale response");
+          return;
+        case "voice_stop":
+          if (!stopAttempts++) throw Error("Simulated stop failure");
+          return;
+        case "status_stop":
+          if (failStop) {
+            failStop = false;
+            throw Error("Simulated unavailable bridge");
+          }
+          return;
+        case "status_bar_visible":
+        case "expand_overlay":
+        case "hide_overlay": return;
+        case "list_models": return [];
+        default:
+          window.unexpectedCommand = command;
+          throw Error("Unexpected mock command: " + command);
+      }
+    },
+  };
+  window.fixture = {
+    calls,
+    get ready() { return !!listener; },
+    emit(event) {
+      if (event.type === "confirmation_requested") requests.set(event.request.id, event.request);
+      if (event.type === "confirmation_resolved") requests.delete(event.id);
+      if (event.type === "task_state_changed" && event.state === "cancelled") {
+        for (const [id, r] of requests) if (r.taskId === event.taskId) requests.delete(id);
+      }
+      if (event.type === "emergency_stop" && event.active) requests.clear();
+      listener({ payload: { event } });
+    },
+  };
+}
+
+async function open(view, options = {}) {
+  const { language = "es", pending = [], failStop = false, initialVoice = "idle", width = 460 } = options;
+  const page = await browser.newPage({
+    offline: true, serviceWorkers: "block", permissions: [],
+    viewport: view === "statusbar" ? { width, height: 52 } : { width: 1080, height: 720 },
+  });
+  contexts++;
+  page.setDefaultTimeout(4000);
+  page.on("pageerror", e => failures.push(e.message));
+  // Fulfil only the emitted, local bundle. Fail closed even for new asset paths.
+  await page.route("**/*", async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin || !/^\/(index\.html|assets\/[\w.-]+\.(js|css))$/.test(url.pathname)) {
+      failures.push("Non-fixture request: " + url.pathname);
+      return route.abort();
+    }
+    const contentType = url.pathname.endsWith(".js") ? "text/javascript" :
+      url.pathname.endsWith(".css") ? "text/css" : "text/html";
+    await route.fulfill({ contentType, body: await readFile(new URL(url.pathname.slice(1), dist)) });
+  });
+  await page.addInitScript(installMock, { language, pending, failStop, initialVoice });
+  await page.goto(origin + "/index.html?view=" + view);
+  await page.waitForFunction(() => window.fixture.ready);
+  return page;
+}
+
+const emit = (page, event) => page.evaluate(e => window.fixture.emit(e), event);
+const calls = (page, cmd) => page.evaluate(cmd => window.fixture.calls.filter(v => v.command === cmd).map(v => v.args), cmd);
+const voice = (page, type, fields = {}) => emit(page, { type: "voice", event: { type, ...fields } });
+const request = (id, risk = "privileged") => ({
+  id, risk, taskId: "task-" + id, sessionId: "test", category: "test", summary: "Private action " + id,
+  consequences: "Only a simulated action", action: { note: "<strong>Do not render as HTML</strong>" },
+  createdAtUnixMs: Date.now(), expiresAtUnixMs: Date.now() + 60_000,
+});
+
+async function close(page) {
+  assert.equal(await page.evaluate(() => window.unexpectedCommand), undefined);
+  assert.deepEqual(failures, []);
+  await page.close();
+}
+
+async function checkFit(page) {
+  assert.equal(await page.locator(".status-pill").evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const controls = [...el.querySelectorAll("button")].filter(btn => btn.offsetWidth);
+    return rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight &&
+      controls.every(btn => {
+        const box = btn.getBoundingClientRect();
+        return box.width >= 24 && box.height >= 24 && box.left >= rect.left && box.right <= rect.right;
+      });
+  }), true, "capsule and controls fit the native window");
+}
+
+try {
+  const page = await open("statusbar", { failStop: true });
+  const label = page.getByRole("status");
+  const stop = page.getByRole("button", { name: "Detener" });
+  assert.equal(await page.locator(".status-pill").isVisible(), false);
+  await voice(page, "state_changed", { state: "listening" });
+  assert.equal(await label.textContent(), "Escuchando");
+  assert.equal(await page.locator("html").getAttribute("data-motion"), "reduce");
+  await voice(page, "audio_level", { rms: 0.08 });
+  const meter = page.locator(".status-viz i").last();
+  assert.ok(await meter.evaluate(el => Number(el.style.getPropertyValue("--h"))) > 0);
+  await voice(page, "speech_started");
+  await voice(page, "end_of_turn");
+  assert.equal(await label.textContent(), "Transcribiendo");
+  assert.equal(await meter.evaluate(el => Number(el.style.getPropertyValue("--h"))), 0);
+  await voice(page, "partial_transcript", { text: "<em>hola</em>" });
+  assert.equal(await page.locator(".status-detail").textContent(), "<em>hola</em>");
+  assert.equal(await page.locator(".status-detail em").count(), 0);
+  await voice(page, "final_transcript", { text: "hola" });
+  assert.match(await label.textContent(), /^Pensando/);
+  await voice(page, "speaking_started", { text: "private" });
+  assert.equal(await label.textContent(), "Hablando");
+  await voice(page, "speaking_finished");
+  assert.equal(await label.textContent(), "Escuchando");
+  await emit(page, { type: "confirmation_requested", request: request("a") });
+  await voice(page, "final_transcript", { text: "sí" });
+  assert.equal(await label.textContent(), "Permiso pendiente");
+  assert.doesNotMatch(await page.locator(".status-pill").textContent(), /Private|hola|sí/);
+  await checkFit(page);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  assert.equal((await calls(page, "expand_overlay")).length, 1);
+  assert.deepEqual(await calls(page, "respond_confirmation"), []);
+  await emit(page, { type: "confirmation_resolved", id: "a" });
+  await stop.focus();
+  await page.keyboard.press("Escape");
+  assert.equal(await label.textContent(), "No se pudo detener. Reintenta");
+  await checkFit(page);
+  await stop.press("Enter");
+  assert.equal((await calls(page, "status_stop")).length, 2);
+  assert.equal(await page.locator(".status-pill").isVisible(), false);
+  assert.deepEqual((await calls(page, "status_bar_visible")).map(c => c.visible), [true, false]);
+  await close(page);
+  console.log("PASS voice, meter, review navigation, failed stop and keyboard retry");
+
+  const restored = await open("statusbar", { language: "en", pending: [request("b")], width: 320 });
+  assert.equal(await restored.getByRole("status").textContent(), "Permission needed");
+  await checkFit(restored);
+  await emit(restored, { type: "task_state_changed", state: "cancelled", taskId: "task-b" });
+  assert.equal(await restored.locator(".status-pill").isVisible(), false);
+  await close(restored);
+  console.log("PASS startup, narrow window and cancellation");
+
+  for (const view of ["main", "overlay"]) {
+    const dialogPage = await open(view);
+    const toggle = dialogPage.locator(".voice-toggle");
+    const strip = dialogPage.locator("#voice-strip");
+    await voice(dialogPage, "state_changed", { state: "listening" });
+    await voice(dialogPage, "end_of_turn");
+    assert.equal(await strip.textContent(), "Transcribiendo");
+    await voice(dialogPage, "final_transcript", { text: "hola" });
+    assert.match(await strip.textContent(), /^Pensando/);
+    await voice(dialogPage, "speaking_started");
+    assert.equal(await strip.textContent(), "Hablando");
+    assert.equal(await strip.locator(".voice-bars").count(), 0);
+    await voice(dialogPage, "speaking_finished");
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-pressed"), "true", "failed stop must not claim silence");
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+    assert.equal(await strip.isVisible(), false);
+    await voice(dialogPage, "partial_transcript", { text: "late" });
+    assert.equal(await strip.isVisible(), false);
+
+    const dialog = dialogPage.getByRole("dialog", { name: "Se requiere permiso" });
+    const deny = dialog.getByRole("button", { name: "Denegar" });
+    await emit(dialogPage, { type: "confirmation_requested", request: request("first") });
+    await dialog.waitFor();
+    assert.equal(await deny.evaluate(el => document.activeElement === el), true);
+    assert.equal(await dialog.locator(".confirm-action strong").count(), 0);
+    assert.equal(await dialog.getByRole("radio", { name: "Permitir siempre" }).isDisabled(), true);
+    await emit(dialogPage, { type: "confirmation_requested", request: request("next", "low") });
+    await voice(dialogPage, "final_transcript", { text: "aprobar" });
+    assert.equal(await dialog.locator(".confirm-summary").textContent(), "Private action first");
+    assert.deepEqual(await calls(dialogPage, "respond_confirmation"), []);
+    await dialogPage.keyboard.press("Escape");
+    await dialogPage.getByText("Private action next", { exact: true }).waitFor();
+    assert.deepEqual(await calls(dialogPage, "respond_confirmation"), [{ id: "first", approved: false, scope: null }]);
+    await dialog.getByRole("radio", { name: "Permitir en esta sesión" }).check();
+    assert.equal(await dialog.getByRole("button", { name: "Permitir en esta sesión" }).isVisible(), true);
+    await emit(dialogPage, { type: "task_state_changed", state: "cancelled", taskId: "task-next" });
+    await dialog.waitFor({ state: "detached" });
+    assert.equal((await calls(dialogPage, "respond_confirmation")).length, 1);
+    await emit(dialogPage, { type: "confirmation_requested", request: { ...request("old"), expiresAtUnixMs: 1 } });
+    assert.equal(await dialog.count(), 0, "expired requests must not be actionable");
+    await emit(dialogPage, { type: "confirmation_requested", request: request("single") });
+    await dialog.getByRole("button", { name: "Permitir una vez" }).press("Enter");
+    assert.deepEqual((await calls(dialogPage, "respond_confirmation")).at(-1),
+      { id: "single", approved: true, scope: "once" });
+    await dialog.waitFor({ state: "detached" });
+    await close(dialogPage);
+    console.log("PASS " + view + " deny-by-default, queued requests, visible scope and stale prompt cleanup");
+  }
+  console.log("PASS " + contexts + " isolated browser contexts; no native actions or network requests");
+} catch (error) {
+  if (failures.length) console.error(failures);
+  throw error;
+} finally {
+  await browser.close();
+}
