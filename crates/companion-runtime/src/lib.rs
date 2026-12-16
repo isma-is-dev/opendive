@@ -15,11 +15,11 @@ mod voice_bridge;
 
 pub use companion_storage::{ActionLogEntry, MemoryEntry};
 pub use config::{
-    resolve_base_dir, CompanionConfig, ExecutionSettings, ExecutionSettingsPatch, SettingsPatch,
+    resolve_base_dir, CompanionConfig, CursorSpeed, ExecutionSettings, ExecutionSettingsPatch, SettingsPatch,
     VoiceSettings, VoiceSettingsPatch, DEFAULT_HOTKEY, VERSION,
 };
 pub use hex::HexStatus;
-pub use live::{DoctorCheck, DoctorReport, DoctorVoiceStatus, LiveStartInfo};
+pub use live::{CommandPreview, DoctorCheck, DoctorReport, DoctorVoiceStatus, LiveStartInfo};
 pub use opencode_bridge::{
     OpenCodeAccounts, OpenCodeConnectRequest, OpenCodeOAuthAttempt, OpenCodeOAuthStatus,
     OpenCodePromptInput, OpenCodeStatus,
@@ -303,7 +303,6 @@ pub struct Companion {
         PluginRegistry,
         Vec<(PathBuf, companion_plugins::PluginError)>,
     )>,
-    pub(crate) live_runs: StdMutex<HashMap<String, tokio::task::JoinHandle<()>>>,
     pub(crate) self_weak: StdMutex<Weak<Companion>>,
 }
 
@@ -512,7 +511,6 @@ impl Companion {
             voice: Mutex::new(voice_bridge::VoiceRuntime::default()),
             dictation: Mutex::new(dictation::DictationState::default()),
             plugins: RwLock::new(plugins),
-            live_runs: StdMutex::new(HashMap::new()),
             self_weak: StdMutex::new(Weak::new()),
         });
         *companion
@@ -630,8 +628,10 @@ impl Companion {
 
     pub fn update_settings(&self, patch: SettingsPatch) -> RuntimeResult<SettingsSnapshot> {
         let mut config = self.config.write().unwrap_or_else(|e| e.into_inner());
-        config.apply_patch(patch)?;
-        config.save(&self.config_path)?;
+        let mut candidate = config.clone();
+        candidate.apply_patch(patch)?;
+        candidate.save(&self.config_path)?;
+        *config = candidate;
         self.permissions.set_policy(config.policy.clone());
         *self.providers.write().unwrap_or_else(|e| e.into_inner()) =
             build_provider_runtime(&config);
@@ -1325,6 +1325,17 @@ impl Companion {
         self: &Arc<Self>,
         request: ChatSendRequest,
     ) -> RuntimeResult<ChatSendResponse> {
+        self.send_chat_scoped(request, CancellationToken::new())
+            .await
+            .map(|(response, _)| response)
+    }
+
+    /// Keep a private handle to the exact reply for voice turn cancellation.
+    async fn send_chat_scoped(
+        self: &Arc<Self>,
+        request: ChatSendRequest,
+        token: CancellationToken,
+    ) -> RuntimeResult<(ChatSendResponse, MessageId)> {
         if request.content.trim().is_empty() && request.attachments.is_empty() {
             return Err("message is empty".into());
         }
@@ -1372,26 +1383,24 @@ impl Companion {
             }
         }
         turns.push(companion_models::ChatTurn::System { content: system });
-        let mut history: Vec<ChatMessage> = existing
+        let history: Vec<_> = existing
             .messages
             .iter()
             .filter(|m| {
                 matches!(m.role, MessageRole::User | MessageRole::Assistant)
                     && !m.content.trim().is_empty()
             })
-            .cloned()
+            .rev()
+            .take(40)
             .collect();
-        if history.len() > 40 {
-            history = history.split_off(history.len() - 40);
-        }
-        for message in history {
+        for message in history.into_iter().rev() {
             match message.role {
                 MessageRole::User => turns.push(companion_models::ChatTurn::User {
-                    content: message.content,
+                    content: message.content.clone(),
                     images: Vec::new(),
                 }),
                 MessageRole::Assistant => turns.push(companion_models::ChatTurn::Assistant {
-                    content: message.content,
+                    content: message.content.clone(),
                     tool_calls: Vec::new(),
                 }),
                 _ => {}
@@ -1447,7 +1456,6 @@ impl Companion {
         )?;
 
         let generation = self.generation_counter.fetch_add(1, Ordering::SeqCst) + 1;
-        let token = CancellationToken::new();
         {
             let mut gens = self.chat_generations.lock().await;
             gens.insert(
@@ -1484,11 +1492,14 @@ impl Companion {
                 .await;
         });
 
-        Ok(ChatSendResponse {
-            session_id,
-            message_id: user_message.id,
-            generation,
-        })
+        Ok((
+            ChatSendResponse {
+                session_id,
+                message_id: user_message.id,
+                generation,
+            },
+            assistant_message.id,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1743,6 +1754,10 @@ impl Companion {
                         active: true,
                         reason,
                     });
+                    // Tray, voice, keyboard and UI stops share one cleanup path.
+                    // Close the voice gate and stop dictation even when the
+                    // foreground application is outside OpenDive.
+                    let _ = tokio::join!(this.voice_stop(), this.dictation_cancel(), this.stop_guide());
                 } else {
                     this.events.publish(CompanionEvent::EmergencyStop {
                         active: false,

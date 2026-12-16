@@ -9,7 +9,7 @@ use companion_security::match_emergency;
 use companion_voice::{
     start_capture, AsrEngine, CaptureConfig, CaptureHandle, EnergyVad, EspeakTts, HexServiceAsr,
     MacSayTts, OpenAiCompatibleAsr, OpenAiCompatibleTts, PiperTts, Playback, PlaybackOutcome,
-    StreamingTranscriber, TtsEngine, TurnOutcome, VadConfig, VadEvent, VoiceController,
+    TtsEngine, TurnOutcome, VadConfig, VadEvent, VoiceController,
     WakeWordMatcher, WhisperCliAsr, WindowsSapiTts,
 };
 use serde::{Deserialize, Serialize};
@@ -59,7 +59,6 @@ pub(crate) struct VoiceRuntime {
     pub partial: String,
     pub last_transcript: String,
     pub asr: Option<Arc<dyn AsrEngine>>,
-    pub tts: Option<Arc<dyn TtsEngine>>,
     pub playback: Arc<dyn Playback>,
     pub capture: Option<CaptureHandle>,
     pub cancel: Option<CancellationToken>,
@@ -82,7 +81,6 @@ impl Default for VoiceRuntime {
             partial: String::new(),
             last_transcript: String::new(),
             asr: None,
-            tts: None,
             playback: Arc::new(companion_voice::RodioPlayback::new()),
             capture: None,
             cancel: None,
@@ -102,6 +100,24 @@ fn env_key(var: &Option<String>) -> Option<String> {
         return None;
     }
     std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// Keep local audio and speech requests on loopback, including when a
+/// provider responds with a redirect or the system configures a proxy.
+fn speech_client(base: &str, offline: bool) -> RuntimeResult<reqwest::Client> {
+    let url = reqwest::Url::parse(base).map_err(|_| "Invalid speech endpoint")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("Speech endpoints require HTTP or HTTPS".into());
+    }
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if offline && !local {
+        return Err("Offline mode requires a local speech endpoint".into());
+    }
+    let mut client = reqwest::Client::builder();
+    if local {
+        client = client.no_proxy().redirect(reqwest::redirect::Policy::none());
+    }
+    client.build().map_err(|_| "Could not configure the speech client".into())
 }
 
 pub(crate) fn build_asr(
@@ -129,7 +145,8 @@ pub(crate) fn build_asr(
                     .ok()
                     .filter(|v| !v.is_empty())
             });
-            Ok(Arc::new(OpenAiCompatibleAsr::new(base, key, model)))
+            let client = speech_client(&base, offline)?;
+            Ok(Arc::new(OpenAiCompatibleAsr::with_client(base, key, model, client)))
         }
         "whisper_cli" => {
             let binary = settings
@@ -166,7 +183,8 @@ pub(crate) fn build_asr(
                 .clone()
                 .filter(|m| !m.trim().is_empty())
                 .or_else(crate::hex::selected_model);
-            Ok(Arc::new(HexServiceAsr::new(base, token).with_model(model)))
+            let client = speech_client(&base, offline)?;
+            Ok(Arc::new(HexServiceAsr::with_client(base, token, client).with_model(model)))
         }
         "none" => Err(
             "Speech recognition is not configured. Install Hex (auto-detected) or choose an ASR engine in Settings -> Voice."
@@ -176,7 +194,7 @@ pub(crate) fn build_asr(
     }
 }
 
-pub(crate) fn build_tts(settings: &VoiceSettings) -> RuntimeResult<Arc<dyn TtsEngine>> {
+fn build_tts(settings: &VoiceSettings, offline: bool) -> RuntimeResult<Arc<dyn TtsEngine>> {
     match settings.tts_engine.as_str() {
         "windows_sapi" => {
             if !WindowsSapiTts::available() {
@@ -192,7 +210,8 @@ pub(crate) fn build_tts(settings: &VoiceSettings) -> RuntimeResult<Arc<dyn TtsEn
             })?;
             let model = settings.tts_model.clone().unwrap_or_else(|| "tts-1".into());
             let key = env_key(&settings.tts_api_key_env);
-            Ok(Arc::new(OpenAiCompatibleTts::new(base, key, model)))
+            let client = speech_client(&base, offline)?;
+            Ok(Arc::new(OpenAiCompatibleTts::with_client(base, key, model, client)))
         }
         "say" => Ok(Arc::new(MacSayTts::new())),
         "espeak" => Ok(Arc::new(EspeakTts::new())),
@@ -294,6 +313,10 @@ impl Companion {
         mode: VoiceMode,
         language: Option<String>,
     ) -> RuntimeResult<()> {
+        let stop = self.emergency.subscribe();
+        if self.emergency.is_triggered() {
+            return Err("Unlock OpenDive before starting voice".into());
+        }
         let config = self.config();
         let offline = config.execution.profile == companion_protocol::ExecutionProfile::Offline;
         let mut voice_settings = config.voice.clone();
@@ -305,13 +328,15 @@ impl Companion {
                 return Err(err);
             }
         };
-        let tts = build_tts(&config.voice).ok();
         let wake = if config.voice.wake_word_enabled {
             Some(WakeWordMatcher::new(None))
         } else {
             None
         };
         self.voice_stop().await.ok();
+        if stop.has_changed().unwrap_or(true) {
+            return Err("Voice startup interrupted".into());
+        }
         let (tx, rx) = mpsc::channel::<Vec<f32>>(64);
         let cancel = CancellationToken::new();
         let capture = start_capture(
@@ -326,8 +351,11 @@ impl Companion {
         let gate = Arc::new(AtomicBool::new(mode == VoiceMode::HandsFree));
         {
             let mut v = self.voice.lock().await;
-            v.asr = Some(asr);
-            v.tts = tts;
+            if stop.has_changed().unwrap_or(true) {
+                cancel.cancel();
+                return Err("Voice startup interrupted".into());
+            }
+            v.asr = Some(asr.clone());
             v.mode = Some(mode);
             v.active = true;
             v.state = VoiceState::Listening;
@@ -365,6 +393,7 @@ impl Companion {
                 cancel,
                 gate,
                 voice_settings,
+                asr,
             )
             .await;
         });
@@ -407,19 +436,25 @@ impl Companion {
     /// Stable conversation session for continuous voice interactions, so
     /// follow-up utterances ("mejor LinkedIn", "no, en verde") stay in the
     /// same DesktopInteractionSession instead of spawning a new chat each time.
-    pub(crate) async fn voice_live_session_id(&self) -> Option<String> {
-        let existing = { self.voice.lock().await.voice_session_id.clone() };
-        if let Some(id) = existing {
-            if self.get_session(&id).ok().flatten().is_some() {
-                return Some(id);
+    async fn voice_live_session_id(&self) -> RuntimeResult<String> {
+        let ephemeral = self.config().execution.ephemeral_by_default;
+        let mut voice = self.voice.lock().await;
+        if let Some(id) = &voice.voice_session_id {
+            let exists = if ephemeral {
+                self.ephemeral_sessions
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(id)
+            } else {
+                self.storage.session_exists(id)?
+            };
+            if exists {
+                return Ok(id.clone());
             }
         }
-        let summary = self.create_session(Some("Voice"), false, None).ok()?;
-        let mut v = self.voice.lock().await;
-        if v.voice_session_id.is_none() {
-            v.voice_session_id = Some(summary.id.clone());
-        }
-        Some(v.voice_session_id.clone().unwrap_or(summary.id))
+        let summary = self.create_session(Some("Voice"), ephemeral, None)?;
+        voice.voice_session_id = Some(summary.id.clone());
+        Ok(summary.id)
     }
 
     pub async fn voice_push(&self, pressed: bool) -> RuntimeResult<()> {
@@ -471,16 +506,13 @@ impl Companion {
 
     /// Cancel any ongoing speech playback (barge-in or emergency stop).
     pub(crate) async fn cancel_speaking(&self) {
-        let token = {
-            let mut v = self.voice.lock().await;
-            let t = v.speak_cancel.take();
-            if v.speaking {
-                v.speaking = false;
-            }
-            t
-        };
-        if let Some(token) = token {
+        let mut v = self.voice.lock().await;
+        if let Some(token) = v.speak_cancel.take() {
             token.cancel();
+        }
+        v.speaking = false;
+        if v.state == VoiceState::Speaking {
+            v.state = if v.active { VoiceState::Listening } else { VoiceState::Idle };
         }
     }
 
@@ -490,26 +522,20 @@ impl Companion {
             return Ok(());
         }
         let config = self.config();
-        let tts = {
-            let v = self.voice.lock().await;
-            v.tts.clone()
-        };
-        let tts = match tts {
-            Some(t) => t,
-            None => build_tts(&config.voice)?,
-        };
-        let playback = {
-            let v = self.voice.lock().await;
-            v.playback.clone()
-        };
-        self.cancel_speaking().await;
+        let tts = build_tts(&config.voice, config.execution.profile.forbids_remote_inference())?;
         let token = CancellationToken::new();
-        {
+        let playback = {
             let mut v = self.voice.lock().await;
-            v.speak_cancel = Some(token.clone());
+            if self.emergency.is_triggered() {
+                return Ok(());
+            }
+            if let Some(previous) = v.speak_cancel.replace(token.clone()) {
+                previous.cancel();
+            }
             v.speaking = true;
             v.state = VoiceState::Speaking;
-        }
+            v.playback.clone()
+        };
         self.events.publish_voice(VoiceEvent::SpeakingStarted {
             text: trimmed.clone(),
         });
@@ -528,6 +554,10 @@ impl Companion {
         .await;
         {
             let mut v = self.voice.lock().await;
+            // Another turn may own the playback state by now.
+            if token.is_cancelled() {
+                return Ok(());
+            }
             v.speaking = false;
             v.speak_cancel = None;
             if v.active {
@@ -605,119 +635,188 @@ impl Companion {
                 phrase: phrase.to_string(),
             });
         }
-        match self.run_voice_chat(trimmed).await? {
+        match self.run_voice_chat(trimmed, &CancellationToken::new(), false).await? {
             Some(reply) => Ok(VoiceTurnResult::Reply { text: reply }),
             None => Ok(VoiceTurnResult::Empty),
         }
     }
 
-    async fn run_voice_chat(self: &Arc<Self>, text: &str) -> RuntimeResult<Option<String>> {
-        let session_id = {
-            let v = self.voice.lock().await;
-            v.voice_session_id.clone()
-        };
-        let session_id = match session_id {
-            Some(id) => id,
-            None => {
-                let summary = self.create_session(Some("Voice"), false, None)?;
-                let mut v = self.voice.lock().await;
-                v.voice_session_id = Some(summary.id.clone());
-                summary.id
-            }
-        };
+    async fn run_voice_chat(
+        self: &Arc<Self>,
+        text: &str,
+        turn: &CancellationToken,
+        live_only: bool,
+    ) -> RuntimeResult<Option<String>> {
+        let session_id = self.voice_live_session_id().await?;
+        // Subscribe first. A local command can finish before start_live returns.
         let mut rx = self.events.subscribe();
-        // Spoken action requests ("abre infojobs", "metete en infojobs",
-        // "lee la pantalla"...) run through the same desktop agent as the main
-        // assistant instead of producing a chat reply that refuses to act.
-        {
-            // Unified voice path: every utterance is offered to the desktop
-            // agent first (deterministic intents or the tool-calling planner),
-            // so questions and actions both work; if no tool-capable model is
-            // available we fall back to plain streaming chat below.
-            if let Ok(info) = self
-                .start_live(Some(session_id.clone()), text.to_string())
-                .await
-            {
+        if self.emergency.is_triggered() || turn.is_cancelled() {
+            return Ok(None);
+        }
+        let start = tokio::select! {
+            biased;
+            _ = turn.cancelled() => return Ok(None),
+            result = self.start_live(Some(session_id.clone()), text.to_string()) => result,
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+        match start {
+            Ok(info) => {
                 let task_id = info.task.id;
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
                 loop {
-                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        self.events.publish_voice(VoiceEvent::Error {
-                            message: "timed out waiting for desktop task".into(),
-                        });
-                        return Ok(None);
-                    }
-                    match tokio::time::timeout(remaining, rx.recv()).await {
-                        Err(_) => continue,
-                        Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
-                        Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
-                            return Ok(None)
+                    tokio::select! {
+                        biased;
+                        _ = turn.cancelled() => {
+                            let _ = self.cancel_live_task(&task_id).await;
+                            return Ok(None);
                         }
-                        Ok(Ok(envelope)) => match envelope.event {
-                            CompanionEvent::TaskFinished {
-                                task_id: finished,
-                                summary,
-                                ..
-                            } if finished == task_id => return Ok(Some(summary)),
-                            CompanionEvent::EmergencyStop { active: true, .. } => return Ok(None),
-                            _ => {}
-                        },
+                        _ = tokio::time::sleep_until(deadline) => {
+                            let _ = self.cancel_live_task(&task_id).await;
+                            return Err("timed out waiting for desktop task".into());
+                        }
+                        result = rx.recv() => match result {
+                            Ok(envelope) => match envelope.event {
+                                CompanionEvent::TaskFinished { task_id: id, summary, .. }
+                                    if id == task_id => return Ok(Some(summary)),
+                                CompanionEvent::TaskStateChanged { task_id: id, state, .. }
+                                    if id == task_id && matches!(state,
+                                        companion_protocol::TaskState::Cancelled |
+                                        companion_protocol::TaskState::Interrupted
+                                    ) => return Ok(None),
+                                CompanionEvent::EmergencyStop { active: true, .. } => return Ok(None),
+                                _ => {}
+                            },
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(_) => {
+                                let _ = self.cancel_live_task(&task_id).await;
+                                return Ok(None);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) if live_only || !Self::allows_chat_fallback(text) => return Err(err),
+            Err(_) => {}
+        }
+
+        // A superseded chat response must never satisfy the next voice turn,
+        // even when both belong to the same conversation.
+        if self.emergency.is_triggered() || turn.is_cancelled() {
+            return Ok(None);
+        }
+        let chat = turn.child_token();
+        let (response, assistant_id) = self.send_chat_scoped(
+            ChatSendRequest {
+                session_id: Some(session_id),
+                content: text.to_string(),
+                attachments: Vec::new(),
+                model: None,
+                ephemeral: self.config().execution.ephemeral_by_default,
+            },
+            chat.clone(),
+        ).await?;
+        loop {
+            tokio::select! {
+                biased;
+                _ = chat.cancelled() => return Ok(None),
+                _ = tokio::time::sleep_until(deadline) => {
+                    chat.cancel();
+                    return Err("timed out waiting for reply".into());
+                }
+                result = rx.recv() => match result {
+                    Ok(envelope) => match envelope.event {
+                        CompanionEvent::MessageCompleted { message_id, content, .. }
+                            if message_id == assistant_id => return Ok(Some(content)),
+                        CompanionEvent::MessageFailed { message_id, error, .. }
+                            if message_id == assistant_id => return Err(error.into()),
+                        CompanionEvent::GenerationCancelled { generation, .. }
+                            if generation == response.generation => return Ok(None),
+                        CompanionEvent::EmergencyStop { active: true, .. } => {
+                            chat.cancel();
+                            return Ok(None);
+                        }
+                        _ => {}
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => {
+                        chat.cancel();
+                        return Ok(None);
                     }
                 }
             }
         }
-        let response = self
-            .send_chat(ChatSendRequest {
-                session_id: Some(session_id.clone()),
-                content: text.to_string(),
-                attachments: Vec::new(),
-                model: None,
-                ephemeral: false,
-            })
-            .await?;
-        let _ = response;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
-        loop {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                self.events.publish_voice(VoiceEvent::Error {
-                    message: "timed out waiting for reply".into(),
-                });
-                return Ok(None);
-            }
-            match tokio::time::timeout(remaining, rx.recv()).await {
-                Err(_) => continue,
-                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
-                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => return Ok(None),
-                Ok(Ok(envelope)) => match envelope.event {
-                    CompanionEvent::MessageCompleted {
-                        session_id: sid,
-                        content,
-                        ..
-                    } if sid == session_id => {
-                        return Ok(Some(content));
-                    }
-                    CompanionEvent::MessageFailed {
-                        session_id: sid,
-                        error,
-                        ..
-                    } if sid == session_id => {
-                        self.events
-                            .publish_voice(VoiceEvent::Error { message: error });
-                        return Ok(None);
-                    }
-                    CompanionEvent::GenerationCancelled {
-                        session_id: sid, ..
-                    } if sid == session_id => {
-                        return Ok(None);
-                    }
-                    CompanionEvent::EmergencyStop { active: true, .. } => return Ok(None),
-                    _ => {}
-                },
-            }
+    }
+}
+
+// Keep the same 300 ms tail in both the early and final decode. A
+// continuation, even below the usual speech threshold, invalidates the job.
+// Dropping the receiver cancels the HTTP future without blocking capture.
+type LocalDecode = tokio::sync::oneshot::Receiver<companion_voice::Transcript>;
+
+#[derive(Default)]
+struct QuietTail {
+    samples: usize,
+    decode: Option<LocalDecode>,
+}
+
+impl QuietTail {
+    const PAD: usize = 16_000 * 300 / 1000;
+
+    fn observe(&mut self, frame: &[f32], vad: &EnergyVad, ended: bool) {
+        let quiet_db = (vad.noise_floor_db() + 6.0).clamp(-68.0, -50.0);
+        if (ended || vad.silence_ms() > 0)
+            && companion_voice::rms(frame) <= 10.0_f32.powf(quiet_db / 20.0)
+        {
+            self.samples += frame.len();
+        } else {
+            *self = Self::default();
         }
     }
+
+    fn audio_len(&self, len: usize) -> usize {
+        len.saturating_sub(self.samples.saturating_sub(Self::PAD))
+    }
+
+    fn prepare(&mut self, asr: Arc<dyn AsrEngine>, segment: &[f32], language: &str) {
+        let audio = segment[..self.audio_len(segment.len())].to_vec();
+        let options = AsrOptions {
+            language: Some(language.to_string()).filter(|s| !s.trim().is_empty()),
+            partial: false,
+        };
+        let (mut tx, rx) = tokio::sync::oneshot::channel();
+        self.decode = Some(rx);
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                biased;
+                _ = tx.closed() => return,
+                _ = tokio::time::sleep(Duration::from_secs(8)) => return,
+                result = asr.transcribe(&audio, 16_000, &options) => result,
+            };
+            if let Ok(transcript) = result {
+                let _ = tx.send(transcript);
+            }
+        });
+    }
+
+    fn finish(&mut self, segment: &mut Vec<f32>) -> Option<LocalDecode> {
+        segment.truncate(self.audio_len(segment.len()));
+        std::mem::take(self).decode
+    }
+}
+
+async fn decode_turn(
+    controller: &VoiceController,
+    prepared: Option<LocalDecode>,
+    segment: &[f32],
+    sample_rate: u32,
+    options: &AsrOptions,
+    emergency: &companion_security::EmergencyStop,
+) -> Result<TurnOutcome, companion_voice::VoiceError> {
+    if let Some(prepared) = prepared {
+        if let Ok(transcript) = prepared.await {
+            return Ok(controller.classify_transcript(transcript, emergency));
+        }
+    }
+    controller.transcribe_segment(segment, sample_rate, options, emergency).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -730,115 +829,221 @@ async fn voice_capture_loop(
     cancel: CancellationToken,
     gate: Arc<AtomicBool>,
     settings: VoiceSettings,
+    session_asr: Arc<dyn AsrEngine>,
 ) {
-    let mut vad = EnergyVad::new(VadConfig::default());
+    let config = VadConfig {
+        speech_start_ms: 80,
+        hangover_ms: settings.end_silence_ms.clamp(500, 2200),
+        max_speech_ms: 60_000,
+        ..VadConfig::default()
+    };
+    let mut vad = EnergyVad::new(config);
+    // Keep 320 ms of mono PCM, including the frames used to confirm onset.
+    const PRE_ROLL: usize = 16_000 * 320 / 1000;
+    let mut lead = std::collections::VecDeque::with_capacity(PRE_ROLL);
+    let mut partial: Option<tokio::task::JoinHandle<()>> = None;
+    let mut tail = QuietTail::default();
+    let mut next_preview = 0;
+    let mut overflow = false;
+    let preview_interval = settings.partial_interval_ms.clamp(1000, 5000) as usize * 16;
+    // Bind speculative audio to the engine configured for this exact
+    // capture session, even if the user restarts voice with a new endpoint.
+    let preview_asr = (settings.asr_engine == "hex" && settings.asr_base_url.is_none())
+        .then_some(session_asr);
     let mut segment: Vec<f32> = Vec::new();
     let mut speech_active = false;
     let mut level_counter: u32 = 0;
     // Cancellation token of the turn currently being transcribed/answered.
     // A new user utterance cancels it so continuous mode stays interruptible.
     let mut current_turn: Option<CancellationToken> = None;
+    let mut question_at_onset: Option<String> = None;
 
     loop {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
             frame = rx.recv() => {
-                let Some(frame) = frame else { break };
+                let Some(packet) = frame else { break };
                 level_counter += 1;
                 if level_counter >= 2 {
                     level_counter = 0;
-                    let level = companion_voice::rms(&frame);
+                    let level = companion_voice::rms(&packet);
                     events.publish_voice(VoiceEvent::AudioLevel { rms: level, peak: level.min(1.0) });
                 }
                 if !gate.load(Ordering::SeqCst) {
+                    lead.clear();
+                    vad = EnergyVad::new(config);
+                    overflow = false;
+                    if let Some(job) = partial.take() { job.abort(); }
                     if speech_active {
                         speech_active = false;
+                        let prepared = tail.finish(&mut segment);
                         let finished = std::mem::take(&mut segment);
                         if finished.len() >= 1600 {
                             if let Some(companion) = &companion {
-                                spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn);
+                                spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn, question_at_onset.take(), prepared);
                             }
                         }
                     }
                     continue;
                 }
-                let frame_events = vad.push_frame(&frame);
-                let mut started = false;
-                let mut ended = false;
-                for ev in frame_events {
-                    match ev {
-                        VadEvent::SpeechStart => started = true,
-                        VadEvent::SpeechEnd { .. } => ended = true,
+                // Driver callbacks are not a speech clock. Analyze at most
+                // 10 ms at once so one pop in a large packet cannot count
+                // as an entire voice onset or obscure a pause.
+                for frame in packet.chunks(160) {
+                    if cancel.is_cancelled() { break; }
+                    if !speech_active && !overflow {
+                        lead.extend(frame.iter().copied());
+                        lead.drain(..lead.len().saturating_sub(PRE_ROLL));
                     }
-                }
-                if started {
-                    speech_active = true;
-                    segment.clear();
-                    segment.extend_from_slice(&frame);
-                    // The user started speaking: take control immediately.
-                    // Cancel any previous voice turn and, if the assistant is
-                    // thinking/transcribing/speaking, cancel it (barge-in) and
-                    // steer to the new utterance. Capture keeps running so the
-                    // always-listening mode never blocks on a reply.
-                    if let Some(turn) = current_turn.take() {
-                        turn.cancel();
-                    }
-                    if let Some(companion) = &companion {
-                        let (was_speaking, was_thinking, speaking_token) = {
-                            let mut v = companion.voice.lock().await;
-                            let was_speaking = v.speaking;
-                            let was_thinking = matches!(v.state, VoiceState::Transcribing | VoiceState::Thinking);
-                            v.state = VoiceState::Capturing;
-                            let token = if v.speaking { v.speak_cancel.take() } else { None };
-                            (was_speaking, was_thinking, token)
-                        };
-                        if let Some(token) = speaking_token {
-                            token.cancel();
-                        }
-                        if was_thinking {
-                            // A new spoken instruction supersedes the in-flight reply.
-                            companion.cancel_all_chat_generations().await;
-                        }
-                        if was_speaking || was_thinking {
-                            events.publish_voice(VoiceEvent::SpeechInterrupted {
-                                reason: if was_speaking {
-                                    "barge-in: user started speaking".into()
-                                } else {
-                                    "interrupted by user speech".into()
-                                },
-                            });
-                        }
-                        let (mode_current, state_owner) = {
-                            let v = companion.voice.lock().await;
-                            (v.mode.unwrap_or(mode), v.active)
-                        };
-                        if state_owner {
-                            events.publish_voice(VoiceEvent::StateChanged {
-                                state: VoiceState::Capturing,
-                                mode: mode_current,
-                            });
+                    let frame_events = vad.push_frame(frame);
+                    let mut started = false;
+                    let mut ended = false;
+                    for ev in frame_events {
+                        match ev {
+                            VadEvent::SpeechStart => started = true,
+                            VadEvent::SpeechEnd { .. } => ended = true,
                         }
                     }
-                    events.publish_voice(VoiceEvent::SpeechStarted);
-                } else if speech_active {
-                    segment.extend_from_slice(&frame);
-                }
-                if ended && speech_active {
-                    speech_active = false;
-                    let finished = std::mem::take(&mut segment);
-                    if finished.len() >= 1600 {
-                        events.publish_voice(VoiceEvent::EndOfTurn);
+                    // SpeechEnd + SpeechStart in one frame is the VAD length
+                    // limit. Never dispatch a clipped command or its trailing half.
+                    if (started && ended) || segment.len() > 16_000 * 90 {
+                        if let Some(job) = partial.take() { job.abort(); }
+                        tail = QuietTail::default();
+                        overflow = true;
+                        speech_active = false;
+                        segment.clear();
+                        events.publish_voice(VoiceEvent::Error {
+                            message: "Voice command too long. Please repeat a shorter command.".into(),
+                        });
+                    }
+                    if overflow {
+                        if ended && !started {
+                            overflow = false;
+                            events.publish_voice(VoiceEvent::StateChanged { state: VoiceState::Listening, mode });
+                        }
+                        continue;
+                    }
+                    if started {
+                        speech_active = true;
+                        segment.clear();
+                        segment.extend(lead.drain(..));
+                        next_preview = segment.len() + 16_000 * 550 / 1000;
+                        // The user started speaking: take control immediately.
+                        // Cancel any previous voice turn and, if the assistant is
+                        // thinking/transcribing/speaking, cancel it (barge-in) and
+                        // steer to the new utterance. Capture keeps running so the
+                        // always-listening mode never blocks on a reply.
+                        question_at_onset = companion.as_ref().and_then(|owner| owner.pending_question_id());
+                        if question_at_onset.is_none() {
+                            if let Some(turn) = current_turn.take() {
+                                turn.cancel();
+                            }
+                        }
                         if let Some(companion) = &companion {
-                            spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn);
+                            let (was_speaking, was_thinking) = {
+                                let mut v = companion.voice.lock().await;
+                                let was_speaking = v.speaking;
+                                let was_thinking = matches!(v.state, VoiceState::Transcribing | VoiceState::Thinking);
+                                v.state = VoiceState::Capturing;
+                                v.speaking = false;
+                                if let Some(token) = v.speak_cancel.take() {
+                                    token.cancel();
+                                }
+                                (was_speaking, was_thinking)
+                            };
+                            if was_speaking || (was_thinking && question_at_onset.is_none()) {
+                                events.publish_voice(VoiceEvent::SpeechInterrupted {
+                                    reason: if was_speaking {
+                                        "barge-in: user started speaking".into()
+                                    } else {
+                                        "interrupted by user speech".into()
+                                    },
+                                });
+                            }
+                            let (mode_current, state_owner) = {
+                                let v = companion.voice.lock().await;
+                                (v.mode.unwrap_or(mode), v.active)
+                            };
+                            if state_owner {
+                                events.publish_voice(VoiceEvent::StateChanged {
+                                    state: VoiceState::Capturing,
+                                    mode: mode_current,
+                                });
+                            }
+                        }
+                        events.publish_voice(VoiceEvent::SpeechStarted);
+                    } else if speech_active {
+                        segment.extend_from_slice(frame);
+                    }
+                    if let Some(asr) = preview_asr.as_ref().filter(|_| speech_active) {
+                        tail.observe(frame, &vad, ended);
+                        // Never queue a second decode behind an unfinished preview.
+                        // A long or noisy utterance still uses the normal final path.
+                        if !ended && tail.samples >= QuietTail::PAD && tail.decode.is_none()
+                            && segment.len() <= 16_000 * 12
+                            && partial.as_ref().is_none_or(|job| job.is_finished())
+                        {
+                            tail.prepare(asr.clone(), &segment, &settings.language);
+                        }
+                    }
+                    // Preview on the local service while speaking. Never queue
+                    // partials behind a slow decoder or execute an interim command.
+                    if speech_active && !ended && segment.len() >= next_preview
+                        && segment.len() <= 16_000 * 12 && vad.silence_ms() < 150
+                        && partial.as_ref().is_none_or(|job| job.is_finished())
+                    {
+                        if let Some(asr) = preview_asr.clone() {
+                            next_preview = segment.len() + preview_interval;
+                            let audio = segment.clone();
+                            let bus = events.clone();
+                            let stop = emergency.clone();
+                            let cancelled = cancel.clone();
+                            let opts = AsrOptions { language: Some(settings.language.clone()), partial: true };
+                            partial = Some(tokio::spawn(async move {
+                                let start = std::time::Instant::now();
+                                if let Ok(result) = asr.transcribe(&audio, 16000, &opts).await {
+                                    if cancelled.is_cancelled() { return; }
+                                    let text = result.text.trim();
+                                    if let Some(phrase) = match_emergency(text) {
+                                        stop.trigger(format!("voice: {phrase}"));
+                                        bus.publish_voice(VoiceEvent::EmergencyCommand {
+                                            phrase: phrase.into(), raw_text: text.into(),
+                                        });
+                                    } else if !text.is_empty() {
+                                        bus.publish_voice(VoiceEvent::PartialTranscript {
+                                            text: text.into(), latency_ms: start.elapsed().as_millis() as u64,
+                                        });
+                                    }
+                                }
+                            }));
+                        }
+                    }
+                    if ended && speech_active {
+                        if let Some(job) = partial.take() { job.abort(); }
+                        // Keep a short tail for unvoiced consonants, not the
+                        // entire end-of-turn wait, in the final ASR request.
+                        let prepared = if preview_asr.is_some() {
+                            tail.finish(&mut segment)
+                        } else {
+                            let trim = config.hangover_ms.saturating_sub(300) as usize * 16;
+                            segment.truncate(segment.len().saturating_sub(trim));
+                            None
+                        };
+                        speech_active = false;
+                        let finished = std::mem::take(&mut segment);
+                        if finished.len() >= 1600 {
+                            events.publish_voice(VoiceEvent::EndOfTurn);
+                            if let Some(companion) = &companion {
+                                spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn, question_at_onset.take(), prepared);
+                            }
                         }
                     }
                 }
             }
         }
     }
-    let _ = mode;
-    let _ = companion;
+    if let Some(job) = partial { job.abort(); }
 }
 
 /// Run transcription + reply for one speech segment in the background so the
@@ -853,8 +1058,54 @@ fn spawn_voice_segment(
     sample_rate: u32,
     cancel: &CancellationToken,
     current_turn: &mut Option<CancellationToken>,
+    question_id: Option<String>,
+    prepared: Option<LocalDecode>,
 ) {
-    let turn_cancel = CancellationToken::new();
+    if let Some(id) = question_id {
+        // This is a reply to the existing task. Never reclassify late audio
+        // as a new desktop command or as the answer to a later question.
+        let owner = companion.clone();
+        let language = settings.language.clone();
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            let asr = {
+                let mut voice = owner.voice.lock().await;
+                if cancel.is_cancelled() || !voice.active {
+                    return;
+                }
+                voice.state = VoiceState::Listening;
+                owner.events.publish_voice(VoiceEvent::StateChanged {
+                    state: voice.state,
+                    mode: voice.mode.unwrap_or(VoiceMode::HandsFree),
+                });
+                voice.asr.clone()
+            };
+            if owner.pending_question_id().as_ref() != Some(&id) {
+                return;
+            }
+            let Some(asr) = asr else { return };
+            let options = AsrOptions { language: Some(language), partial: false };
+            let controller = VoiceController::new(asr, None);
+            let result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                res = decode_turn(&controller, prepared, &segment, sample_rate, &options, &owner.emergency) => res,
+            };
+            if cancel.is_cancelled() { return; }
+            match result {
+                Ok(TurnOutcome::UserUtterance { text, .. }) if !owner.emergency.is_triggered() => {
+                    let _ = owner.answer_question_by_id(&id, text);
+                }
+                Ok(TurnOutcome::Emergency { phrase, raw_text }) => {
+                    owner.events.publish_voice(VoiceEvent::EmergencyCommand { phrase, raw_text });
+                }
+                Err(err) => owner.events.publish_voice(VoiceEvent::Error { message: err.to_string() }),
+                _ => {}
+            }
+        });
+        return;
+    }
+    let turn_cancel = cancel.child_token();
     *current_turn = Some(turn_cancel.clone());
     let companion = companion.clone();
     let events = events.clone();
@@ -871,6 +1122,7 @@ fn spawn_voice_segment(
             sample_rate,
             &cancel,
             &turn_cancel,
+            prepared,
         )
         .await;
     });
@@ -886,6 +1138,7 @@ async fn handle_voice_segment(
     sample_rate: u32,
     cancel: &CancellationToken,
     turn_cancel: &CancellationToken,
+    prepared: Option<LocalDecode>,
 ) {
     if cancel.is_cancelled() || turn_cancel.is_cancelled() {
         return;
@@ -904,37 +1157,16 @@ async fn handle_voice_segment(
     }
     let options = AsrOptions {
         language: Some(settings.language.clone()).filter(|s| !s.trim().is_empty()),
-        partial: true,
+        partial: false,
     };
-    let chunk_size = (sample_rate as usize / 10).max(160); // 100 ms chunks for partials
-    let chunks: Vec<Vec<f32>> = segment.chunks(chunk_size).map(|c| c.to_vec()).collect();
-    let chunk_count = chunks.len();
-
-    // Use the controller for a clean single-shot path when there is only one
-    // chunk, otherwise stream partials through the transcriber.
-    let outcome = if chunk_count <= 1 || cancel.is_cancelled() {
-        let controller = VoiceController::new(asr.clone(), None);
-        controller
-            .transcribe_segment(&segment, sample_rate, &options, emergency)
-            .await
-    } else {
-        let transcriber =
-            StreamingTranscriber::new(asr.clone(), settings.partial_interval_ms.max(100));
-        let events_partial = events.clone();
-        transcriber
-            .transcribe_streaming(
-                chunks,
-                sample_rate,
-                &options,
-                move |partial| {
-                    events_partial.publish_voice(VoiceEvent::PartialTranscript {
-                        text: partial.to_string(),
-                        latency_ms: 0,
-                    });
-                },
-                emergency,
-            )
-            .await
+    // Capture has ended. Decode once, without replaying every 100 ms
+    // chunk through the batch recognizer as a sequence of prefixes.
+    let controller = VoiceController::new(asr, None);
+    let outcome = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return,
+        _ = turn_cancel.cancelled() => return,
+        result = decode_turn(&controller, prepared, &segment, sample_rate, &options, emergency) => result,
     };
 
     if cancel.is_cancelled() || turn_cancel.is_cancelled() {
@@ -1025,26 +1257,18 @@ async fn handle_voice_segment(
                     let _ = companion.voice_stop().await;
                     return;
                 }
-                // A newer spoken instruction supersedes any still-running work.
-                companion.cancel_all_chat_generations().await;
-                let live_commands = companion.voice.lock().await.live_commands;
-                if live_commands {
-                    // Minimal companion mode: talk to the desktop, not a chat,
-                    // preserving the same interaction session across utterances.
-                    let _ = companion.cancel_live().await;
-                    let session_id = companion.voice_live_session_id().await;
-                    if let Err(err) = companion.start_live(session_id, utterance).await {
-                        events.publish_voice(VoiceEvent::Error {
-                            message: err.to_string(),
-                        });
+                let live_only = companion.voice.lock().await.live_commands;
+                let reply = companion.run_voice_chat(&utterance, turn_cancel, live_only).await;
+                if !turn_cancel.is_cancelled() && !cancel.is_cancelled() {
+                    if let Err(err) = reply {
+                        events.publish_voice(VoiceEvent::Error { message: err.to_string() });
                     }
-                } else if let Err(err) = companion.run_voice_chat(&utterance).await {
-                    events.publish_voice(VoiceEvent::Error {
-                        message: err.to_string(),
-                    });
                 }
             }
             let mut v = companion.voice.lock().await;
+            if cancel.is_cancelled() || turn_cancel.is_cancelled() {
+                return;
+            }
             if v.active && !v.speaking {
                 v.state = VoiceState::Listening;
                 let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
@@ -1096,6 +1320,7 @@ mod tests {
             16000,
             &CancellationToken::new(),
             &turn_cancel,
+            None,
         )
         .await;
         // The deterministic Live intent opens Notepad; no chat model is used.

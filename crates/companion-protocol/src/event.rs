@@ -132,6 +132,11 @@ pub enum CompanionEvent {
     AgentCursor {
         active: bool,
         #[serde(default)]
+        task_id: Option<TaskId>,
+        /// Available travel time before input. Zero for observation and focus updates.
+        #[serde(default)]
+        pacing_ms: u64,
+        #[serde(default)]
         kind: String,
         #[serde(default)]
         label: String,

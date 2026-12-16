@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  ActionLogPage, AppSnapshot, ChatSendResult, CompanionEventEnvelope, DoctorReport,
+  ActionLogPage, AppSnapshot, ChatSendResult, CommandPreview, CompanionEventEnvelope, DoctorReport,
   GuideActivation, GuideSession, GuideStartResult, LiveStartResult, ModelInfo, OpenCodeAccounts,
   OpenCodeAgent, OpenCodeConnectRequest, OpenCodeMessage, OpenCodeModel, OpenCodeOAuthAttempt,
   OpenCodeOAuthStatus, OpenCodeProviders, OpenCodePromptRequest, OpenCodeSession, OpenCodeStatus,
@@ -87,8 +87,11 @@ export const api = {
   respondConfirmation: (id: string, approved: boolean, scope?: "once" | "session" | "always") =>
     call<void>("respond_confirmation", { id, approved, scope: scope ?? null }),
   // Live / guide
-  startLive: (objective: string, sessionId?: string | null) => call<LiveStartResult>("start_live", { objective, sessionId: sessionId ?? null }),
-  cancelLive: () => call<void>("cancel_live"),
+  allowsChatFallback: (objective: string) => call<boolean>("allows_chat_fallback", { objective }),
+  previewCommand: (objective: string) => call<CommandPreview | null>("preview_command", { objective }),
+  needsDesktopFocus: (objective: string) => call<boolean>("needs_desktop_focus", { objective }),
+  startLive: (objective: string, sessionId?: string | null, directOnly = false) => call<LiveStartResult>("start_live", { objective, sessionId: sessionId ?? null, directOnly }),
+  cancelLive: (taskId?: string) => call<void>("cancel_live", { taskId: taskId ?? null }),
   startGuide: (instruction: string) => call<GuideStartResult>("start_guide", { instruction }),
   stopGuide: () => call<void>("stop_guide"),
   advanceGuide: () => call<boolean>("advance_guide"),
@@ -105,7 +108,7 @@ export const api = {
   dictationCancel: () => call<void>("dictation_cancel"),
   getLastAgentCursor: () => call<Record<string, unknown> | null>("get_last_agent_cursor"),
   getLastAgentQuestion: () => call<Record<string, unknown> | null>("get_last_agent_question"),
-  answerLiveQuestion: (text: string) => call<void>("answer_live_question", { text }),
+  answerLiveQuestion: (questionId: string, text: string) => call<void>("answer_live_question", { questionId, text }),
   // OpenCode
   opencodeStatus: () => call<OpenCodeStatus>("opencode_status"),
   opencodeConnect: (request: OpenCodeConnectRequest) => call<OpenCodeStatus>("opencode_connect", { request }),

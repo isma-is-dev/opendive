@@ -27,6 +27,22 @@ accessibility semantics on Windows.
 - **Specific confirmations** with clear, plain-language consequences, and a
   "Deny" that is always the default/safe focus.
 
+## Following Live actions
+
+![OpenDive pointer](../../apps/desktop/src/agent-pointer.svg)
+
+Settings → Accessibility → Live cursor speed applies to the next task. Fast
+allows 40 ms before a modifying action, Balanced allows 120 ms for direct
+commands and 160 ms for planned actions, and Deliberate allows 400 ms.
+These are configured pauses. Actual latency also depends on the system,
+the model and the application. Read-only actions skip the pause.
+
+The pointer marks the target and a short caption follows it. A check or
+exclamation mark reports the action result. When there is no target, only
+the caption appears. Reduced motion keeps the labels and skips pointer
+travel and click animation. Windows visual alignment and timing still need
+on-device verification.
+
 ## Keyboard shortcuts (desktop)
 
 | Shortcut | Action |

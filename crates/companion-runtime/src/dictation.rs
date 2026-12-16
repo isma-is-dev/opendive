@@ -51,6 +51,10 @@ impl Companion {
     /// Start dictation through Hex. Launches an installed Hex in the
     /// background if it isn't running and waits for its local API.
     pub async fn dictation_start_scoped(self: &Arc<Self>, scope: &str) -> RuntimeResult<()> {
+        let stop = self.emergency.subscribe();
+        if self.emergency.is_triggered() {
+            return Err("Unlock OpenDive before starting dictation".into());
+        }
         let _ = self.dictation_cancel().await;
         let mut endpoint = hex::discover_endpoint();
         if endpoint.is_none() {
@@ -85,6 +89,9 @@ impl Companion {
         let mut capture = None;
         let mut last_err = String::new();
         for attempt in 0..8 {
+            if stop.has_changed().unwrap_or(true) {
+                return Err("Dictation startup interrupted".into());
+            }
             match hex::start_capture(&endpoint, "OpenDive").await {
                 Ok(found) => {
                     capture = Some(found);
@@ -164,6 +171,12 @@ impl Companion {
         });
         {
             let mut state = self.dictation.lock().await;
+            if stop.has_changed().unwrap_or(true) {
+                drop(state);
+                cancel.cancel();
+                hex::cancel_capture(&endpoint, &capture).await;
+                return Err("Dictation startup interrupted".into());
+            }
             state.active = true;
             state.scope = scope_owned.clone();
             state.capture = Some(capture);
@@ -318,32 +331,34 @@ impl Companion {
             *pending = Some((question_id.clone(), answer_tx));
         }
         let mut events_rx = self.events.subscribe();
-        self.publish_question(true, &question_id, &question, (x, y), None, None);
-        if let Err(err) = self.dictation_start_scoped("question").await {
-            self.clear_pending_question(&question_id);
-            let message = err.to_string();
-            self.publish_question(
-                false,
-                &question_id,
-                &question,
-                (x, y),
-                None,
-                Some(message.clone()),
-            );
-            return Err(
-                format!("voice answer unavailable ({message}). Type the answer instead.").into(),
-            );
-        }
+        // Keep the existing microphone and VAD when the user is already
+        // speaking to Live. A second Hex capture would compete for audio.
+        let hands_free = {
+            let voice = self.voice.lock().await;
+            voice.active && voice.mode == Some(companion_protocol::VoiceMode::HandsFree)
+        };
+        let mut hex_active = false;
+        let mut starting = !hands_free
+            && !cancel.is_cancelled()
+            && !self.emergency().is_triggered()
+            && !self.dictation.lock().await.active;
+        let open = self.dictation_start_scoped("question");
+        tokio::pin!(open);
+        let unavailable = (!hands_free).then(|| "Type an answer".into());
+        self.publish_question(true, &question_id, &question, (x, y), None, unavailable);
         let started = Instant::now();
-        // Hex capture API never auto-ends on a pause, and partials are optional
-        // (GPU streaming only). For short spoken answers we listen for a fixed
-        // short window, finishing earlier when partials go quiet.
-        let answer_window = Duration::from_secs(6);
+        let mut recording_since = started;
+        let mut clock = tokio::time::interval(Duration::from_millis(120));
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let silence = Duration::from_millis(u64::from(
+            self.config().voice.end_silence_ms.clamp(500, 2200),
+        ));
         let mut last_text = String::new();
         let mut last_change = Instant::now();
         let mut heard = false;
         let outcome: Result<String, String> = loop {
             tokio::select! {
+                biased;
                 _ = cancel.cancelled() => {
                     break Err("cancelled while waiting for the voice answer".into());
                 }
@@ -353,7 +368,15 @@ impl Companion {
                         _ => break Err("question was dismissed".into()),
                     }
                 }
-                item = events_rx.recv() => {
+                result = &mut open, if starting => {
+                    starting = false;
+                    if result.is_ok() {
+                        recording_since = Instant::now();
+                        hex_active = true;
+                        self.publish_question(true, &question_id, &question, (x, y), None, None);
+                    }
+                }
+                item = events_rx.recv(), if hex_active => {
                     if let Ok(envelope) = item {
                         if let CompanionEvent::Dictation {
                             scope: Some(scope),
@@ -372,33 +395,52 @@ impl Companion {
                                             heard = true;
                                         }
                                     }
-                                } else if let Some(err) = error {
-                                    break Err(err);
+                                } else if error.is_some() {
+                                    hex_active = false;
+                                    self.publish_question(true, &question_id, &question, (x, y),
+                                        None, Some("Voice input unavailable".into()));
                                 }
                             }
                         }
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_millis(120)) => {
+                _ = clock.tick() => {
                     if self.emergency().is_triggered() {
                         break Err("emergency stop while waiting for the voice answer".into());
                     }
+                    if started.elapsed() >= Duration::from_secs(60) {
+                        break Err("timed out waiting for an answer".into());
+                    }
+                    if !hex_active {
+                        continue;
+                    }
                     let partials_went_quiet = heard
                         && !last_text.trim().is_empty()
-                        && last_change.elapsed() >= Duration::from_millis(1200);
-                    if partials_went_quiet || started.elapsed() >= answer_window {
+                        && last_change.elapsed() >= silence;
+                    if partials_went_quiet || recording_since.elapsed() >= Duration::from_secs(10) {
+                        hex_active = false;
                         match self.dictation_stop().await {
                             Ok(transcript) if !transcript.trim().is_empty() => {
+                                if let Some(phrase) = companion_security::match_emergency(&transcript) {
+                                    self.emergency().trigger(format!("voice: {phrase}"));
+                                    break Err("emergency stop while answering".into());
+                                }
                                 break Ok(transcript.trim().to_string());
                             }
-                            Ok(_) => break Err("I couldn't hear an answer".into()),
-                            Err(err) => break Err(err.to_string()),
+                            _ => self.publish_question(
+                                true, &question_id, &question, (x, y), None,
+                                Some("Voice input unavailable".into()),
+                            ),
                         }
                     }
                 }
             }
         };
         self.clear_pending_question(&question_id);
+        let owns_capture = hex_active && self.dictation.lock().await.scope == "question";
+        if owns_capture && self.pending_question_id().is_none() {
+            let _ = self.dictation_cancel().await;
+        }
         match outcome {
             Ok(answer) => {
                 self.publish_question(
@@ -412,7 +454,6 @@ impl Companion {
                 Ok(answer)
             }
             Err(message) => {
-                let _ = self.dictation_cancel().await;
                 self.publish_question(
                     false,
                     &question_id,
@@ -441,9 +482,19 @@ impl Companion {
         }
     }
 
+    pub(crate) fn pending_question_id(&self) -> Option<String> {
+        self.broker.question_answer.lock().unwrap_or_else(|e| e.into_inner())
+            .as_ref().map(|(id, _)| id.clone())
+    }
+
     /// Provide the answer to the active Live question without the microphone
     /// (useful when no microphone is available or for accessibility).
     pub async fn answer_live_question(&self, text: String) -> RuntimeResult<()> {
+        let id = self.pending_question_id().ok_or("no active question")?;
+        self.answer_question_by_id(&id, text)
+    }
+
+    pub fn answer_question_by_id(&self, id: &str, text: String) -> RuntimeResult<()> {
         let text = text.trim().to_string();
         if text.is_empty() {
             return Err("answer is empty".into());
@@ -454,7 +505,7 @@ impl Companion {
                 .question_answer
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            guard.take()
+            guard.take_if(|(pending_id, _)| pending_id.as_str() == id)
         };
         let Some((_, sender)) = pending else {
             return Err("there is no active Live question to answer".into());
@@ -462,7 +513,6 @@ impl Companion {
         sender
             .send(text)
             .map_err(|_| RuntimeError::Message("the question is no longer active".into()))?;
-        let _ = self.dictation_cancel().await;
         Ok(())
     }
 }

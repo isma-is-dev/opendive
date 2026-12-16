@@ -62,13 +62,13 @@ export interface VoiceSettings {
   mode: "push_to_talk" | "hands_free"; language: string; wakeWordEnabled: boolean;
   asrEngine: string; asrBaseUrl?: string | null; asrModel?: string | null;
   ttsEngine: string; ttsBaseUrl?: string | null; ttsModel?: string | null; ttsVoice?: string | null;
-  speechRate: number; microphone?: string | null; speakResponses: boolean;
+  endSilenceMs: number; speechRate: number; microphone?: string | null; speakResponses: boolean;
 }
 export interface ExecutionSettings {
   profile: "offline" | "free" | "private_cloud" | "hybrid";
   defaultModel?: string | null;
   hotkey: string; theme: "system" | "light" | "dark" | "contrast";
-  language: "en" | "es"; reduceMotion: boolean; textScale: number;
+  language: "en" | "es"; reduceMotion: boolean; cursorSpeed: "fast" | "balanced" | "deliberate"; textScale: number;
   ephemeralByDefault: boolean; memoryEnabled: boolean; autostart: boolean;
   onboardingDone: boolean;
 }
@@ -134,7 +134,7 @@ export interface AppSnapshot {
   permissions: PermissionGrant[]; pendingConfirmations: ConfirmationRequest[];
   activeTask?: TaskInfo | null; guide?: GuideSession | null; opencode: OpenCodeStatus; hex: HexStatus;
   emergencyActive: boolean; voice: { state: string; listening: boolean; partial: string; lastTranscript: string };
-  version: string; hotkeyRegistered: boolean; hotkeyError?: string | null;
+  version: string; activeHotkey?: string | null; globalStopKey?: string | null; hotkeyRegistered: boolean; hotkeyError?: string | null;
 }
 export interface CompanionEventEnvelope { seq: number; timestampUnixMs: number; event: Record<string, unknown> & { type: string }; }
 export interface VoiceDevices { inputs: { id: string; name: string; isDefault: boolean }[]; outputs: { id: string; name: string; isDefault: boolean }[]; }
@@ -144,7 +144,10 @@ export interface SessionsPage { sessions: SessionSummary[]; }
 export interface ActionLogPage { actions: ActionLogEntry[]; }
 export interface OpenCodeConnectRequest { url?: string | null; password?: string | null; directory?: string | null; }
 export interface GuideStartResult { guide: GuideSession; }
-export interface LiveStartResult { task: TaskInfo; }
+export type CommandPreview =
+  | { kind: "navigation"; browser: boolean; chords: string[][] }
+  | { kind: "search"; engine: string };
+export interface LiveStartResult { task: TaskInfo; direct: boolean; model?: string | null; }
 export interface SettingsUpdateResult { settings: SettingsSnapshot; hotkeyRegistered: boolean; hotkeyError?: string | null; }
 export interface GuideActivation { active: boolean; }
 export interface WindowMode { overlayVisible: boolean; pinned: boolean; }

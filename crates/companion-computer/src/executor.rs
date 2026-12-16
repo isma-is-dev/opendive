@@ -61,19 +61,21 @@ impl FreshnessProvider for PlatformFreshnessProvider {
             .backend
             .active_window()
             .await
-            .map_err(|e| ExecutorError::Platform(e.to_string()))?
-            .map(|w| w.id);
+            .map_err(|e| ExecutorError::Platform(e.to_string()))?;
         let mut frame_hash = None;
         if include_frame_hash {
             let frame = self
                 .backend
-                .capture_screen(&CaptureRequest::default())
+                .capture_screen(&CaptureRequest {
+                    monitor: active.as_ref().and_then(|w| w.monitor_id),
+                    ..Default::default()
+                })
                 .await
                 .map_err(|e| ExecutorError::Platform(format!("cannot verify screen state: {e}")))?;
             frame_hash = Some(frame.content_hash);
         }
         Ok(CurrentContext {
-            active_window_id: active,
+            active_window_id: active.map(|w| w.id),
             frame_hash,
             captured_at_unix_ms: now_unix_ms(),
         })
@@ -653,18 +655,52 @@ impl Executor {
             );
         }
 
+        // Sample only after authorization, so an approval click never
+        // counts as taking over. Unsupported backends return Ok(None).
+        let initial_input = if requires_fresh_context(action) && options.pacing_ms > 0 {
+            self.backend.input_activity()
+        } else {
+            Ok(None)
+        };
+
         // 6b. Publish the visible agent cursor / action caption and give the
         // user a moment to follow modifying actions on the Live HUD.
         let (kind, mut cx, mut cy, tx, ty) = cursor_info(action);
         if (cx.is_none() || cy.is_none()) && self.events.is_some() {
-            if let Some((x, y)) = resolve_cursor_target(&self.backend, action).await {
+            if let Ok(Some((x, y))) = tokio::time::timeout(
+                std::time::Duration::from_millis(80),
+                resolve_cursor_target(&self.backend, action),
+            )
+            .await
+            {
                 cx = Some(x);
                 cy = Some(y);
             }
         }
+        // Resolving a UIA target can outlive a cancellation. A late cursor
+        // would otherwise bring the HUD back after the user pressed Stop.
+        if self.emergency.is_triggered() || options.cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+            let reason = "cancelled before cursor placement".to_string();
+            return finish(
+                ExecutionStatus::Cancelled { reason: reason.clone() },
+                false,
+                reason,
+                serde_json::Value::Null,
+                false,
+                None,
+                None,
+            );
+        }
+        let pacing_ms = if action.risk() == RiskLevel::ReadOnly {
+            0
+        } else {
+            options.pacing_ms.min(2_000)
+        };
         if let Some(bus) = &self.events {
             bus.publish(CompanionEvent::AgentCursor {
                 active: true,
+                task_id: Some(envelope.task_id.clone()),
+                pacing_ms,
                 kind: kind.to_string(),
                 label: action.summary(),
                 x: cx,
@@ -674,8 +710,8 @@ impl Executor {
                 action_id: Some(envelope.action_id.clone()),
             });
         }
-        if options.pacing_ms > 0 && action.risk() != RiskLevel::ReadOnly {
-            let delay = std::time::Duration::from_millis(options.pacing_ms.min(2_000));
+        if pacing_ms > 0 {
+            let delay = std::time::Duration::from_millis(pacing_ms);
             match &options.cancel {
                 Some(cancel) => {
                     let _ = tokio::time::timeout(delay, cancel.cancelled()).await;
@@ -702,6 +738,54 @@ impl Executor {
                     None,
                 );
             }
+        }
+
+        // Focus may have changed during HUD positioning or action pacing.
+        if requires_fresh_context(action) {
+            if let Some(expected) = envelope.expected_window_id {
+                let active = self.backend.active_window().await.ok().flatten();
+                if active.map(|w| w.id) != Some(expected) {
+                    let reason = "foreground changed before input".to_string();
+                    return finish(
+                        ExecutionStatus::ContextChanged { reason: reason.clone() },
+                        false,
+                        reason,
+                        serde_json::Value::Null,
+                        false,
+                        None,
+                        None,
+                    );
+                }
+            }
+        }
+
+        // The HUD is click-through. During its lead time we inject no input,
+        // so a changed OS tick on an observed action invalidates the plan.
+        // Direct keyboard commands may still see the launch key being released.
+        let interrupted = match initial_input {
+            Ok(None) => false,
+            Err(_) => true,
+            Ok(Some(before)) => match self.backend.input_activity() {
+                Ok(Some(now)) => {
+                    let dx = f64::from(now.pointer.0) - f64::from(before.pointer.0);
+                    let dy = f64::from(now.pointer.1) - f64::from(before.pointer.1);
+                    dx.hypot(dy) > 12.0
+                        || (envelope.observation.is_some() && now.last_input_tick != before.last_input_tick)
+                }
+                _ => true,
+            },
+        };
+        if interrupted {
+            let reason = "Desktop input changed before the action. Give a new command.".to_string();
+            return finish(
+                ExecutionStatus::ContextChanged { reason: reason.clone() },
+                false,
+                reason,
+                serde_json::Value::Null,
+                false,
+                None,
+                None,
+            );
         }
 
         // 7. Execute with timeout, cancellation and emergency pre-emption.
@@ -766,6 +850,19 @@ impl Executor {
                     None,
                 );
             }
+            Err(ExecError::ContextChanged(reason)) => {
+                // A pointer move or part of a drag/text insertion may have
+                // already happened. Never retry this action automatically.
+                return finish(
+                    ExecutionStatus::ContextChanged { reason: reason.clone() },
+                    false,
+                    reason,
+                    serde_json::Value::Null,
+                    true,
+                    None,
+                    None,
+                );
+            }
             Err(ExecError::Platform(reason)) => {
                 return finish(
                     ExecutionStatus::Failed {
@@ -798,6 +895,54 @@ impl Executor {
 
         // 8. Postconditions and fresh observation token for the next step.
         let observation_after = self.observe_after(envelope).await;
+        // A key chord or a window change may have moved focus. Show the
+        // actual destination, keeping pointer actions at their input point.
+        if let Some(bus) = &self.events {
+            let focus = async {
+                match action {
+                    Action::MoveWindow { window_id, .. } | Action::MaximizeWindow { window_id } => {
+                        window_bounds_for(&self.backend, *window_id).await
+                    }
+                    Action::PressKeys { .. }
+                    | Action::FocusWindow { .. }
+                    | Action::FocusElement { .. }
+                    | Action::InvokeElement { .. }
+                    | Action::OpenApplication { .. }
+                    | Action::OpenPath { .. }
+                    | Action::MinimizeWindow { .. }
+                    | Action::CloseWindow { .. } => {
+                        match self.backend.focused_element_bounds().await.ok().flatten() {
+                            Some(bounds) if bounds.area() > 0 => Some(bounds),
+                            _ => active_window_bounds(&self.backend).await,
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            if let Ok(Some(bounds)) =
+                tokio::time::timeout(std::time::Duration::from_millis(80), focus).await
+            {
+                let (x, y) = bounds.center();
+                if bounds.area() > 0
+                    && (Some(x), Some(y)) != (cx, cy)
+                    && !self.emergency.is_triggered()
+                    && !options.cancel.as_ref().is_some_and(|c| c.is_cancelled())
+                {
+                    bus.publish(CompanionEvent::AgentCursor {
+                        active: true,
+                        task_id: Some(envelope.task_id.clone()),
+                        pacing_ms: 0,
+                        kind: kind.to_string(),
+                        label: action.summary(),
+                        x: Some(x),
+                        y: Some(y),
+                        to_x: None,
+                        to_y: None,
+                        action_id: Some(envelope.action_id.clone()),
+                    });
+                }
+            }
+        }
         finish(
             ExecutionStatus::Completed,
             true,
@@ -810,6 +955,15 @@ impl Executor {
     }
 
     async fn observe_after(&self, envelope: &ActionEnvelope) -> Option<ObservationToken> {
+        // Locally routed navigation is bound to the foreground window, not
+        // a screenshot. The next chord rechecks focus and never uses pixels
+        // from the previous keypress. Do not capture a whole display here.
+        if envelope.observation.is_none()
+            && envelope.expected_window_id.is_some()
+            && matches!(&envelope.action, Action::PressKeys { .. })
+        {
+            return None;
+        }
         if !requires_fresh_context(&envelope.action) {
             // For other actions, only compute a token cheaply when there is a
             // task registry/event consumer that needs state; active window is
@@ -874,7 +1028,7 @@ impl Executor {
             });
         }
         debug!(
-            action = %outcome.action.summary(),
+            action = %outcome.category,
             status = outcome.status.label(),
             ok = outcome.ok,
             "action execution finished"
@@ -885,6 +1039,7 @@ impl Executor {
     async fn run_backend(&self, action: &Action) -> Result<(serde_json::Value, String), ExecError> {
         let map_platform = |e: PlatformError| match e {
             PlatformError::Unsupported(msg) => ExecError::Unsupported(msg),
+            PlatformError::Stale(msg) => ExecError::ContextChanged(msg),
             other => ExecError::Platform(other.to_string()),
         };
         let result = match action {
@@ -1285,6 +1440,7 @@ impl Executor {
 }
 
 enum ExecError {
+    ContextChanged(String),
     Platform(String),
     Unsupported(String),
     Verification(String),

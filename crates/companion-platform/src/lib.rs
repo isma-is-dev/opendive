@@ -31,11 +31,23 @@ pub enum PlatformError {
 
 pub type PlatformResult<T> = Result<T, PlatformError>;
 
+/// Ephemeral input snapshot. No key codes, text or input history.
+#[derive(Clone, Copy)]
+pub struct InputActivity {
+    pub pointer: (i32, i32),
+    pub last_input_tick: u32,
+}
+
 /// Full computer-use backend contract. Implementations must be safe to call
 /// concurrently; expensive blocking work should run on a blocking thread.
 #[async_trait]
 pub trait PlatformBackend: Send + Sync {
     fn capabilities(&self) -> PlatformCapabilities;
+
+    /// A cheap sample during the pre-action wait, when supported.
+    fn input_activity(&self) -> PlatformResult<Option<InputActivity>> {
+        Ok(None)
+    }
 
     // Deterministic (level 0)
     async fn windows(&self) -> PlatformResult<Vec<WindowInfo>>;
@@ -70,6 +82,16 @@ pub trait PlatformBackend: Send + Sync {
         window_id: Option<u64>,
         options: &AxTreeOptions,
     ) -> PlatformResult<AxTree>;
+    /// Visible, enabled (runtime id, accessible label) pairs for a role.
+    /// Implementations must not read field values or return a partial list
+    /// after exhausting their search budget.
+    async fn focus_labels(
+        &self,
+        _window_id: u64,
+        _role: &str,
+    ) -> PlatformResult<Vec<(String, String)>> {
+        Err(PlatformError::Unsupported("focus by label".into()))
+    }
     async fn invoke_element(
         &self,
         window_id: u64,

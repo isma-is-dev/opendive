@@ -64,6 +64,13 @@ pub fn normalize_utterance(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+// A hurried "stop, stop!" is still a whole emergency utterance. Do not
+// treat ordinary sentences beginning with a stop word as an emergency.
+fn stop_phrase_matches(text: &str, phrase: &str) -> bool {
+    text == phrase || (!phrase.contains(' ') && !text.is_empty()
+        && text.split_whitespace().all(|word| word == phrase))
+}
+
 /// Match a transcript against the emergency phrases. Returns the matched
 /// canonical phrase when the whole utterance is an emergency command.
 pub fn match_emergency(raw_text: &str) -> Option<&'static str> {
@@ -73,7 +80,7 @@ pub fn match_emergency(raw_text: &str) -> Option<&'static str> {
     }
     DEFAULT_EMERGENCY_PHRASES
         .iter()
-        .find(|phrase| **phrase == normalized)
+        .find(|phrase| stop_phrase_matches(&normalized, phrase))
         .copied()
 }
 
@@ -124,7 +131,7 @@ impl EmergencyMatcher {
         }
         self.phrases
             .iter()
-            .find(|phrase| phrase.as_str() == normalized)
+            .find(|phrase| stop_phrase_matches(&normalized, phrase))
             .cloned()
     }
 }

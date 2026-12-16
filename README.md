@@ -36,8 +36,8 @@ maintainers.
   a transparent click-through **HUD** draws a visible agent cursor, an action
   caption with the outcome, click ripples and drag trails on the right monitor.
   When the planner needs a clarification it shows a **floating question next
-  to the cursor** and waits for a short **spoken answer** through Hex (or a
-  typed answer via `answer_live_question`), then continues the same task.
+  to the cursor**. Reply in the overlay or with the active speech recognizer
+  to continue the same task.
   Every action goes through policy, specific confirmations and freshness
   checks; stale clicks are rejected and semantically-unchanged screens are
   re-observed right before execution so slow models still work.
@@ -64,6 +64,41 @@ The app reports a live capability matrix in Settings → Doctor so you always
 see what your platform/backend can actually do.
 
 ## Quick start (Windows)
+
+Open [GitHub Releases](https://github.com/isma-is-dev/opendive/releases)
+and look for a Windows x64 preview. Under **Assets**, download the file
+ending in `setup.exe` and `SHA256SUMS.txt` to the same folder. You can
+download public releases without signing in. In PowerShell, open that folder
+and run the following before installing.
+
+```powershell
+$expected, $file = (Get-Content .\SHA256SUMS.txt -Raw).Trim() -split '  ', 2
+if ((Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected) {
+  throw "Checksum mismatch. Do not install this file."
+}
+```
+
+The checksum checks file integrity. The installer is unsigned and Windows
+may show a SmartScreen warning. Only install a build whose source you trust.
+
+Open OpenDive, press **Alt+Space** and select **List open windows**. This
+command requires no account, model download or API key. The welcome screen
+shows the active shortcut if Windows reserved the default. For browser
+navigation, bring a browser to the foreground, open the overlay and enter
+**next tab** or **siguiente pestaña**. Review any permission request.
+
+For a direct web search, try **search Google for Rust async** or **busca en
+Bing trenes a Madrid**. **Abre el navegador y busca vuelos a Madrid** uses
+Google in your default browser. Name DuckDuckGo or Bing to use either instead.
+These shortcuts send the query to the
+search engine, require no model and are disabled in Offline. Requests to
+compare results or report a price still need a planner and visible evidence.
+
+See [Getting Started](docs/user-guide/GETTING_STARTED.md) for optional
+speech recognition, hands-free pause settings and local visual planning.
+The new shortcuts, cursor, web searches, voice changes and installer packaging await Windows verification.
+
+### Build from source
 
 1. Install [Rust](https://rustup.rs), Node.js 20+ (Node 24 recommended for
    `npm test`), npm and (for the UI) MSVC build tools + WebView2.
@@ -130,9 +165,8 @@ cargo run -p opendive-cli -- chat -m ollama/qwen2.5vl:7b "Hello, local world"
   is installed, OpenDive discovers its local API automatically
   (`local-api.json`, no endpoint to configure) and starts Hex if it is closed.
   The composer microphone runs a Hex dictation session with live partials;
-  Live Mode's `ask_user` tool shows the question next to the agent cursor,
-  listens for a short 6-second voice window, auto-finishes the Hex capture and
-  feeds the transcript back to the planner. No audio is stored.
+  Live Mode can reuse hands-free recognition, use a short Hex capture or
+  accept an answer typed in the overlay. The answer goes to the planner.
 - Raw audio is never stored; emergency voice phrases cancel locally before any
   model is consulted.
 
@@ -188,13 +222,10 @@ See [SECURITY.md](SECURITY.md), [PRIVACY.md](PRIVACY.md) and
   (`Windows.Media.Ocr`), verified on Windows 11; recognition quality depends on
   the installed OCR language packs and no per-word confidence is reported.
   Visual grounding for custom-drawn UIs still needs a vision-capable model.
-- Voice Mode streaming uses chunked re-transcription over HTTP/CLI engines
-  rather than a native streaming ASR library; latency depends on the engine.
-  Hex composer dictation and the Live `ask_user` spoken window were verified
-  against a local Hex 3.8.1 install; Hex's capture API has no end-of-turn
-  detection of its own, so spoken questions use a fixed short 6 s window
-  (partials can end it earlier) and Hex partials are optional depending on GPU
-  streaming.
+- Voice Mode uses local speech detection and a final ASR request per turn.
+  Auto-discovered Hex can preview speech while recording. A separate Hex
+  question capture can run for up to ten seconds. The new voice and
+  foreground-navigation changes await Windows verification.
 - Releases are currently **unsigned**; no auto-update is enabled. Do not
   assume notarisation or code-signing that has not been performed.
 - Benchmarks measure this app's own operations; they are not a claim of
