@@ -223,6 +223,24 @@ test("status tracker prioritises listening over thinking/working and clears on e
   assert.equal(deriveStatus(s).active, false);
 });
 
+test("emergency latches the capsule until cleared and never restarts it", () => {
+  let s = reduceStatusEvent(initialStatusTracker(), { type: "emergency_stop", active: true });
+  for (const late of [
+    { type: "voice", event: { type: "state_changed", state: "listening" } },
+    { type: "voice", event: { type: "speaking_started" } },
+    { type: "dictation", active: true, partial: "private" },
+    { type: "confirmation_requested", request: { id: "late" } },
+    { type: "guide_updated", guide: { active: true } },
+  ]) {
+    s = reduceStatusEvent(s, late);
+    assert.equal(deriveStatus(s).active, false);
+  }
+  s = reduceStatusEvent(s, { type: "emergency_stop", active: false });
+  assert.deepEqual(s, initialStatusTracker());
+  s = reduceStatusEvent(s, { type: "dictation", active: true, partial: "new" });
+  assert.equal(deriveStatus(s).mode, "listening");
+});
+
 test("status detail collapses whitespace and keeps the latest tail", () => {
   assert.equal(clampStatusDetail("  hola\n\nmundo  "), "hola mundo");
   const long = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -338,7 +356,7 @@ test("review takes precedence, hides sensitive details and cannot be resolved by
   assert.equal(deriveStatus(s).mode, "review");
   s = reduceStatusEvent(s, { type: "confirmation_resolved", id: "b" });
   assert.notEqual(deriveStatus(s).mode, "review");
-  assert.deepEqual(reduceStatusEvent(s, { type: "emergency_stop", active: true }), initialStatusTracker());
+  assert.deepEqual(reduceStatusEvent(s, { type: "emergency_stop", active: true }), initialStatusTracker(true));
 });
 
 test("startup restores active review and listening, but never a stale guide or an emergency", () => {

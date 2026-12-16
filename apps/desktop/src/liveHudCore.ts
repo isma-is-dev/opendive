@@ -183,6 +183,7 @@ type VoicePhase = "idle" | "listening" | "capturing" | "transcribing" | "thinkin
 type PendingReview = { id: string; taskId?: string | null };
 
 export interface StatusTracker {
+  emergencyActive: boolean;
   voicePhase: VoicePhase;
   voiceActive: boolean;
   voiceDetail: string;
@@ -202,8 +203,9 @@ export interface StatusSnapshot {
   detail: string;
 }
 
-export function initialStatusTracker(): StatusTracker {
+export function initialStatusTracker(emergencyActive = false): StatusTracker {
   return {
+    emergencyActive,
     voicePhase: "idle",
     voiceActive: false,
     voiceDetail: "",
@@ -243,7 +245,7 @@ export function statusFromSnapshot(snap: {
   guide?: { active: boolean } | null;
   pendingConfirmations: PendingReview[];
 }): StatusTracker {
-  if (snap.emergencyActive) return initialStatusTracker();
+  if (snap.emergencyActive) return initialStatusTracker(true);
   let state = statusFromVoice(snap.voice);
   state.taskActive = !!snap.activeTask && !isTerminal(snap.activeTask.state);
   state.guideActive = !!snap.guide?.active;
@@ -298,6 +300,12 @@ export function deriveStatus(state: StatusTracker): StatusSnapshot {
  */
 export function reduceStatusEvent(prev: StatusTracker, ev: any): StatusTracker {
   if (!ev || typeof ev.type !== "string") return prev;
+  if (ev.type === "emergency_stop") {
+    if (ev.active) return initialStatusTracker(true);
+    return prev.emergencyActive ? initialStatusTracker() : prev;
+  }
+  // Old callbacks from stopped devices or cancelled work can still arrive.
+  if (prev.emergencyActive) return prev;
   const next: StatusTracker = { ...prev };
   switch (ev.type) {
     case "confirmation_requested": {
@@ -460,10 +468,6 @@ export function reduceStatusEvent(prev: StatusTracker, ev: any): StatusTracker {
         next.guideActive = false;
         if (!next.chatStreaming && !next.taskActive) next.detail = "";
       }
-      break;
-    }
-    case "emergency_stop": {
-      if (ev.active) return initialStatusTracker();
       break;
     }
     default:

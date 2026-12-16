@@ -17,6 +17,8 @@ function installMock({ language, pending, failStop, initialVoice }) {
   const requests = new Map(pending.map(r => [r.id, r]));
   let listener;
   let stopAttempts = 0;
+  let hold;
+  let release;
   const snapshot = {
     settings: {
       execution: { language, theme: "dark", textScale: 1, reduceMotion: true, profile: "offline", onboardingDone: true },
@@ -34,12 +36,18 @@ function installMock({ language, pending, failStop, initialVoice }) {
     },
     async invoke(command, args) {
       calls.push({ command, args });
+      if (command === hold) {
+        hold = null;
+        return new Promise(resolve => { release = resolve; });
+      }
       switch (command) {
         case "plugin:event|listen":
           if (args.event !== "opendive://event") throw Error("Unexpected listener");
           listener = handlers.get(args.handler);
           return 1;
         case "get_snapshot": return structuredClone(snapshot);
+        case "dictation_start": return;
+        case "hex_status": return {};
         case "pending_confirmations": return [...requests.values()].filter(r => r.expiresAtUnixMs > Date.now());
         case "respond_confirmation":
           if (!requests.delete(args.id)) throw Error("Stale response");
@@ -66,13 +74,25 @@ function installMock({ language, pending, failStop, initialVoice }) {
   window.fixture = {
     calls,
     get ready() { return !!listener; },
+    holdNext(command) {
+      if (hold || release) throw Error("Previous mock call is pending");
+      hold = command;
+    },
+    complete(value) {
+      if (!release) throw Error("No mock call is pending");
+      release(value);
+      release = null;
+    },
     emit(event) {
       if (event.type === "confirmation_requested") requests.set(event.request.id, event.request);
       if (event.type === "confirmation_resolved") requests.delete(event.id);
       if (event.type === "task_state_changed" && event.state === "cancelled") {
         for (const [id, r] of requests) if (r.taskId === event.taskId) requests.delete(id);
       }
-      if (event.type === "emergency_stop" && event.active) requests.clear();
+      if (event.type === "emergency_stop") {
+        snapshot.emergencyActive = event.active;
+        if (event.active) requests.clear();
+      }
       listener({ payload: { event } });
     },
   };
@@ -181,6 +201,15 @@ try {
   await checkFit(restored);
   await emit(restored, { type: "task_state_changed", state: "cancelled", taskId: "task-b" });
   assert.equal(await restored.locator(".status-pill").isVisible(), false);
+  await voice(restored, "state_changed", { state: "listening" });
+  await restored.evaluate(() => window.fixture.holdNext("status_stop"));
+  await restored.keyboard.press("Escape");
+  await emit(restored, { type: "confirmation_requested", request: request("arrived-during-stop") });
+  await restored.evaluate(() => window.fixture.complete());
+  assert.equal(await restored.getByRole("status").textContent(), "Permission needed");
+  await emit(restored, { type: "emergency_stop", active: true });
+  await voice(restored, "state_changed", { state: "listening" });
+  assert.equal(await restored.locator(".status-pill").isVisible(), false);
   await close(restored);
   console.log("PASS startup, narrow window and cancellation");
 
@@ -204,6 +233,56 @@ try {
     assert.equal(await strip.isVisible(), false);
     await voice(dialogPage, "partial_transcript", { text: "late" });
     assert.equal(await strip.isVisible(), false);
+
+    const draft = dialogPage.locator("textarea").first();
+    await emit(dialogPage, { type: "dictation", active: true, partial: "hola" });
+    await emit(dialogPage, { type: "dictation", active: false, finalText: "hola mundo" });
+    assert.equal(await draft.inputValue(), "hola mundo", "a partial must not be appended twice");
+    await draft.fill("borrador");
+    await emit(dialogPage, { type: "dictation", active: true, partial: "privado" });
+    assert.equal(await draft.inputValue(), "borrador privado");
+    await emit(dialogPage, { type: "emergency_stop", active: true, reason: "mock" });
+    await emit(dialogPage, { type: "dictation", active: true, partial: "tarde" });
+    await emit(dialogPage, { type: "dictation", active: false, finalText: "tarde" });
+    await voice(dialogPage, "state_changed", { state: "listening" });
+    assert.equal(await strip.isVisible(), false);
+    assert.equal(await draft.inputValue(), "borrador");
+    await emit(dialogPage, { type: "emergency_stop", active: false });
+    await emit(dialogPage, { type: "dictation", active: true, partial: "temporal" });
+    await draft.fill("edición manual");
+    await emit(dialogPage, { type: "dictation", active: false });
+    assert.equal(await draft.inputValue(), "edición manual");
+    await emit(dialogPage, { type: "dictation", active: false, error: "stale" });
+    assert.equal(await draft.inputValue(), "edición manual");
+    await emit(dialogPage, { type: "dictation", active: true, partial: "personal" });
+    await draft.fill("editado");
+    await emit(dialogPage, { type: "dictation", active: true, partial: "otro parcial" });
+    await emit(dialogPage, { type: "dictation", active: false, finalText: "texto" });
+    assert.equal(await draft.inputValue(), "editado");
+
+    // Exercise both the native completion event and the late IPC return,
+    // with an emergency and a fresh capture in between.
+    const mic = dialogPage.getByRole("button", { name: "Dictar con Hex" });
+    const finish = dialogPage.getByRole("button", { name: "Terminar dictado de Hex" });
+    await mic.click();
+    await emit(dialogPage, { type: "dictation", active: true, partial: "anterior" });
+    await dialogPage.evaluate(() => window.fixture.holdNext("dictation_stop"));
+    await finish.click();
+    assert.equal(await finish.isDisabled(), true);
+    assert.equal(await dialogPage.locator(".dictation-status").textContent(), "Transcribiendo");
+    await emit(dialogPage, { type: "emergency_stop", active: true, reason: "mock" });
+    assert.equal(await mic.isDisabled(), true);
+    assert.equal(await toggle.isDisabled(), true);
+    assert.equal(await draft.inputValue(), "editado");
+    await emit(dialogPage, { type: "emergency_stop", active: false });
+    await mic.click();
+    await emit(dialogPage, { type: "dictation", active: true, partial: "nuevo" });
+    await dialogPage.evaluate(() => window.fixture.complete("antiguo"));
+    assert.equal(await draft.inputValue(), "editado nuevo");
+    assert.equal(await finish.getAttribute("aria-pressed"), "true");
+    await emit(dialogPage, { type: "dictation", active: false, finalText: "definitivo" });
+    assert.equal(await draft.inputValue(), "editado definitivo");
+    console.log("PASS " + view + " delayed dictation, draft preservation and emergency stop");
 
     const dialog = dialogPage.getByRole("dialog", { name: "Se requiere permiso" });
     const deny = dialog.getByRole("button", { name: "Denegar" });

@@ -366,15 +366,21 @@ function dismissConfirmation(): void {
 
 // A cancellation may not emit confirmation_resolved. Invalidate in-flight
 // queue reads as well, so they cannot bring a stale dialog back.
-function handleConfirmationLifecycle(ev: any): void {
+function handleWindowLifecycle(ev: any): void {
   const request = state.confirmation;
   if (ev.type === "confirmation_resolved") {
     confirmationRevision++;
     if (request?.id === ev.id) dismissConfirmation();
     if (!state.confirmation) void refreshConfirmations();
-  } else if (ev.type === "emergency_stop" && ev.active) {
-    confirmationRevision++;
-    dismissConfirmation();
+  } else if (ev.type === "emergency_stop") {
+    if (state.snapshot) state.snapshot.emergencyActive = ev.active;
+    if (ev.active) {
+      confirmationRevision++;
+      dismissConfirmation();
+      discardDictation();
+      void handleVoiceEvent({ type: "state_changed", state: "idle" });
+    }
+    state.composerCtl?.update();
   } else if (ev.type === "task_finished" ||
     (ev.type === "task_state_changed" && ["completed", "failed", "cancelled"].includes(ev.state))) {
     confirmationRevision++;
@@ -491,15 +497,25 @@ function resetDictation(): void {
 function currentComposerText(): string {
   return state.composerCtl?.get() ?? "";
 }
+function ownsDictationPreview(): boolean {
+  const d = state.dictation;
+  return currentComposerText() === mergeDictation(d.baseText, d.partial);
+}
+function discardDictation(): void {
+  applyFinalDictation("");
+}
 function applyFinalDictation(finalText: string): void {
   const d = state.dictation;
-  const base = d.baseText || currentComposerText();
+  if (!d.active) return;
+  // Only replace our own preview. The initial draft can legitimately be empty,
+  // and a manual edit made while waiting for Hex always takes precedence.
+  const replacePreview = ownsDictationPreview();
   resetDictation();
-  state.composerCtl?.set(mergeDictation(base, finalText));
+  if (replacePreview) state.composerCtl?.set(mergeDictation(d.baseText, finalText));
   state.composerCtl?.update();
 }
 function handleDictationEvent(ev: any): void {
-  if (!ev) return;
+  if (!ev || state.snapshot?.emergencyActive) return;
   const d = state.dictation;
   if (ev.active) {
     if (!d.active) {
@@ -509,8 +525,10 @@ function handleDictationEvent(ev: any): void {
     }
     if (d.phase === "stopping") return; // keep the last stable text until finish resolves
     if (d.phase === "starting") { d.phase = "listening"; d.busy = false; }
-    d.partial = ev.partial ?? "";
-    state.composerCtl?.set(mergeDictation(d.baseText, d.partial));
+    if (ownsDictationPreview()) {
+      d.partial = ev.partial ?? "";
+      state.composerCtl?.set(mergeDictation(d.baseText, d.partial));
+    }
     state.composerCtl?.update();
     return;
   }
@@ -521,17 +539,11 @@ function handleDictationEvent(ev: any): void {
     else state.composerCtl?.update();
     return;
   }
-  if (ev.error) {
-    toast(String(ev.error), "error");
-    const base = d.baseText;
-    resetDictation();
-    if (base !== currentComposerText()) state.composerCtl?.set(base);
-  }
-  resetDictation();
-  state.composerCtl?.update();
+  if (ev.error && d.active) toast(String(ev.error), "error");
+  discardDictation();
 }
 async function toggleHexDictation(): Promise<void> {
-  if (state.dictation.busy) return;
+  if (state.dictation.busy || state.confirmation || state.snapshot?.emergencyActive) return;
   const ctl = state.composerCtl;
   const d = state.dictation;
   if (d.active) {
@@ -540,34 +552,36 @@ async function toggleHexDictation(): Promise<void> {
     ctl?.update();
     try {
       const finalText = await api.dictationStop();
-      if (state.dictation.active) applyFinalDictation(finalText);
+      // A completion event may have settled this request, or the user may
+      // already have started another capture. Never change its contents.
+      if (state.dictation !== d) return;
+      if (finalText) applyFinalDictation(finalText);
+      else discardDictation();
     } catch (err) {
+      if (state.dictation !== d) return;
       toast(errorMessage(err), "error");
-      const base = state.dictation.baseText;
-      resetDictation();
-      if (base !== currentComposerText()) ctl?.set(base);
+      discardDictation();
     }
-    resetDictation();
-    ctl?.update();
-    ctl?.focus();
   } else {
     state.dictation = { active: true, baseText: currentComposerText(), partial: "", busy: true, phase: "starting" };
+    const current = state.dictation;
     ctl?.update();
     try {
       await api.dictationStart();
+      if (state.dictation !== current) return;
       if (state.dictation.phase === "starting") {
         state.dictation.phase = "listening";
-        // Starting is over: allow the next mic click to finish dictation.
         state.dictation.busy = false;
       }
       api.hexStatus().then((h) => { if (state.snapshot) state.snapshot.hex = h; }).catch(() => {});
     } catch (err) {
-      resetDictation();
+      if (state.dictation !== current) return;
+      discardDictation();
       toast(errorMessage(err), "error");
     }
     ctl?.update();
-    ctl?.focus();
   }
+  if (!state.confirmation) ctl?.focus();
 }
 
 function continuousVoiceActive(): boolean {
@@ -580,10 +594,31 @@ function updateVoiceButtons(): void {
   const label = active ? t("voiceAlwaysStop") : t("voiceAlwaysStart");
   document.querySelectorAll<HTMLButtonElement>(".voice-toggle").forEach((btn) => {
     btn.classList.toggle("active", active);
+    btn.disabled = Boolean(state.snapshot?.emergencyActive);
     btn.setAttribute("aria-pressed", String(active));
     btn.title = label;
     btn.setAttribute("aria-label", label);
   });
+}
+function updateComposerVoiceControls(mic: HTMLButtonElement, status: HTMLElement): void {
+  updateVoiceButtons();
+  const d = state.dictation;
+  mic.classList.toggle("active", d.active);
+  mic.setAttribute("aria-pressed", String(d.active));
+  const label = d.active ? t("dictationStopTitle") : t("dictationTitle");
+  mic.title = label;
+  mic.setAttribute("aria-label", label);
+  mic.disabled = d.busy || Boolean(state.snapshot?.emergencyActive);
+  status.classList.toggle("hidden", !d.active);
+  // Don't re-announce a stable phase for every new word or typed character.
+  const text = !d.active ? "" : d.phase === "starting" ? t("dictationStarting")
+    : d.phase === "stopping" ? t("transcribing") : t("dictationListening");
+  if (status.textContent === text) return;
+  status.replaceChildren();
+  if (text) status.append(
+    h("span", { class: d.phase === "starting" ? "dot pulse" : "dot", "aria-hidden": "true" }),
+    h("span", {}, text),
+  );
 }
 function makeVoiceToggleButton(): HTMLButtonElement {
   return h("button", {
@@ -593,6 +628,7 @@ function makeVoiceToggleButton(): HTMLButtonElement {
   }, icon("listen")) as HTMLButtonElement;
 }
 async function toggleContinuousVoice(): Promise<void> {
+  if (state.snapshot?.emergencyActive) return;
   if (continuousVoiceActive()) {
     try { await api.voiceStop(); } catch (err) {
       // Do not show the microphone as off before the runtime acknowledges it.
@@ -605,6 +641,7 @@ async function toggleContinuousVoice(): Promise<void> {
   try {
     const language = state.snapshot?.settings.voice.language || (getLang() === "es" ? "es-ES" : "en-US");
     await api.voiceStart({ mode: "hands_free", language });
+    if (state.snapshot?.emergencyActive) return;
     if (state.snapshot) { state.snapshot.voice.listening = true; state.snapshot.voice.state = "listening"; }
     await refreshSnapshot();
     updateVoiceStrip();
@@ -618,7 +655,7 @@ async function toggleContinuousVoice(): Promise<void> {
 
 async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
   const ev = envelope.event as any;
-  handleConfirmationLifecycle(ev);
+  handleWindowLifecycle(ev);
   switch (ev.type) {
     case "session_created":
     case "session_updated":
@@ -756,7 +793,6 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
       break;
     }
     case "emergency_stop": {
-      if (state.snapshot) state.snapshot.emergencyActive = ev.active;
       renderBanner();
       if (ev.active) { toast(`Stop: ${ev.reason}`, "error"); }
       break;
@@ -780,6 +816,7 @@ function pushLiveLog(entry: LiveLogEntry): void {
 
 async function handleVoiceEvent(ev: any): Promise<void> {
   if (!state.snapshot) return;
+  if (state.snapshot.emergencyActive && !(ev.type === "state_changed" && ev.state === "idle")) return;
   if (ev.type === "audio_level") {
     updateVoiceStripLevel(Number(ev.rms || 0));
     return;
@@ -1112,24 +1149,7 @@ function renderChatView(): HTMLElement {
   }
   function updateChrome(): void {
     if (!micBtn || !sendBtn) return;
-    updateVoiceButtons();
-    const d = state.dictation;
-    micBtn.classList.toggle("active", d.active);
-    micBtn.setAttribute("aria-pressed", String(d.active));
-    const micLabel = d.active ? t("dictationStopTitle") : t("dictationTitle");
-    micBtn.title = micLabel;
-    micBtn.setAttribute("aria-label", micLabel);
-    micBtn.disabled = d.phase === "starting";
-    if (d.phase === "starting") {
-      dictationEl.className = "dictation-status";
-      dictationEl.replaceChildren(h("span", { class: "dot pulse" }), h("span", {}, t("dictationStarting")));
-    } else if (d.active) {
-      dictationEl.className = "dictation-status";
-      dictationEl.replaceChildren(h("span", { class: "dot" }), h("span", {}, t("dictationListening")));
-    } else {
-      dictationEl.className = "dictation-status hidden";
-      dictationEl.replaceChildren();
-    }
+    updateComposerVoiceControls(micBtn, dictationEl);
     const streaming = streamingHere();
     const task = activeTaskForSession();
     const stopping = streaming || Boolean(task);
@@ -2428,24 +2448,7 @@ async function initOverlay(): Promise<void> {
   renderOverlayMessages();
 
   function updateOverlayChrome(): void {
-    updateVoiceButtons();
-    const d = state.dictation;
-    micBtn.classList.toggle("active", d.active);
-    micBtn.setAttribute("aria-pressed", String(d.active));
-    const micLabel = d.active ? t("dictationStopTitle") : t("dictationTitle");
-    micBtn.title = micLabel;
-    micBtn.setAttribute("aria-label", micLabel);
-    micBtn.disabled = d.phase === "starting";
-    if (d.phase === "starting") {
-      dictationEl.className = "dictation-status";
-      dictationEl.replaceChildren(h("span", { class: "dot pulse" }), h("span", {}, t("dictationStarting")));
-    } else if (d.active) {
-      dictationEl.className = "dictation-status";
-      dictationEl.replaceChildren(h("span", { class: "dot" }), h("span", {}, t("dictationListening")));
-    } else {
-      dictationEl.className = "dictation-status hidden";
-      dictationEl.replaceChildren();
-    }
+    updateComposerVoiceControls(micBtn, dictationEl);
     const streaming = Boolean(state.overlay.streaming);
     sendBtn.classList.toggle("stop", streaming);
     sendBtn.replaceChildren(icon(streaming ? "stop" : "send"));
@@ -2505,7 +2508,7 @@ async function initOverlay(): Promise<void> {
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !state.confirmation) void api.hideOverlay(); });
   await onEvent((envelope) => {
     const ev = envelope.event as any;
-    handleConfirmationLifecycle(ev);
+    handleWindowLifecycle(ev);
     if (ev.type === "message_started" && ev.sessionId === state.overlay.sessionId) {
       state.overlay.messages.push({ id: ev.messageId, role: "assistant", content: "", attachments: [], toolCalls: [], createdAtUnixMs: Date.now(), model: ev.model ?? null });
       state.overlay.streaming = { messageId: ev.messageId, sessionId: ev.sessionId, text: "" };
@@ -2551,7 +2554,6 @@ async function initOverlay(): Promise<void> {
     } else if (ev.type === "voice") {
       void handleVoiceEvent(ev.event);
     } else if (ev.type === "emergency_stop") {
-      if (state.snapshot) state.snapshot.emergencyActive = ev.active;
       updateVoiceStrip();
     }
   });
@@ -3201,6 +3203,7 @@ async function initStatusBar(): Promise<void> {
   let tracker = initialStatusTracker();
   let visible = false;
   let stopping = false;
+  let duringStop: ReturnType<typeof initialStatusTracker> | null = null;
   let failure: "stopFailed" | "reviewFailed" | null = null;
   let visibility = Promise.resolve();
   function render(): void {
@@ -3246,16 +3249,19 @@ async function initStatusBar(): Promise<void> {
   async function stopFromStatusBar(): Promise<void> {
     if (stopping || !visible) return;
     stopping = true;
+    duringStop = initialStatusTracker(tracker.emergencyActive);
     failure = null;
     render();
     try {
       await api.statusStop();
-      tracker = initialStatusTracker();
+      // An acknowledgement must not erase a newer task or permission.
+      tracker = duringStop;
     } catch {
       // Keep Stop reachable when cancellation cannot be confirmed.
       failure = "stopFailed";
     } finally {
       stopping = false;
+      duringStop = null;
       render();
     }
   }
@@ -3280,6 +3286,7 @@ async function initStatusBar(): Promise<void> {
       return;
     }
     tracker = reduceStatusEvent(tracker, ev);
+    if (duringStop) duringStop = reduceStatusEvent(duringStop, ev);
     if (!tracker.pending.length && failure === "reviewFailed") failure = null;
     if (ev.type === "emergency_stop" && ev.active) failure = null;
     render();
