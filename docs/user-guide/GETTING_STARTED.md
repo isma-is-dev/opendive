@@ -35,6 +35,19 @@ Choose **Offline** before adding any remote provider if you only want local
 services. Missing voice input does not prevent typing. If Alt+Space is taken
 by your desktop, choose a different shortcut in Settings.
 
+### Using OpenDive without a system tray
+
+If your desktop has no tray or the indicator library fails to load, start
+with `OPENDIVE_NO_TRAY=1 opendive-desktop` on Linux. For a development build,
+run `OPENDIVE_NO_TRAY=1 npm run tauri dev` from `apps/desktop`. This skips tray
+initialization, not the package's system dependencies. Use the **Overlay**
+button on the main window. Closing the Companion orb returns to the main window.
+
+On Linux, close the main window to quit, even if a tray icon is present.
+Minimize it instead to leave OpenDive running. On Windows and macOS, closing
+the main window hides it when the tray is available; use **Quit** in the
+tray menu to exit. If tray setup fails, closing the main window quits.
+
 ### Build a local installer
 
 Run the command for your own OS from `apps/desktop`. The output is under

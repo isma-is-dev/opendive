@@ -1466,6 +1466,137 @@ async fn start_question_microphone(
     state.companion.start_question_microphone(&question_id).map_err(err_str)
 }
 
+const TRAY_ID: &str = "opendive";
+
+#[derive(Debug, PartialEq, Eq)]
+enum CloseAction {
+    Allow,
+    Hide,
+    Quit,
+    Restore,
+}
+
+fn close_action(label: &str, minimal: bool, linux: bool, has_tray: bool) -> CloseAction {
+    match label {
+        // AppIndicator creation succeeds even on Linux panels that hide it.
+        // Never leave a running app reachable only through an invisible tray.
+        "main" if has_tray && !linux => CloseAction::Hide,
+        "main" => CloseAction::Quit,
+        // A window manager can also close the orb. Its programmatic close
+        // after restoring the main window must be allowed through.
+        ORB_LABEL if minimal => CloseAction::Restore,
+        _ => CloseAction::Allow,
+    }
+}
+
+fn restore_main(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = exit_companion_mode(&app).await {
+            tracing::warn!(error = %err, "could not restore the main window");
+        }
+    });
+}
+
+fn request_quit(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.shutting_down.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    let companion = state.companion.clone();
+    tauri::async_runtime::spawn(async move {
+        // Give local capture and any Hex dictation a chance to shut down.
+        // A stalled service must not prevent quitting via the window manager.
+        match tokio::time::timeout(Duration::from_secs(3), pause_companion(&companion)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!(error = %err, "incomplete cleanup on quit"),
+            Err(_) => tracing::warn!("cleanup timed out on quit"),
+        }
+        app.exit(0);
+    });
+}
+
+fn install_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "show", "Show OpenDive", true, None::<&str>)?;
+    let companion_item =
+        MenuItem::with_id(app, "companion", "Companion mode (minimal)", true, None::<&str>)?;
+    let overlay_item =
+        MenuItem::with_id(app, "overlay", "Toggle Overlay", true, None::<&str>)?;
+    let emergency_item =
+        MenuItem::with_id(app, "emergency", "Stop", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show_item,
+            &companion_item,
+            &overlay_item,
+            &PredefinedMenuItem::separator(app)?,
+            &emergency_item,
+            &PredefinedMenuItem::separator(app)?,
+            &quit_item,
+        ],
+    )?;
+    let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        .tooltip("OpenDive")
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => restore_main(app),
+            "companion" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let minimal = app
+                        .state::<AppState>()
+                        .minimal_mode
+                        .load(Ordering::SeqCst);
+                    if minimal {
+                        let _ = exit_companion_mode(&app).await;
+                    } else {
+                        let _ = enter_companion_mode(&app).await;
+                    }
+                });
+            }
+            "overlay" => {
+                let _ = toggle_overlay_window(app);
+            }
+            "emergency" => {
+                app.state::<AppState>().companion.emergency_stop();
+            }
+            "quit" => request_quit(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if app
+                    .state::<AppState>()
+                    .minimal_mode
+                    .load(Ordering::SeqCst)
+                {
+                    restore_main(app);
+                } else if let Some(w) = app.get_webview_window("main") {
+                    if w.is_visible().unwrap_or(false) {
+                        let _ = w.hide();
+                    } else {
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                }
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray_builder = tray_builder.icon(icon.clone());
+    }
+    tray_builder.build(app)?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
@@ -1546,104 +1677,16 @@ pub fn run() {
             if companion.config().execution.autostart {
                 apply_autostart(true);
             }
-            if let Some(main) = app.get_webview_window("main") {
-                let _ = main.show();
-                let _ = main.set_focus();
-            }
+            let main = app.get_webview_window("main").ok_or("main window is unavailable")?;
+            main.show()?;
+            let _ = main.set_focus();
 
-            // Tray icon & menu
-            let show_item = MenuItem::with_id(app, "show", "Show OpenDive", true, None::<&str>)?;
-            let companion_item =
-                MenuItem::with_id(app, "companion", "Companion mode (minimal)", true, None::<&str>)?;
-            let overlay_item =
-                MenuItem::with_id(app, "overlay", "Toggle Overlay", true, None::<&str>)?;
-            let emergency_item =
-                MenuItem::with_id(app, "emergency", "Stop", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(
-                app,
-                &[
-                    &show_item,
-                    &companion_item,
-                    &overlay_item,
-                    &PredefinedMenuItem::separator(app)?,
-                    &emergency_item,
-                    &PredefinedMenuItem::separator(app)?,
-                    &quit_item,
-                ],
-            )?;
-            let mut tray_builder = TrayIconBuilder::new()
-                .menu(&menu)
-                .tooltip("OpenDive")
-                .on_menu_event(|app, event| match event.id().as_ref() {
-                    "show" => {
-                        let app = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Err(err) = exit_companion_mode(&app).await {
-                                tracing::warn!(error = %err, "could not restore the main window");
-                            }
-                        });
-                    }
-                    "companion" => {
-                        let app = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let minimal = app
-                                .state::<AppState>()
-                                .minimal_mode
-                                .load(Ordering::SeqCst);
-                            if minimal {
-                                let _ = exit_companion_mode(&app).await;
-                            } else {
-                                let _ = enter_companion_mode(&app).await;
-                            }
-                        });
-                    }
-                    "overlay" => {
-                        let _ = toggle_overlay_window(app);
-                    }
-                    "emergency" => {
-                        app.state::<AppState>().companion.emergency_stop();
-                    }
-                    "quit" => {
-                        app.state::<AppState>()
-                            .shutting_down
-                            .store(true, Ordering::SeqCst);
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        let app = tray.app_handle();
-                        if app
-                            .state::<AppState>()
-                            .minimal_mode
-                            .load(Ordering::SeqCst)
-                        {
-                            // Leaving the minimal orb returns to the main window.
-                            let app = app.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let _ = exit_companion_mode(&app).await;
-                            });
-                        } else if let Some(w) = app.get_webview_window("main") {
-                            if w.is_visible().unwrap_or(false) {
-                                let _ = w.hide();
-                            } else {
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
-                        }
-                    }
-                });
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
+            // The desktop must work even when the panel has no tray host.
+            if std::env::var("OPENDIVE_NO_TRAY").as_deref() != Ok("1") {
+                if let Err(err) = install_tray(app) {
+                    tracing::warn!(error = %err_str(err), "tray unavailable; keeping the main window");
+                }
             }
-            tray_builder.build(app)?;
 
             // Pre-create the hidden Live HUD overlays so the visible agent
             // cursor appears instantly on the first action of a task.
@@ -1718,14 +1761,32 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let app = window.app_handle();
-                if let Some(state) = app.try_state::<AppState>() {
-                    if !state.shutting_down.load(Ordering::SeqCst) && window.label() == "main" {
-                        // Closing the main window hides it to the tray; quit from the tray menu.
-                        api.prevent_close();
-                        let _ = window.hide();
+            let tauri::WindowEvent::CloseRequested { api, .. } = event else { return };
+            let app = window.app_handle();
+            let Some(state) = app.try_state::<AppState>() else { return };
+            if state.shutting_down.load(Ordering::SeqCst) {
+                return;
+            }
+            match close_action(
+                window.label(),
+                state.minimal_mode.load(Ordering::SeqCst),
+                cfg!(target_os = "linux"),
+                app.tray_by_id(TRAY_ID).is_some(),
+            ) {
+                CloseAction::Allow => {}
+                CloseAction::Hide => {
+                    api.prevent_close();
+                    if let Err(error) = window.hide() {
+                        tracing::warn!(error = %err_str(error), "could not hide the main window");
                     }
+                }
+                CloseAction::Quit => {
+                    api.prevent_close();
+                    request_quit(app);
+                }
+                CloseAction::Restore => {
+                    api.prevent_close();
+                    restore_main(app);
                 }
             }
         })
@@ -1813,6 +1874,25 @@ pub fn run() {
 mod tests {
     use super::*;
     use companion_protocol::Rect;
+
+    #[test]
+    fn tray_is_not_created_by_tauri_before_the_optional_setup() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert!(config["app"].get("trayIcon").is_none());
+    }
+
+    #[test]
+    fn close_cannot_strand_a_session_without_a_visible_tray() {
+        for linux in [false, true] {
+            assert_eq!(close_action("main", false, linux, false), CloseAction::Quit);
+            assert_eq!(close_action(ORB_LABEL, true, linux, false), CloseAction::Restore);
+            assert_eq!(close_action(ORB_LABEL, false, linux, false), CloseAction::Allow);
+            assert_eq!(close_action("overlay", false, linux, false), CloseAction::Allow);
+        }
+        assert_eq!(close_action("main", false, true, true), CloseAction::Quit);
+        assert_eq!(close_action("main", false, false, true), CloseAction::Hide);
+    }
 
     #[test]
     fn denied_shortcut_keeps_the_previous_binding() {
