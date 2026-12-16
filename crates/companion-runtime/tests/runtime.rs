@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1344,6 +1344,10 @@ struct MockCaptureTiming {
     starts: Arc<AtomicUsize>,
     finishes: Arc<AtomicUsize>,
     cancels: Arc<AtomicUsize>,
+    hold_cancel: Arc<AtomicBool>,
+    hold_finish: Arc<AtomicBool>,
+    burst_partials: Arc<AtomicBool>,
+    next_transcript: Arc<Mutex<Option<&'static str>>>,
     waiting: Arc<tokio::sync::Notify>,
     resume: Arc<tokio::sync::Notify>,
 }
@@ -1370,25 +1374,51 @@ async fn mock_hex_start(State(timing): State<MockCaptureTiming>) -> Json<Value> 
 
 async fn mock_hex_cancel(State(timing): State<MockCaptureTiming>) -> Json<Value> {
     timing.cancels.fetch_add(1, Ordering::SeqCst);
+    if timing.hold_cancel.swap(false, Ordering::SeqCst) {
+        timing.waiting.notify_one();
+        timing.resume.notified().await;
+    }
     Json(json!({}))
 }
-async fn mock_hex_partials() -> Response {
+async fn mock_hex_partials(State(timing): State<MockCaptureTiming>) -> Response {
+    let builder = Response::builder()
+        .status(200)
+        .header("content-type", "text/event-stream");
+    if timing.burst_partials.load(Ordering::SeqCst) {
+        let stream = futures_util::stream::unfold(0, |seq| async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let data = json!({ "stable": format!("sample {seq}"), "tentative": "" });
+            Some((
+                Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(format!(
+                    "data: {data}\n\n"
+                ))),
+                seq + 1,
+            ))
+        });
+        return builder.body(axum::body::Body::from_stream(stream)).unwrap();
+    }
     let body = "data: {\"stable\":\"hola\",\"tentative\":\" mundo\"}\n\n".to_string();
     let stream = futures_util::stream::once(async move {
         Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(body))
     });
-    Response::builder()
-        .status(200)
-        .header("content-type", "text/event-stream")
-        .body(axum::body::Body::from_stream(stream))
-        .unwrap()
+    builder.body(axum::body::Body::from_stream(stream)).unwrap()
 }
 async fn mock_hex_ok() -> Json<Value> {
     Json(json!({}))
 }
 async fn mock_hex_finish(State(timing): State<MockCaptureTiming>) -> Json<Value> {
     timing.pause_second_response(&timing.finishes).await;
-    Json(json!({ "transcript": "hola mundo" }))
+    if timing.hold_finish.swap(false, Ordering::SeqCst) {
+        timing.waiting.notify_one();
+        timing.resume.notified().await;
+    }
+    let transcript = timing
+        .next_transcript
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap_or("hola mundo");
+    Json(json!({ "transcript": transcript }))
 }
 
 #[tokio::test]
@@ -1480,6 +1510,108 @@ async fn hex_dictation_streams_partials_and_finishes_through_local_api() {
             }
         ));
     }
+    // A typed answer is an alternative to recording, not permission to
+    // leave the microphone running after the question closes.
+    companion.clear_emergency();
+    let cancels_before_answer = timing.cancels.load(Ordering::SeqCst);
+    let tasks = companion.clone();
+    let mut question = tokio::spawn(async move {
+        tasks
+            .ask_user_voice(
+                "Which color?".into(),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+    });
+    wait_for(&mut rx, 3_000, |ev| {
+        matches!(ev, CompanionEvent::Dictation {
+            scope: Some(scope), active: true, partial, ..
+        } if scope == "question" && partial.is_empty())
+    })
+    .await
+    .expect("question microphone started");
+    timing.hold_cancel.store(true, Ordering::SeqCst);
+    let typing = companion.clone();
+    let typed = tokio::spawn(async move { typing.answer_live_question("blue".into()).await });
+    timing.wait_until_pending().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut question)
+            .await
+            .is_err(),
+        "answer reached the planner before Hex capture shutdown returned"
+    );
+    timing.resume.notify_one();
+    typed.await.unwrap().unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(3), question)
+        .await
+        .expect("typed answer did not finish")
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer, "blue");
+    assert_eq!(
+        timing.cancels.load(Ordering::SeqCst),
+        cancels_before_answer + 1,
+        "release the question's capture before returning a typed answer"
+    );
+
+    // A user can still type while the slow speech-to-text finish request is
+    // pending. The speech result must never replace that answer.
+    timing.hold_finish.store(true, Ordering::SeqCst);
+    let talk = companion.clone();
+    let question = tokio::spawn(async move {
+        talk.ask_user_voice(
+            "Which color?".into(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+    });
+    timing.wait_until_pending().await;
+    companion
+        .answer_live_question("green".into())
+        .await
+        .unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(2), question)
+        .await
+        .expect("typed answer did not preempt a held finish")
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer, "green");
+    timing.resume.notify_one();
+    assert_eq!(
+        timing.cancels.load(Ordering::SeqCst),
+        cancels_before_answer + 2
+    );
+
+    // Keep changing partials faster than the old polling sleep. The fixed
+    // capture window must still close instead of waiting for quiet forever.
+    timing.burst_partials.store(true, Ordering::SeqCst);
+    let answer = tokio::time::timeout(
+        Duration::from_secs(8),
+        companion.ask_user_voice(
+            "Which color?".into(),
+            tokio_util::sync::CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("continuous partials starved the six-second capture deadline")
+    .unwrap();
+    assert_eq!(answer, "hola mundo");
+    timing.burst_partials.store(false, Ordering::SeqCst);
+
+    // The local emergency phrase is also reserved during a spoken question.
+    // It must not be forwarded to the planner as an ordinary answer.
+    *timing.next_transcript.lock().unwrap() = Some("para");
+    let result = tokio::time::timeout(
+        Duration::from_secs(4),
+        companion.ask_user_voice(
+            "Which color?".into(),
+            tokio_util::sync::CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("spoken emergency did not finish the question");
+    assert!(result.unwrap_err().to_string().contains("emergency stop"));
+    assert!(companion.emergency().is_triggered());
     std::env::remove_var("SEER_HEX");
 }
 
