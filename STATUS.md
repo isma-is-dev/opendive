@@ -28,6 +28,11 @@ integration for Code Mode.
   configuration. The simulated desktop can retry a probe without starting
   a capture or discarding a selected microphone. A reported input is not
   proof of recording or permission.
+- **Debian metadata:** the Debug bundle built on Debian 13 x86-64 reported
+  `open-dive`, `0.1.0` and `amd64`, with the expected dependencies and
+  launcher. The staging and verification commands accepted the native bundle
+  and rejected a synthetic older package renamed to match. No signing,
+  installation or publication was performed.
 - **Not tested here:** installing the package, opening its GUI on a user's
   desktop, Linux X11/Wayland actions, Windows/macOS packaging on this branch,
   and physical microphone input. The test environment could not open the

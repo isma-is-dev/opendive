@@ -82,7 +82,10 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: apps/desktop
         run: npm run smoke:voice
-      - name: Prove Debian package layout and runtime dependencies
+      - name: Test unsigned artifact staging and Debian metadata validation
+        if: runner.os == 'Linux'
+        run: node --test scripts/unsigned-artifacts.test.mjs
+      - name: Prove Debian package metadata, layout and runtime dependencies
         if: runner.os == 'Linux'
         working-directory: apps/desktop
         shell: bash
@@ -95,6 +98,7 @@ jobs:
             echo "Expected exactly one Debian package; found ${#packages[@]}" >&2
             exit 1
           fi
+          node ../../scripts/unsigned-artifacts.mjs check-deb "${packages[0]}"
           dependencies="$(dpkg-deb -f "${packages[0]}" Depends)"
           contents="$(dpkg-deb -c "${packages[0]}")"
           for dependency in 'libasound2t64 | libasound2' libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1; do
