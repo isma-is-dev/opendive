@@ -74,9 +74,17 @@ pub struct LiveStartInfo {
     pub model: Option<String>,
 }
 
+// Scoped to one task. Never include screenshot data in Debug, events or
+// session storage. Image keys include geometry as well as the pixel hash.
+struct EncodedScreen {
+    key: String,
+    data_url: String,
+}
+
 pub(crate) struct RuntimeObservations {
     companion: Arc<Companion>,
     visual: bool,
+    last_screen: std::sync::Mutex<Option<EncodedScreen>>,
 }
 
 #[async_trait]
@@ -113,20 +121,41 @@ impl ObservationProvider for RuntimeObservations {
                 frame.width, frame.height, frame.origin_x, frame.origin_y
             ),
         ));
+        // Observe first, even on a cache hit. The foreground check, semantic
+        // context and freshness token must always refer to the current step.
+        let key = format!(
+            "{}:{}x{}:{},{}:{:?}",
+            frame.content_hash, frame.width, frame.height,
+            frame.origin_x, frame.origin_y, frame.monitor_id
+        );
+        {
+            let mut last = self.last_screen.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(screen) = last.as_ref().filter(|screen| screen.key == key) {
+                return Ok((bundle, screen.data_url.clone()));
+            }
+            *last = None;
+        }
         let image = tokio::task::spawn_blocking(move || {
             let png = companion_perception::encode_png(&frame)
                 .map_err(|_| "Could not encode the desktop image".to_string())?;
             if png.len() > 12 * 1024 * 1024 {
                 return Err("Desktop image exceeds the 12 MiB limit for /vision".to_string());
             }
-            let data = base64::engine::general_purpose::STANDARD.encode(png);
-            Ok(format!("data:image/png;base64,{data}"))
+            let mut data = String::with_capacity(22 + png.len().div_ceil(3) * 4);
+            data.push_str("data:image/png;base64,");
+            base64::engine::general_purpose::STANDARD.encode_string(&png, &mut data);
+            Ok(data)
         })
         .await
         .map_err(|_| "Desktop image processing interrupted".to_string())??;
+        if image.len() <= 4 * 1024 * 1024 {
+            *self.last_screen.lock().unwrap_or_else(|e| e.into_inner()) = Some(EncodedScreen {
+                key,
+                data_url: image.clone(),
+            });
+        }
         Ok((bundle, image))
     }
-
 
     async fn observe(
         &self,
@@ -438,6 +467,7 @@ impl Companion {
             Arc::new(RuntimeObservations {
                 companion: self.clone(),
                 visual,
+                last_screen: std::sync::Mutex::new(None),
             }),
             self.broker.clone(),
             Some(self.events.clone()),
