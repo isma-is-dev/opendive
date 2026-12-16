@@ -773,7 +773,7 @@ async fn speak(state: State<'_, AppState>, text: String) -> Result<(), String> {
 async fn voice_devices(
     state: State<'_, AppState>,
 ) -> Result<companion_runtime::VoiceDevices, String> {
-    Ok(state.companion.voice_devices())
+    Ok(state.companion.voice_devices().await)
 }
 
 #[tauri::command]

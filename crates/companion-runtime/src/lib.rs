@@ -24,7 +24,7 @@ pub use opencode_bridge::{
     OpenCodeAccounts, OpenCodeConnectRequest, OpenCodeOAuthAttempt, OpenCodeOAuthStatus,
     OpenCodePromptInput, OpenCodeStatus,
 };
-pub use voice_bridge::{VoiceDevice, VoiceDevices, VoiceTurnResult};
+pub use voice_bridge::{VoiceDevice, VoiceDevices, VoiceInputStatus, VoiceTurnResult};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

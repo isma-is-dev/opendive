@@ -14,7 +14,7 @@ use companion_protocol::{
 };
 use companion_runtime::{
     ChatSendRequest, Companion, ExecutionSettingsPatch, OpenCodeConnectRequest, SettingsPatch,
-    VoiceSettingsPatch, VoiceTurnResult,
+    VoiceDevices, VoiceSettingsPatch, VoiceTurnResult,
 };
 use companion_security::{match_emergency, scan_untrusted, PermissionEngine, PolicyConfig};
 use companion_task::{TaskError, TaskMachine};
@@ -767,23 +767,24 @@ async fn cmd_voice(
     mode: VoiceMode,
     language: Option<String>,
 ) -> Result<(), String> {
-    let companion = open(cli)?;
     if devices {
-        let devices = companion.voice_devices();
+        let devices = VoiceDevices::probe_inputs().await;
         if cli.json {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&devices).map_err(|e| e.to_string())?
             );
         } else if devices.inputs.is_empty() {
-            println!("No input devices reported.");
+            println!("{}", devices.input_status.detail());
         } else {
             for d in &devices.inputs {
                 println!("{}{}", if d.is_default { "* " } else { "  " }, d.name);
             }
+            println!("{}", devices.input_status.detail());
         }
         return Ok(());
     }
+    let companion = open(cli)?;
     if let Some(text) = simulate {
         let outcome = companion
             .process_voice_transcript(&text)

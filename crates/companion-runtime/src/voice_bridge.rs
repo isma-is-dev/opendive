@@ -37,11 +37,96 @@ pub struct VoiceDevice {
     pub is_default: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceInputStatus {
+    Detected,
+    NoneReported,
+    Unavailable,
+}
+
+impl VoiceInputStatus {
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Detected => "The audio system reported inputs; recording was not tested.",
+            Self::NoneReported => "The audio system reported no microphone inputs.",
+            Self::Unavailable => {
+                "Could not check microphone inputs. Check the system audio settings and try again."
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceDevices {
     pub inputs: Vec<VoiceDevice>,
     pub outputs: Vec<VoiceDevice>,
+    pub input_status: VoiceInputStatus,
+}
+
+impl VoiceDevices {
+    /// Query the local audio backend without starting a stream, reading
+    /// samples, connecting to an ASR provider, or changing permissions.
+    pub async fn probe_inputs() -> Self {
+        match tokio::task::spawn_blocking(companion_voice::list_input_devices).await {
+            Ok(devices) => Self::from_inputs(devices),
+            Err(_) => Self::from_inputs(Err(companion_voice::VoiceError::Audio(
+                "input probe worker failed".into(),
+            ))),
+        }
+    }
+
+    fn from_inputs(
+        devices: Result<Vec<companion_voice::AudioDeviceInfo>, companion_voice::VoiceError>,
+    ) -> Self {
+        let (input_status, inputs) = match devices {
+            Ok(devices) if !devices.is_empty() => (
+                VoiceInputStatus::Detected,
+                devices
+                    .into_iter()
+                    .map(|d| VoiceDevice {
+                        id: d.id,
+                        name: d.name,
+                        is_default: d.is_default,
+                    })
+                    .collect(),
+            ),
+            Ok(_) => (VoiceInputStatus::NoneReported, Vec::new()),
+            Err(_) => (VoiceInputStatus::Unavailable, Vec::new()),
+        };
+        Self {
+            inputs,
+            outputs: Vec::new(),
+            input_status,
+        }
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+    use companion_voice::{AudioDeviceInfo, VoiceError};
+
+    #[test]
+    fn input_status_distinguishes_empty_error_and_reported_devices() {
+        let empty = VoiceDevices::from_inputs(Ok(Vec::new()));
+        let failed = VoiceDevices::from_inputs(Err(VoiceError::Audio("private OS details".into())));
+        let detected = VoiceDevices::from_inputs(Ok(vec![AudioDeviceInfo {
+            id: "fixture".into(),
+            name: "Test input".into(),
+            is_default: true,
+            kind: "microphone".into(),
+        }]));
+        assert!(empty.inputs.is_empty() && failed.inputs.is_empty());
+        assert_eq!(empty.input_status, VoiceInputStatus::NoneReported);
+        assert_eq!(failed.input_status, VoiceInputStatus::Unavailable);
+        assert_eq!(detected.input_status, VoiceInputStatus::Detected);
+        assert!(detected.inputs[0].is_default);
+        let wire = serde_json::to_string(&failed).unwrap();
+        assert!(wire.contains("unavailable"));
+        assert!(!wire.contains("private OS details"));
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -468,22 +553,8 @@ impl Companion {
         Ok(())
     }
 
-    pub fn voice_devices(&self) -> VoiceDevices {
-        let inputs = companion_voice::list_input_devices()
-            .map(|list| {
-                list.into_iter()
-                    .map(|d| VoiceDevice {
-                        id: d.name.clone(),
-                        name: d.name,
-                        is_default: d.is_default,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        VoiceDevices {
-            inputs,
-            outputs: Vec::new(),
-        }
+    pub async fn voice_devices(&self) -> VoiceDevices {
+        VoiceDevices::probe_inputs().await
     }
 
     pub async fn voice_snapshot(&self) -> (VoiceState, bool, String, String, bool) {
