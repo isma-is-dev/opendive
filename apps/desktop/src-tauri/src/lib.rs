@@ -1071,11 +1071,26 @@ fn live_hud_window_url(monitor: &MonitorInfo) -> String {
 async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
     let state = app.state::<AppState>();
     let companion = state.companion.clone();
-    let monitors = companion.backend().monitors().await.unwrap_or_default();
+    let Ok(monitors) = companion.backend().monitors().await else {
+        return state.hud_windows.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    };
     let mut labels = state.hud_windows.lock().unwrap_or_else(|e| e.into_inner());
     for monitor in &monitors {
         let label = format!("live-{}", monitor.id);
-        if !labels.contains(&label) {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.set_position(PhysicalPosition::new(monitor.bounds.x, monitor.bounds.y));
+            let _ = w.set_size(PhysicalSize::new(
+                monitor.bounds.width.max(1) as u32,
+                monitor.bounds.height.max(1) as u32,
+            ));
+            let _ = app.emit_to(label.as_str(), "opendive://hud-monitor", monitor);
+            if !labels.contains(&label) {
+                let _ = w.set_ignore_cursor_events(true);
+                let _ = w.show();
+                labels.push(label);
+            }
+        } else {
+            labels.retain(|l| l != &label);
             let url = live_hud_window_url(monitor);
             let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
                 .title("OpenDive Live")
@@ -1103,8 +1118,6 @@ async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
                 }
                 Err(err) => tracing::warn!(error = %err, "could not create Live HUD window"),
             }
-        } else if let Some(w) = app.get_webview_window(&label) {
-            let _ = w.set_position(PhysicalPosition::new(monitor.bounds.x, monitor.bounds.y));
         }
     }
     let stale: Vec<String> = labels
@@ -1340,12 +1353,6 @@ async fn status_stop(state: State<'_, AppState>) -> Result<(), String> {
     let _ = state.companion.voice_stop().await;
     let _ = state.companion.dictation_cancel().await;
     Ok(())
-}
-
-async fn sync_hud_windows(app: &AppHandle, _show: bool) {
-    // The HUD windows stay alive (transparent and click-through) once created;
-    // the webview hides its cursor, caption and question when tasks end.
-    let _ = ensure_hud_windows(app).await;
 }
 
 #[tauri::command]
@@ -1636,10 +1643,10 @@ pub fn run() {
                                     *last_q = None;
                                 }
                             }
-                            if cursor_event || question_event {
-                                sync_hud_windows(&forward_handle, true).await;
-                            } else if hide_cursor {
-                                sync_hud_windows(&forward_handle, false).await;
+                            // Refresh layout once per task. Never block cursor updates
+                            // or emergency-stop delivery on monitor enumeration.
+                            if matches!(&envelope.event, CompanionEvent::TaskCreated { .. }) {
+                                ensure_hud_windows(&forward_handle).await;
                             }
                             let _ = forward_handle.emit("opendive://event", &envelope);
                             if let Some(guide) = guide {

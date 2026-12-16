@@ -38,13 +38,13 @@ export function monitorCssSize(monitor: HudMonitor): { width: number; height: nu
   return { width: monitor.width / scale, height: monitor.height / scale };
 }
 
-export function isOnMonitor(monitor: HudMonitor, point: HudPoint, margin = 40): boolean {
+export function isOnMonitor(monitor: HudMonitor, point: HudPoint, margin = 0): boolean {
   const { width, height } = monitorCssSize(monitor);
   return (
     point.x >= -margin &&
     point.y >= -margin &&
-    point.x <= width + margin &&
-    point.y <= height + margin
+    point.x < width + margin &&
+    point.y < height + margin
   );
 }
 
@@ -67,6 +67,20 @@ export function shouldHandleCursorEvent(
     return true;
   }
   return monitor.primary;
+}
+
+/** Keep the caption clear of the pointer and inside the current display. */
+export function captionPosition(
+  target: HudPoint | null, width: number, height: number, screenW: number, screenH: number,
+): HudPoint {
+  const edge = 10;
+  if (!target) return { x: (screenW - width) / 2, y: screenH - height - 32 };
+  const x = target.x + 23 + width + edge <= screenW ? target.x + 23 : target.x - width - 14;
+  const y = target.y + 27 + height + edge <= screenH ? target.y + 27 : target.y - height - 14;
+  return {
+    x: Math.max(edge, Math.min(x, screenW - width - edge)),
+    y: Math.max(edge, Math.min(y, screenH - height - edge)),
+  };
 }
 
 export function cursorTransforms(point: HudPoint): { cursor: string; halo: string } {

@@ -1,14 +1,15 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { nearBottom, streamPainter } from "./streamPaint";
 import "./styles.css";
+import pointerUrl from "./agent-pointer.svg";
 import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
 import {
   ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
-  clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
+  captionPosition, clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
   isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
-  monitorCssSize, normalizeHudKind, normalizeMicLevel, questionStatusFromDictation, resolveQuestionAnchor,
+  monitorCssSize, normalizeMicLevel, questionStatusFromDictation, resolveQuestionAnchor,
   resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
 } from "./liveHudCore";
 import type { HudAnnotation } from "./liveHudCore";
@@ -79,7 +80,7 @@ function brandMarkSvg(cls = "brand-mark"): HTMLElement {
 function cursorMarkSvg(cls = "brand-mark cursor-mark"): HTMLElement {
   const span = document.createElement("span");
   span.className = cls;
-  span.innerHTML = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" aria-hidden="true"><path d="M5.1 2.8 19.4 10.9c.8.4.6 1.6-.3 1.8l-5.7 1.4-2.1 5.4c-.4.9-1.7.9-2.1 0L3.8 4.6c-.3-1 .5-2.2 1.3-1.8z" fill="currentColor" stroke="#0a0a0a" stroke-width="1.2" stroke-linejoin="round"/><path d="M6.6 5.1 15.9 10.4l-4.2 1c-.3.1-.5.2-.6.5l-1 4.1L6.6 5.1z" fill="rgba(255,255,255,0.32)"/></svg>`;
+  span.append(h("img", { src: pointerUrl, alt: "", draggable: "false" }));
   return span;
 }
 
@@ -2780,7 +2781,7 @@ async function initLiveHud(): Promise<void> {
   document.documentElement.dataset.theme = "dark";
   document.documentElement.dataset.motion = "full";
   const m = { ...GUIDE_MONITOR, primary: HUD_PRIMARY };
-  const { width: W, height: H } = monitorCssSize(m);
+  let { width: W, height: H } = monitorCssSize(m);
   const canvas = h("div", { class: "hud-canvas" });
   const svgNS = "http://www.w3.org/2000/svg";
   const trailSvg = document.createElementNS(svgNS, "svg");
@@ -2793,17 +2794,23 @@ async function initLiveHud(): Promise<void> {
   trailSvg.append(trailLine);
   const halo = h("div", { class: "hud-halo" });
   const cursor = h("div", { class: "hud-cursor" });
-  cursor.innerHTML = `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M4 2.5 19.5 11l-6.6 1.6L10.4 19z" fill="#9dbefe" stroke="#0b0b0b" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
+  const pointer = h("img", { src: pointerUrl, alt: "", draggable: "false" }) as HTMLImageElement;
+  cursor.append(pointer);
   const caption = h("div", { class: "hud-caption", role: "status", "aria-live": "polite" });
   const questionEl = h("div", { class: "hud-question", role: "alertdialog", "aria-live": "assertive" });
   const annotationLayer = h("div", { class: "hud-annotation-layer", "aria-hidden": "true" });
   canvas.append(trailSvg, annotationLayer, halo, cursor, caption, questionEl);
   $("#app")!.replaceChildren(canvas);
-  // HUD labels follow the app language when available.
-  try {
-    const snap = await snapshotWithRetry();
-    setLang(snap.settings.execution.language === "es" ? "es" : "en");
-  } catch { /* keep default */ }
+  const systemMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const reduced = () => systemMotion.matches || document.documentElement.dataset.motion === "reduce";
+  async function loadHudPreferences(): Promise<void> {
+    try {
+      const { execution } = (await snapshotWithRetry()).settings;
+      setLang(execution.language === "es" ? "es" : "en");
+      document.documentElement.dataset.motion = execution.reduceMotion ? "reduce" : "full";
+    } catch { /* The overlay remains available with the system preferences. */ }
+  }
+  await loadHudPreferences();
 
   const toLocal = (x: number, y: number) => toLocalPoint(m, x, y);
   const onMonitor = (p: { x: number; y: number }) => isOnMonitor(m, p);
@@ -2814,47 +2821,60 @@ async function initLiveHud(): Promise<void> {
   let questionPos: { x: number; y: number } | null = null;
   let questionHideTimer: number | null = null;
   let showTimer: number | null = null;
-  let trailTimer: number | null = null;
+  let pulse: HTMLElement | null = null;
+  let ownsTarget = m.primary;
+  const easing = "cubic-bezier(.22,.7,.21,1)";
 
-  function place(p: { x: number; y: number }): void {
-    pos = p;
+  function travel(node: HTMLElement, transform: string, duration: number): void {
+    // Animate from the currently displayed position, even if another step
+    // interrupts the previous movement. First placement is always instant.
+    const start = duration ? getComputedStyle(node).transform : "";
+    node.getAnimations().forEach((animation) => animation.cancel());
+    node.style.transform = transform;
+    if (duration && start && start !== "none") {
+      node.animate([{ transform: start }, { transform }], { duration, easing });
+    }
+  }
+  function place(p: { x: number; y: number }, duration = 0): void {
+    const ms = pos && !reduced() ? duration : 0;
     const transforms = cursorTransforms(p);
-    cursor.style.transform = transforms.cursor;
-    halo.style.transform = transforms.halo;
+    travel(cursor, transforms.cursor, ms);
+    travel(halo, transforms.halo, ms);
+    pos = p;
   }
   function showCursor(visible: boolean): void {
     cursor.classList.toggle("visible", visible);
-    halo.classList.toggle("visible", visible);
+    halo.classList.toggle("visible", visible && ["keys", "element", "type"].includes(lastKind));
   }
-  function ripple(p: { x: number; y: number }, kind: "action" | "ok" | "fail" = "action"): void {
-    const el = h("div", { class: `hud-ripple ${kind}` });
-    el.style.left = `${p.x}px`;
-    el.style.top = `${p.y}px`;
-    canvas.append(el);
-    window.setTimeout(() => el.remove(), 750);
+  function clickFeedback(): void {
+    if (!pos || reduced()) return;
+    pulse?.remove();
+    const ring = h("div", { class: "hud-ripple" }) as HTMLElement;
+    pulse = ring;
+    ring.style.left = pos.x + "px";
+    ring.style.top = pos.y + "px";
+    canvas.append(ring);
+    ring.addEventListener("animationend", () => ring.remove(), { once: true });
+    pointer.animate([{ transform: "scale(1)" }, { transform: "scale(.84)" }, { transform: "scale(1)" }],
+      { duration: 185, easing: "ease-out" });
   }
-  function clearTrail(): void {
-    if (trailTimer !== null) { window.clearTimeout(trailTimer); trailTimer = null; }
-    trailLine.setAttribute("opacity", "0");
-  }
-  function drawTrail(a: { x: number; y: number }, b: { x: number; y: number }): void {
+  function drawTrail(a: { x: number; y: number }, b: { x: number; y: number }, duration: number): void {
     trailLine.setAttribute("x1", String(a.x)); trailLine.setAttribute("y1", String(a.y));
-    trailLine.setAttribute("x2", String(a.x)); trailLine.setAttribute("y2", String(a.y));
-    trailLine.setAttribute("opacity", "0.8");
-    // Animate the line extending towards the drop point.
-    const started = performance.now();
-    const step = () => {
-      const p = Math.min(1, (performance.now() - started) / 110);
-      trailLine.setAttribute("x2", String(a.x + (b.x - a.x) * p));
-      trailLine.setAttribute("y2", String(a.y + (b.y - a.y) * p));
-      if (p < 1 && trailTimer !== null) window.requestAnimationFrame(step);
-    };
-    window.requestAnimationFrame(step);
-    trailTimer = window.setTimeout(() => { trailLine.setAttribute("opacity", "0"); trailTimer = null; }, 1400);
+    trailLine.setAttribute("x2", String(b.x)); trailLine.setAttribute("y2", String(b.y));
+    trailLine.setAttribute("opacity", "0.85");
+    if (duration) {
+      trailLine.setAttribute("pathLength", "1");
+      trailLine.setAttribute("stroke-dasharray", "1");
+      trailLine.animate([{ strokeDashoffset: "1" }, { strokeDashoffset: "0" }], { duration, easing });
+    }
   }
   function clearTimers(): void {
     if (showTimer !== null) { window.clearTimeout(showTimer); showTimer = null; }
-    clearTrail();
+    trailLine.getAnimations().forEach((animation) => animation.cancel());
+    trailLine.setAttribute("opacity", "0");
+    pointer.getAnimations().forEach((animation) => animation.cancel());
+    pulse?.remove();
+    pulse = null;
   }
   function hideQuestion(): void {
     if (questionHideTimer !== null) { window.clearTimeout(questionHideTimer); questionHideTimer = null; }
@@ -2907,6 +2927,7 @@ async function initLiveHud(): Promise<void> {
         return;
       }
       const anchor = decision.anchor;
+      currentActionId = null;
       if (decision.placeCursor) {
         place(anchor);
         showCursor(true);
@@ -2949,18 +2970,19 @@ async function initLiveHud(): Promise<void> {
     pos = null;
     currentActionId = null;
   }
-  function renderCaption(kind: string, label: string, result?: { ok: boolean }): void {
-    const kindText = normalizeHudKind(kind);
-    const resultEl = h("span", { class: `hud-result${result ? (result.ok ? " ok" : " fail") : ""}` }, result ? (result.ok ? "✓" : "✗") : "");
+  function renderCaption(kind: string, label: string, result?: { ok: boolean }, duration = 0): void {
+    const text = label || t("hud_" + kind);
+    const animate = caption.classList.contains("visible") && pos && !reduced();
     caption.replaceChildren(
-      h("span", { class: "hud-live-dot" }),
-      h("span", { class: "hud-brand" }, "OpenDive"),
-      h("span", { class: "hud-kind" }, kindText),
-      h("span", { class: "hud-label" }, label || ""),
-      resultEl,
-      h("span", { class: "hud-hint" }, "Live"),
+      h("span", { class: "hud-label" }, text),
+      result && h("span", {
+        class: "hud-result " + (result.ok ? "ok" : "fail"),
+        "aria-label": t(result.ok ? "hud_success" : "hud_failure"),
+      }, result.ok ? "✓" : "!"),
     );
     caption.className = "hud-caption visible";
+    const p = captionPosition(pos, caption.offsetWidth, caption.offsetHeight, W, H);
+    travel(caption, `translate3d(${Math.round(p.x)}px,${Math.round(p.y)}px,0)`, animate ? duration : 0);
   }
   let hudTask: string | null = null;
   let navigationStep = "";
@@ -3160,59 +3182,59 @@ async function initLiveHud(): Promise<void> {
     const hasPoint = typeof ev.x === "number" && typeof ev.y === "number";
     const hasTarget = typeof ev.toX === "number" && typeof ev.toY === "number";
     const from = hasPoint ? toLocal(ev.x, ev.y) : null;
-    // Only the HUD on the monitor that owns the action shows the cursor and
-    // caption; actions without coordinates show on the monitor with the
-    // cursor or on the primary monitor.
-    if (!shouldHandleCursorEvent(m, hasPoint, from, Boolean(pos))) {
-      if (activeQuestionId && !questionHideTimer) hideQuestion();
-      clearTimers();
-      caption.className = "hud-caption";
-      showCursor(false);
-      pos = null;
-      currentActionId = null;
-      return;
-    }
+    const to = hasTarget ? toLocal(ev.toX, ev.toY) : null;
+    // Every display sees the event. Remember the same owner across actions
+    // without coordinates, including when a drag crosses a display boundary.
+    const target = ev.kind === "drag" && to ? to : from;
+    if (target) ownsTarget = shouldHandleCursorEvent(m, true, target, false);
+    if (!ownsTarget) { hideAll(); return; }
     if (questionHideTimer === null) hideQuestion();
     clearTimers();
     lastKind = String(ev.kind ?? "action");
-    lastLabel = navigationStep && (lastKind === "keys" || lastKind === "element") ? navigationStep : String(ev.label ?? "");
+    // Never echo raw action summaries (paths, typed content, UIA IDs).
+    lastLabel = lastKind === "keys" || lastKind === "element" ? navigationStep : "";
     currentActionId = ev.actionId ?? null;
-    renderCaption(lastKind, lastLabel);
-    const to = hasTarget ? toLocal(ev.toX, ev.toY) : null;
-    if (from && onMonitor(from)) {
-      place(from);
+    const duration = reduced() ? 0 : Math.max(0, Number(ev.pacingMs ?? 120) - 25);
+    if (target) {
+      if (lastKind === "drag" && from && onMonitor(from)) {
+        place(from);
+        drawTrail(from, target, duration);
+      }
+      place(target, duration);
       showCursor(true);
     } else {
-      // Keep the caption without inventing a target on the desktop.
+      pos = null;
       showCursor(false);
     }
-    if (lastKind === "drag" && from && to && onMonitor(to)) {
-      ripple(from, "action");
-      showTimer = window.setTimeout(() => {
-        place(to);
-        drawTrail(from, to);
-        showTimer = window.setTimeout(() => { ripple(to, "action"); showTimer = null; }, 100);
-      }, 80);
-    } else if (from && (lastKind === "click" || lastKind === "scroll" || lastKind === "move")) {
-      if (lastKind !== "move") {
-        showTimer = window.setTimeout(() => { ripple(from, "action"); showTimer = null; }, 100);
-      }
-    }
+    renderCaption(lastKind, lastLabel, undefined, duration);
   }
   function applyResult(ev: any): void {
     if (!ev) return;
     const ok = resultMatchesAction(ev, currentActionId);
     if (ok === null) return;
     renderCaption(lastKind, lastLabel, { ok });
-    if (pos) ripple(pos, ok ? "ok" : "fail");
+    if (ok && (lastKind === "click" || lastKind === "drag")) clickFeedback();
   }
 
+  if (isTauri()) {
+    await getCurrentWindow().listen<{
+      id: number; bounds: { x: number; y: number; width: number; height: number };
+      scaleFactor: number; isPrimary: boolean;
+    }>("opendive://hud-monitor", ({ payload }) => {
+      if (payload.id !== m.id) return;
+      Object.assign(m, payload.bounds, { scale: payload.scaleFactor, primary: payload.isPrimary });
+      ({ width: W, height: H } = monitorCssSize(m));
+      trailSvg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    });
+  }
   await onEvent((envelope) => {
     const ev = envelope.event as any;
     if (!ev) return;
     // A previous task can finish after the next task has already begun.
     if (hudTask && ev.taskId && ev.taskId !== hudTask) return;
-    if (ev.type === "task_progress") {
+    if (ev.type === "settings_changed") {
+      void loadHudPreferences();
+    } else if (ev.type === "task_progress") {
       navigationStep = String(ev.note ?? "");
     } else if (ev.type === "agent_cursor") {
       applyCursor(ev);
@@ -3226,14 +3248,14 @@ async function initLiveHud(): Promise<void> {
       applyResult(ev);
     } else if (ev.type === "task_created") {
       hudTask = ev.task?.id ?? null;
+      ownsTarget = m.primary;
       navigationStep = "";
       hideAll();
       clearAnnotations();
     } else if ((ev.type === "task_finished" || ev.type === "task_state_changed")
-      && ev.state === "completed" && currentActionId) {
-      // Leave the final destination and result visible for one beat.
-      clearTimers();
-      showTimer = window.setTimeout(hideAll, 550);
+      && ["completed", "failed"].includes(ev.state) && currentActionId) {
+      if (showTimer !== null) window.clearTimeout(showTimer);
+      showTimer = window.setTimeout(hideAll, ev.state === "failed" ? 1200 : 650);
     } else if (ev.type === "task_finished" || ev.type === "emergency_stop") {
       if (ev.type === "emergency_stop" && ev.active) clearAnnotations();
       hideAll();
