@@ -36,8 +36,8 @@ maintainers.
   a transparent click-through **HUD** draws a visible agent cursor, an action
   caption with the outcome, click ripples and drag trails on the right monitor.
   When the planner needs a clarification it shows a **floating question next
-  to the cursor** and waits for a short **spoken answer** through Hex (or a
-  typed answer via `answer_live_question`), then continues the same task.
+  to the cursor**. Reply in the overlay or with the active speech recognizer
+  to continue the same task.
   Every action goes through policy, specific confirmations and freshness
   checks; stale clicks are rejected and semantically-unchanged screens are
   re-observed right before execution so slow models still work.
@@ -148,9 +148,8 @@ cargo run -p opendive-cli -- chat -m ollama/qwen2.5vl:7b "Hello, local world"
   is installed, OpenDive discovers its local API automatically
   (`local-api.json`, no endpoint to configure) and starts Hex if it is closed.
   The composer microphone runs a Hex dictation session with live partials;
-  Live Mode's `ask_user` tool shows the question next to the agent cursor,
-  listens for a short 6-second voice window, auto-finishes the Hex capture and
-  feeds the transcript back to the planner. No audio is stored.
+  Live Mode can reuse hands-free recognition, use a short Hex capture or
+  accept an answer typed in the overlay. The answer goes to the planner.
 - Raw audio is never stored; emergency voice phrases cancel locally before any
   model is consulted.
 
@@ -206,13 +205,10 @@ See [SECURITY.md](SECURITY.md), [PRIVACY.md](PRIVACY.md) and
   (`Windows.Media.Ocr`), verified on Windows 11; recognition quality depends on
   the installed OCR language packs and no per-word confidence is reported.
   Visual grounding for custom-drawn UIs still needs a vision-capable model.
-- Voice Mode streaming uses chunked re-transcription over HTTP/CLI engines
-  rather than a native streaming ASR library; latency depends on the engine.
-  Hex composer dictation and the Live `ask_user` spoken window were verified
-  against a local Hex 3.8.1 install; Hex's capture API has no end-of-turn
-  detection of its own, so spoken questions use a fixed short 6 s window
-  (partials can end it earlier) and Hex partials are optional depending on GPU
-  streaming.
+- Voice Mode uses local speech detection and a final ASR request per turn.
+  Auto-discovered Hex can preview speech while recording. A separate Hex
+  question capture can run for up to ten seconds. The new voice and
+  foreground-navigation changes await Windows verification.
 - Releases are currently **unsigned**; no auto-update is enabled. Do not
   assume notarisation or code-signing that has not been performed.
 - Benchmarks measure this app's own operations; they are not a claim of

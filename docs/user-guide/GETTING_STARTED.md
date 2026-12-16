@@ -105,6 +105,24 @@ which may use a local or remote model depending on your settings.
   The browser must be Chrome, Edge, Firefox, Brave, Chromium, Opera, Vivaldi or Zen.
   OpenDive checks the foreground window before sending the keys.
 
+### Navigate within one app
+
+With a browser focused, open the overlay and try **siguiente pestaña y busca
+en esta página** or **next tab and then find on page**. Combine up to four of
+the field and browser shortcuts above. OpenDive checks the entire list before
+starting, shows the current step, and checks permissions separately for each
+action. Changing windows or declining a step stops the sequence. Completed
+steps remain in effect. The result reports the keyboard shortcuts sent.
+The app may handle them differently from other browsers.
+
+On Windows, try **enfoca el campo correo electrónico**, **enfoca el botón
+guardar** or **focus link help**. Match the accessible label in the target
+app. OpenDive asks Windows to move keyboard focus to one matching visible,
+enabled control. It leaves values untouched and never invokes the button.
+Password controls, missing labels, multiple matches and searches that hit
+the time or size limit can prevent an action. Custom-drawn apps may expose
+no usable labels.
+
 ### Voice input
 
 With a text field focused, **Win+H** opens Windows online voice typing where
@@ -120,6 +138,14 @@ keeps up to 320 ms of recent input to retain the start of the phrase. With
 auto-discovered Hex it can preview transcripts while you speak. Only final
 transcripts start tasks. Emergency phrases can stop a task during a preview.
 
+A new utterance interrupts the previous voice turn. Stopping listening also
+cancels its pending task. Other chat sessions can keep generating. If wake
+phrases are enabled, begin a command with “Hey OpenDive” or “Oye OpenDive”.
+The recognizer still processes speech to detect that phrase. Emergency
+phrases remain available without a wake phrase. Switching to Offline in the
+desktop app stops the current voice session. Start listening again with a
+local speech recognizer.
+
 ### Visual tasks (experimental)
 
 Select a local model with vision and tool calling as the default in Settings.
@@ -132,6 +158,9 @@ that step only. Session history can still contain the request and textual
 answer. A local endpoint must actually run local inference. Do not configure
 a forwarding proxy. OpenDive disables redirects and automatic chat fallback
 for visual tasks. Images above 16 megapixels or 12 MiB encoded PNG are rejected.
+Within a visual task the last encoded image (up to 4 MiB) can be reused
+when a fresh capture has the same pixels, geometry and monitor. OpenDive
+releases this in-memory cache when the task ends.
 
 ## 6. Live Mode (computer use)
 
@@ -143,9 +172,14 @@ Press **Esc / emergency shortcut** or say "para"/"stop" to stop immediately.
 
 While a task runs, a transparent HUD shows the agent cursor, an action caption
 with ✓/✗ and ripples/trails on the monitor where the action happens. If the
-planner calls `ask_user`, a floating question appears next to the cursor and
-OpenDive listens for a short spoken answer through Hex for up to 6 seconds,
-then continues the task with that answer.
+planner calls `ask_user`, a question appears next to the cursor. Open the
+overlay and use the separate reply field to answer without losing your draft.
+The reply returns to that question and cannot grant permission. While
+hands-free listening is active, you can speak the answer using the current
+recognizer. Otherwise OpenDive tries Hex for up to 10 seconds of recording.
+If speech input is unavailable, you can still type. The question expires
+after one minute. Never include a password or other secrets in your answer,
+which is sent to the task's model.
 
 ## 7. Voice
 
