@@ -683,7 +683,7 @@ impl Companion {
                     }
                 }
             }
-            Err(err) if live_only || Self::visual_request(text) => return Err(err),
+            Err(err) if live_only || !Self::allows_chat_fallback(text) => return Err(err),
             Err(_) => {}
         }
 

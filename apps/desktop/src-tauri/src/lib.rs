@@ -648,6 +648,11 @@ async fn respond_confirmation(
 }
 
 #[tauri::command]
+fn allows_chat_fallback(objective: String) -> bool {
+    Companion::allows_chat_fallback(&objective)
+}
+
+#[tauri::command]
 fn preview_command(objective: String) -> Option<companion_runtime::CommandPreview> {
     Companion::preview_command(&objective)
 }
@@ -1699,6 +1704,7 @@ pub fn run() {
             revoke_all_grants,
             pending_confirmations,
             respond_confirmation,
+            allows_chat_fallback,
             preview_command,
             needs_desktop_focus,
             start_live,

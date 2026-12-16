@@ -628,6 +628,12 @@ impl Companion {
         lines.join("\n")
     }
 
+    /// Rejected local commands and visual requests cannot be retried as
+    /// plain chat, which may use a different (possibly remote) provider.
+    pub fn allows_chat_fallback(objective: &str) -> bool {
+        !Self::visual_request(objective) && IntentRouter::parse_plan(objective).is_none()
+    }
+
     pub fn preview_command(objective: &str) -> Option<CommandPreview> {
         if objective.len() > 2048 {
             return None;

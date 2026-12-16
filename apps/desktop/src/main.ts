@@ -1224,8 +1224,13 @@ function renderChatView(): HTMLElement {
       // plain streaming chat instead of refusing.
       if (isVisualRequest(text) && attachments.length) throw new Error(t("visionAttachments"));
       if (!attachments.length) {
+        let started: T.LiveStartResult | undefined;
         try {
-          const started = await api.startLive(text, snap.session?.id ?? null);
+          started = await api.startLive(text, snap.session?.id ?? null);
+        } catch (liveErr) {
+          if (isVisualRequest(text) || !await api.allowsChatFallback(text)) throw liveErr;
+        }
+        if (started) {
           state.liveSessionId = started.task.sessionId;
           state.tasks[started.task.id] ??= started.task;
           state.liveLog = [];
@@ -1239,9 +1244,6 @@ function renderChatView(): HTMLElement {
           await refreshSessions();
           state.composerCtl?.update();
           return;
-        } catch (liveErr) {
-          if (isVisualRequest(text)) throw liveErr;
-          console.warn("Desktop agent unavailable, falling back to chat:", liveErr);
         }
       }
       const response = await api.sendChat({
@@ -2637,7 +2639,7 @@ async function initOverlay(): Promise<void> {
         state.overlay.sessionId = started.task.sessionId;
       } catch (err) {
         // Explicit local shortcuts must never turn into provider requests.
-        if (command || background || visualTask) throw err;
+        if (command || background || visualTask || !await api.allowsChatFallback(text)) throw err;
         const response = await api.sendChat({
           sessionId: state.overlay.sessionId, content: text, model: modelSel.value || null,
           ephemeral: snap.settings.execution.ephemeralByDefault,
