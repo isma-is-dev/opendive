@@ -41,6 +41,35 @@ screenshots to disk. Live/destructive manual checks are documented as
 - Emergency stop pre-empts model calls and action execution; loop detection
   stops repeated failing actions; provider errors fail honestly.
 
+## Manual microphone check (Hex)
+
+Use a machine with a microphone and a local Hex installation. Open Hex first,
+enable its local capture API, select your microphone and use an English
+recognition model for this test. Grant microphone access through the normal OS
+prompt if needed. Quit any other app using the same input. Do not speak private
+information during the test.
+
+From the repository root:
+
+```sh
+cargo test -p companion-runtime --test real_voice -- --ignored --nocapture
+```
+
+Wait for `Listening`, then say **The color is blue**. A pass requires the spoken
+sample to be recognized, dictation to finish and the question to close.
+Missing Hex, silence, incorrect recognition or a timeout is a failure, not a
+skip. The test uses a temporary data directory, no model provider and a mock
+desktop backend; Hex itself and the microphone are real. No transcript is
+printed by the test. Review Hex's own data and model settings separately.
+
+This does not test the installed desktop UI. In a separate local app run, use
+the composer mic to dictate a non-sensitive sentence, then start dictating
+again and double-press Escape while the OpenDive window is focused. Check that
+the capture stops, no late text reaches the composer, and clearing the
+emergency stop leaves the mic off until you explicitly start it again. Record
+OS, app commit, Hex version, and pass / fail / not tested. No audio or
+transcript is needed as evidence.
+
 ## Manual verification checklist (Windows 11)
 
 1. Global hotkey shows/hides overlay over another app.
