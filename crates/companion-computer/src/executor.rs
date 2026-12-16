@@ -655,6 +655,14 @@ impl Executor {
             );
         }
 
+        // Sample only after authorization, so an approval click never
+        // counts as taking over. Unsupported backends return Ok(None).
+        let initial_input = if requires_fresh_context(action) && options.pacing_ms > 0 {
+            self.backend.input_activity()
+        } else {
+            Ok(None)
+        };
+
         // 6b. Publish the visible agent cursor / action caption and give the
         // user a moment to follow modifying actions on the Live HUD.
         let (kind, mut cx, mut cy, tx, ty) = cursor_info(action);
@@ -751,6 +759,35 @@ impl Executor {
             }
         }
 
+        // The HUD is click-through. During its lead time we inject no input,
+        // so a changed OS tick on an observed action invalidates the plan.
+        // Direct keyboard commands may still see the launch key being released.
+        let interrupted = match initial_input {
+            Ok(None) => false,
+            Err(_) => true,
+            Ok(Some(before)) => match self.backend.input_activity() {
+                Ok(Some(now)) => {
+                    let dx = f64::from(now.pointer.0) - f64::from(before.pointer.0);
+                    let dy = f64::from(now.pointer.1) - f64::from(before.pointer.1);
+                    dx.hypot(dy) > 12.0
+                        || (envelope.observation.is_some() && now.last_input_tick != before.last_input_tick)
+                }
+                _ => true,
+            },
+        };
+        if interrupted {
+            let reason = "Desktop input changed before the action. Give a new command.".to_string();
+            return finish(
+                ExecutionStatus::ContextChanged { reason: reason.clone() },
+                false,
+                reason,
+                serde_json::Value::Null,
+                false,
+                None,
+                None,
+            );
+        }
+
         // 7. Execute with timeout, cancellation and emergency pre-emption.
         let timeout = std::time::Duration::from_millis(options.timeout_ms.max(1));
         let cancel = options.cancel.clone().unwrap_or_default();
@@ -809,6 +846,19 @@ impl Executor {
                     reason,
                     serde_json::Value::Null,
                     false,
+                    None,
+                    None,
+                );
+            }
+            Err(ExecError::ContextChanged(reason)) => {
+                // A pointer move or part of a drag/text insertion may have
+                // already happened. Never retry this action automatically.
+                return finish(
+                    ExecutionStatus::ContextChanged { reason: reason.clone() },
+                    false,
+                    reason,
+                    serde_json::Value::Null,
+                    true,
                     None,
                     None,
                 );
@@ -989,6 +1039,7 @@ impl Executor {
     async fn run_backend(&self, action: &Action) -> Result<(serde_json::Value, String), ExecError> {
         let map_platform = |e: PlatformError| match e {
             PlatformError::Unsupported(msg) => ExecError::Unsupported(msg),
+            PlatformError::Stale(msg) => ExecError::ContextChanged(msg),
             other => ExecError::Platform(other.to_string()),
         };
         let result = match action {
@@ -1389,6 +1440,7 @@ impl Executor {
 }
 
 enum ExecError {
+    ContextChanged(String),
     Platform(String),
     Unsupported(String),
     Verification(String),

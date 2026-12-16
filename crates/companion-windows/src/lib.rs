@@ -25,7 +25,7 @@ use std::sync::Once;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::{BSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, GlobalFree, BOOL, HANDLE, HGLOBAL, HWND, LPARAM, RECT,
+    CloseHandle, GetLastError, GlobalFree, BOOL, HANDLE, HGLOBAL, HWND, LPARAM, POINT, RECT,
     RPC_E_CHANGED_MODE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -67,7 +67,7 @@ use windows::Win32::UI::HiDpi::{
     MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    GetLastInputInfo, LASTINPUTINFO, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
     MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
     MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
@@ -79,7 +79,7 @@ use windows::Win32::UI::Shell::{
     FO_DELETE, SHFILEOPSTRUCTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetPhysicalCursorPos, GetSystemMetrics, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
@@ -312,9 +312,17 @@ pub fn parse_key_name(name: &str) -> Option<ParsedKey> {
 /// Normalises an absolute screen coordinate into the 0..=65535 range expected
 /// by `MOUSEEVENTF_ABSOLUTE` (with `MOUSEEVENTF_VIRTUALDESK`).
 pub(crate) fn normalize_absolute(coord: i32, origin: i32, size: i32) -> i32 {
-    let denom = (size.saturating_sub(1)).max(1) as i64;
-    let scaled = ((coord as i64 - origin as i64) * 65535) / denom;
-    scaled.clamp(0, 65535) as i32
+    let offset = i64::from(coord) - i64::from(origin);
+    let extent = i64::from(size.max(1));
+    if offset <= 0 {
+        return 0;
+    }
+    if offset >= extent - 1 {
+        return 65535;
+    }
+    // Aim at the middle of the pixel's 16-bit bucket, including on
+    // displays with negative virtual origins.
+    ((offset * 65536 + 32768) / extent) as i32
 }
 
 static DPI_INIT: Once = Once::new();
@@ -1883,6 +1891,20 @@ fn virtual_screen() -> (i32, i32, i32, i32) {
     )
 }
 
+fn physical_pointer() -> PlatformResult<(i32, i32)> {
+    let mut point = POINT::default();
+    unsafe { GetPhysicalCursorPos(&mut point) }
+        .map_err(|_| PlatformError::Stale("Cannot verify the pointer position".into()))?;
+    Ok((point.x, point.y))
+}
+
+fn require_pointer(x: i32, y: i32) -> PlatformResult<()> {
+    if physical_pointer()? != (x, y) {
+        return Err(PlatformError::Stale("Pointer moved off target. Give a new command.".into()));
+    }
+    Ok(())
+}
+
 fn move_pointer_sync(x: i32, y: i32) -> PlatformResult<ActionResult> {
     let (vx, vy, vw, vh) = virtual_screen();
     let dx = normalize_absolute(x, vx, vw);
@@ -1890,6 +1912,7 @@ fn move_pointer_sync(x: i32, y: i32) -> PlatformResult<ActionResult> {
     let flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
     let sent = send_inputs(&[mouse_input(dx, dy, 0, flags)]);
     if sent == 1 {
+        require_pointer(x, y)?;
         Ok(ok_result(format!("pointer moved to {x},{y}")))
     } else {
         Ok(fail_result(format!(
@@ -1915,6 +1938,7 @@ fn click_sync(x: i32, y: i32, button: MouseButton, count: u32) -> PlatformResult
         if i > 0 {
             std::thread::sleep(Duration::from_millis(10));
         }
+        require_pointer(x, y)?;
         let sent_down = send_inputs(&[mouse_input(0, 0, 0, down)]);
         let sent_up = send_inputs(&[mouse_input(0, 0, 0, up)]);
         if sent_down != 1 || sent_up != 1 {
@@ -1948,9 +1972,17 @@ fn type_text_sync(text: &str) -> PlatformResult<ActionResult> {
     if inputs.is_empty() {
         return Ok(ok_result("empty text: no-op"));
     }
+    let target = unsafe { GetForegroundWindow() };
     let mut sent_total: usize = 0;
     for chunk in inputs.chunks(20) {
-        sent_total += send_inputs(chunk) as usize;
+        if target.0.is_null() || unsafe { GetForegroundWindow() } != target {
+            return Err(PlatformError::Stale("Window changed during typing. Check the text before retrying.".into()));
+        }
+        let sent = send_inputs(chunk) as usize;
+        sent_total += sent;
+        if sent != chunk.len() {
+            break;
+        }
     }
     if sent_total == inputs.len() {
         Ok(ok_result(format!(
@@ -2081,6 +2113,9 @@ fn scroll_sync(
     }
     // Wheel input requires the cursor position to be current; a plain
     // SendInput with WHEEL uses the current pointer position.
+    if let (Some(px), Some(py)) = (x, y) {
+        require_pointer(px, py)?;
+    }
     let sent = send_inputs(&inputs);
     if sent as usize == inputs.len() {
         Ok(ok_result(format!("scrolled dx={delta_x} dy={delta_y}")))
@@ -2097,31 +2132,52 @@ fn drag_sync(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> PlatformResult<A
     if !moved.ok {
         return Ok(moved);
     }
-    let down_sent = send_inputs(&[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTDOWN)]);
-    let mut steps_ok = down_sent == 1;
-    for i in 1..=12 {
-        let x = from_x + (to_x - from_x) * i / 12;
-        let y = from_y + (to_y - from_y) * i / 12;
-        steps_ok &= move_pointer_sync(x, y).map(|r| r.ok).unwrap_or(false);
-        std::thread::sleep(Duration::from_millis(8));
+    require_pointer(from_x, from_y)?;
+    if send_inputs(&[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTDOWN)]) != 1 {
+        return Ok(fail_result("Could not start drag"));
     }
-    // Always release the button, even if an intermediate move failed.
-    let up_sent = send_inputs(&[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP)]);
-    if steps_ok && up_sent == 1 {
-        Ok(ok_result(format!(
-            "dragged {from_x},{from_y} -> {to_x},{to_y}"
-        )))
-    } else {
-        Ok(fail_result(format!(
-            "drag incomplete (steps_ok={steps_ok}, release_sent={up_sent})"
-        )))
+    let movement = (|| -> PlatformResult<()> {
+        let mut previous = (from_x, from_y);
+        for i in 1..=12_i64 {
+            require_pointer(previous.0, previous.1)?;
+            let interpolate = |a: i32, b: i32| {
+                (i64::from(a) + (i64::from(b) - i64::from(a)) * i / 12) as i32
+            };
+            let next = (interpolate(from_x, to_x), interpolate(from_y, to_y));
+            if !move_pointer_sync(next.0, next.1)?.ok {
+                return Err(PlatformError::Stale("Drag interrupted".into()));
+            }
+            previous = next;
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        require_pointer(to_x, to_y)
+    })();
+    // Never leave the button down when an intermediate check fails.
+    if send_inputs(&[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP)]) != 1 {
+        return Err(PlatformError::Stale("Could not release the mouse. Check the drag.".into()));
     }
+    movement?;
+    Ok(ok_result(format!("dragged {from_x},{from_y} -> {to_x},{to_y}")))
 }
 
 #[async_trait]
 impl PlatformBackend for WindowsBackend {
     fn capabilities(&self) -> PlatformCapabilities {
         capabilities()
+    }
+
+    fn input_activity(&self) -> PlatformResult<Option<companion_platform::InputActivity>> {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+            return Err(PlatformError::Stale("Cannot verify desktop input".into()));
+        }
+        Ok(Some(companion_platform::InputActivity {
+            pointer: physical_pointer()?,
+            last_input_tick: info.dwTime,
+        }))
     }
 
     async fn windows(&self) -> PlatformResult<Vec<WindowInfo>> {

@@ -556,6 +556,12 @@ impl AgentPlanner {
                                     actions_executed += 1;
                                     let _ = task.record_action().await;
                                 }
+                                if let ExecutionStatus::ContextChanged { reason } = &outcome.status {
+                                    // A user takeover ends the whole batch. Never let a
+                                    // later tool call or model retry reclaim the desktop.
+                                    finished = Some(self.stop_outcome(&task, reason.clone()).await);
+                                    break;
+                                }
                                 last_attempt_ok = Some(outcome.ok);
                                 if !outcome.ok {
                                     actions_failed += 1;
