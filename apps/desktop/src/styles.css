@@ -810,6 +810,10 @@ body.orb-body #app { display: flex; align-items: center; justify-content: center
 .orb:hover { transform: scale(1.05); border-color: rgba(157, 190, 254, 0.6); }
 .orb:active { transform: scale(0.96); }
 .orb:focus-visible { outline: 2px solid #9dbefe; outline-offset: 3px; }
+.orb-announcement {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
 .orb-mark { width: 32px; height: 32px; color: #9dbefe; transition: transform 70ms linear; }
 .orb-ring {
   position: absolute; inset: -7px; border-radius: 50%;

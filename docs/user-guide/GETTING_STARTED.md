@@ -160,6 +160,11 @@ faster-whisper-server, speaches) in Settings → Voice. Say "para", "detente",
 "cancela", "stop" to cancel locally; speaking while OpenDive is talking
 interrupts speech (barge-in).
 
+**Minimal Companion mode:** entering the orb does not start the microphone.
+Press its button (or Space when focused) to start and pause listening. Press
+Escape on the orb, right-click it, or use **Show OpenDive** from the tray to
+return to the main window. An emergency stop never restarts capture on its own.
+
 ## 8. Guide Mode
 
 Ask "enséñame cómo..." or open Guide, type an instruction, and OpenDive

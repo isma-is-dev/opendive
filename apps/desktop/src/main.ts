@@ -3230,113 +3230,155 @@ async function initOrb(): Promise<void> {
   document.documentElement.dataset.motion = "full";
   document.body.classList.add("orb-body");
   let lang: "en" | "es" = "en";
+  let active = false;
+  let taskActive = false;
+  let emergency = false;
   try {
     const snap = await snapshotWithRetry();
     lang = snap.settings.execution.language === "es" ? "es" : "en";
     setLang(lang);
-  } catch { /* keep default */ }
-  const labels = () => lang === "es"
+    document.documentElement.dataset.motion = snap.settings.execution.reduceMotion ? "reduce" : "full";
+    emergency = snap.emergencyActive;
+    active = !emergency && snap.voice.listening;
+    taskActive = !emergency && Boolean(snap.activeTask);
+  } catch { /* the orb remains paused if its state is unknown */ }
+  const labels = lang === "es"
     ? {
         start: "Companion: empezar a escuchar",
         pause: "Companion: pausar escucha y acciones",
-        resume: "Companion: reanudar escucha",
-        error: "No se pudo iniciar la voz continua. Configura un motor ASR en Ajustes → Voz, o pulsa para reintentar.",
-        exit: "Clic derecho: salir del modo Companion",
+        error: "No se pudo iniciar la voz continua. Configura un motor ASR en Ajustes → Voz.",
+        pauseError: "No se pudo confirmar la pausa. Vuelve a pulsar para reintentar.",
+        exitError: "No se pudo restaurar la ventana. Pulsa Esc para reintentar.",
+        exit: "Esc o clic derecho para volver a la ventana principal.",
+        stopped: "Parada activa. El micrófono no se reanudará solo.",
       }
     : {
         start: "Companion: start listening",
         pause: "Companion: pause listening and actions",
-        resume: "Companion: resume listening",
-        error: "Could not start continuous voice. Configure an ASR engine in Settings → Voice, or click to retry.",
-        exit: "Right-click: exit Companion mode",
+        error: "Could not start continuous voice. Configure speech recognition in Settings → Voice.",
+        pauseError: "Could not confirm pause. Activate the button again to retry.",
+        exitError: "Could not restore the main window. Press Escape to retry.",
+        exit: "Escape or right-click to return to the main window.",
+        stopped: "Emergency stop is active. The microphone will not resume on its own.",
       };
   const orb = h("button", {
-    class: "orb", id: "orb", type: "button",
-    title: labels().start, "aria-label": labels().start, "aria-pressed": "false",
+    class: "orb", id: "orb", type: "button", "aria-describedby": "orb-announcement",
+    "aria-label": labels.start, "aria-pressed": "false",
   }, cursorMarkSvg("orb-mark cursor-mark"), h("span", { class: "orb-ring", "aria-hidden": "true" }), h("span", { class: "orb-badge", "aria-hidden": "true" })) as HTMLButtonElement;
-  $("#app")!.replaceChildren(orb);
-
-  let active = false;
-  let busy = false;
-  let taskActive = false;
+  const announcement = h("span", { id: "orb-announcement", class: "orb-announcement", role: "status", "aria-live": "polite" });
+  $("#app")!.replaceChildren(orb, announcement);
+  let pending: "resume" | "pause" | "exit" | null = null;
+  let revision = 0;
   let lastError = "";
   function render(): void {
-    const st = lastError ? "error" : taskActive ? "working" : active ? "listening" : "paused";
+    const st = lastError ? "error" : taskActive || pending ? "working" : active ? "listening" : "paused";
     orb.dataset.state = st;
     orb.classList.toggle("paused", !active);
     orb.classList.toggle("error", Boolean(lastError));
     orb.setAttribute("aria-pressed", String(active));
-    const label = lastError ? labels().error : active ? labels().pause : labels().resume;
-    orb.title = lastError ? label + " · " + labels().exit : label + " · " + labels().exit;
+    orb.setAttribute("aria-busy", String(Boolean(pending)));
+    const label = active ? labels.pause : labels.start;
+    const message = (emergency ? labels.stopped + " " : lastError ? lastError + " " : "") + labels.exit;
+    orb.title = label + " · " + message;
     orb.setAttribute("aria-label", label);
+    if (announcement.textContent !== message) announcement.textContent = message;
     if (st !== "listening") orb.style.setProperty("--mic", "0");
     const badge = orb.querySelector(".orb-badge");
     if (badge) badge.replaceChildren(h("span", { class: active ? "orb-stop-square" : "orb-play" }));
   }
   async function resume(): Promise<void> {
-    if (busy) return;
-    busy = true;
+    if (pending || emergency) return;
+    const request = ++revision;
+    pending = "resume";
+    lastError = "";
+    render();
     try {
       await api.companionResume();
-      active = true;
-      lastError = "";
+      if (request === revision && !emergency) active = true;
     } catch (err) {
-      active = false;
-      lastError = errorMessage(err);
+      if (request === revision) lastError = labels.error + " " + errorMessage(err);
     } finally {
-      busy = false;
-      render();
+      if (request === revision) { pending = null; render(); }
     }
   }
   async function pause(): Promise<void> {
-    if (busy) return;
-    busy = true;
-    try { await api.companionPause(); } catch { /* ignore */ }
-    active = false;
-    taskActive = false;
-    busy = false;
+    if (pending) return;
+    const request = ++revision;
+    pending = "pause";
+    lastError = "";
     render();
+    try {
+      await api.companionPause();
+      if (request === revision) { active = false; taskActive = false; }
+    } catch (err) {
+      // Keep the last known capture state. A failed IPC reply is not proof
+      // the microphone or a pending task has stopped.
+      if (request === revision) lastError = labels.pauseError + " " + errorMessage(err);
+    } finally {
+      if (request === revision) { pending = null; render(); }
+    }
+  }
+  async function leave(): Promise<void> {
+    if (pending === "exit") return;
+    ++revision;
+    pending = "exit";
+    lastError = "";
+    render();
+    try {
+      await api.companionExit();
+      active = false;
+      taskActive = false;
+    } catch (err) {
+      lastError = labels.exitError + " " + errorMessage(err);
+    } finally {
+      pending = null;
+      render();
+    }
   }
   orb.onclick = () => { if (active) void pause(); else void resume(); };
-  orb.oncontextmenu = (ev: MouseEvent) => { ev.preventDefault(); void api.companionExit().catch(() => {}); };
+  orb.oncontextmenu = (ev: MouseEvent) => { ev.preventDefault(); void leave(); };
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !ev.repeat) { ev.preventDefault(); void leave(); }
+  });
   await onEvent((envelope) => {
     const ev = envelope.event as any;
     if (!ev) return;
-    if (ev.type === "voice") {
+    if (ev.type === "emergency_stop") {
+      emergency = Boolean(ev.active);
+      if (emergency) {
+        active = false;
+        taskActive = false;
+        if (pending !== "exit") { ++revision; pending = null; }
+      }
+    } else if (ev.type === "voice") {
+      if (emergency || pending === "exit") return;
       const inner = ev.event ?? {};
       if (inner.type === "audio_level") {
-        orb.style.setProperty("--mic", normalizeMicLevel(Number(inner.rms || 0)).toFixed(3));
+        if (active) orb.style.setProperty("--mic", normalizeMicLevel(Number(inner.rms || 0)).toFixed(3));
         return;
       }
       if (inner.type === "state_changed") {
         const vst = String(inner.state ?? "");
-        if (["listening", "capturing", "transcribing", "thinking", "speaking"].includes(vst)) {
-          active = true;
-          lastError = "";
-        } else if (vst === "idle") {
+        if (vst === "idle") {
           active = false;
+        } else if (active || pending === "resume") {
+          active = ["listening", "capturing", "transcribing", "thinking", "speaking"].includes(vst);
         }
       } else if (inner.type === "error") {
         active = false;
-        lastError = String(inner.message || labels().error);
+        lastError = String(inner.message || labels.error);
       }
     } else if (ev.type === "task_created" || ev.type === "task_progress" || ev.type === "task_action_proposed" || ev.type === "agent_cursor") {
-      if (ev.type !== "agent_cursor" || ev.active) taskActive = true;
+      if (!emergency && (ev.type !== "agent_cursor" || ev.active)) taskActive = true;
     } else if (ev.type === "task_state_changed") {
-      if (["completed", "failed", "cancelled"].includes(String(ev.state))) taskActive = false;
-      else taskActive = true;
+      taskActive = !emergency && !["completed", "failed", "cancelled"].includes(String(ev.state));
     } else if (ev.type === "task_finished") {
       taskActive = false;
-    } else if (ev.type === "emergency_stop") {
-      if (ev.active) { active = false; taskActive = false; }
-    } else if (ev.type === "notice" && ev.level === "error") {
-      lastError = String(ev.message || labels().error);
     }
     render();
   });
+  // Entering the presentation mode alone does not request microphone access.
   render();
-  // Opened fresh: start listening right away; no chat, just the orb.
-  await resume();
 }
 
 // ---------------------------------------------------------------------------

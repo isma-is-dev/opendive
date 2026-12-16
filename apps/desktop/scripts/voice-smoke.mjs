@@ -20,6 +20,7 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
   let listener;
   let stopAttempts = 0;
   let shortcutAttempts = 0;
+  let companionPauses = 0;
   let hold;
   let release;
   const snapshot = {
@@ -69,6 +70,11 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
           snapshot.settings.execution.hotkey = args.patch.execution.hotkey;
           return { settings: structuredClone(snapshot.settings), hotkeyRegistered: true, hotkeyError: null };
         case "toggle_overlay": return { overlayVisible: true, pinned: false };
+        case "companion_resume":
+        case "companion_exit": return;
+        case "companion_pause":
+          if (!companionPauses++) throw Error("Fixture: pause unacknowledged");
+          return;
         case "dictation_start": return;
         case "hex_status": return {};
         case "pending_confirmations": return [...requests.values()].filter(r => r.expiresAtUnixMs > Date.now());
@@ -127,7 +133,8 @@ async function open(view, options = {}) {
   const { language = "es", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false, readyModel = false } = options;
   const page = await browser.newPage({
     offline: true, serviceWorkers: "block", permissions: [],
-    viewport: view === "statusbar" ? { width, height: 52 } : { width: 1080, height: 720 },
+    viewport: view === "statusbar" ? { width, height: 52 }
+      : view === "orb" ? { width: 124, height: 124 } : { width: 1080, height: 720 },
   });
   contexts++;
   page.setDefaultTimeout(4000);
@@ -439,7 +446,33 @@ try {
   await hud.getByText("Listening…", { exact: true }).waitFor();
   await close(hud);
   console.log("PASS floating question does not say Listening before the capture starts");
-  console.log("PASS " + audits + " focused axe checks for the capsule, composers and permission dialogs");
+  const orbMode = await open("orb", { language: "en" });
+  const orb = orbMode.locator("#orb");
+  await orb.waitFor();
+  assert.equal(await orb.getAttribute("aria-pressed"), "false");
+  assert.deepEqual(await calls(orbMode, "companion_resume"), []);
+  await checkAccessibility(orbMode, "#app");
+  await orb.press("Space");
+  await orbMode.waitForFunction(() => document.getElementById("orb").getAttribute("aria-pressed") === "true");
+  await orb.press("Space");
+  await orbMode.getByText(/Could not confirm pause/).waitFor();
+  assert.equal(await orb.getAttribute("aria-pressed"), "true");
+  await orb.press("Space");
+  await orbMode.waitForFunction(() => document.getElementById("orb").getAttribute("aria-pressed") === "false");
+  await orbMode.evaluate(() => window.fixture.holdNext("companion_resume"));
+  await orb.press("Space");
+  await orbMode.waitForFunction(() => window.fixture.calls.filter(call => call.command === "companion_resume").length === 2);
+  await emit(orbMode, { type: "emergency_stop", active: true });
+  await orbMode.evaluate(() => window.fixture.complete());
+  await emit(orbMode, { type: "emergency_stop", active: false });
+  await voice(orbMode, "state_changed", { state: "listening" });
+  assert.equal(await orb.getAttribute("aria-pressed"), "false");
+  await orb.press("Escape");
+  assert.equal((await calls(orbMode, "companion_exit")).length, 1);
+  assert.equal((await calls(orbMode, "companion_resume")).length, 2);
+  await close(orbMode);
+  console.log("PASS orb opens without starting audio, preserves failed pause, discards late Start and exits by Escape");
+  console.log("PASS " + audits + " focused axe checks for the capsule, composers, permission dialogs and orb");
   console.log("PASS " + contexts + " isolated browser contexts; no native actions or network requests");
 } catch (error) {
   if (failures.length) console.error(failures);

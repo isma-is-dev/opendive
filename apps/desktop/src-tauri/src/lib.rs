@@ -44,6 +44,7 @@ struct AppState {
     last_cursor: Mutex<Option<serde_json::Value>>,
     last_question: Mutex<Option<serde_json::Value>>,
     minimal_mode: AtomicBool,
+    companion_transition: tokio::sync::Mutex<()>,
     shutting_down: AtomicBool,
 }
 
@@ -1202,21 +1203,41 @@ async fn ensure_orb_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     }
 }
 
-async fn pause_companion(companion: &Arc<Companion>) {
+async fn pause_companion(companion: &Arc<Companion>) -> Result<(), String> {
     companion.voice_set_live_commands(false).await;
-    let _ = companion.voice_stop().await;
-    let _ = companion.cancel_live().await;
-    let _ = companion.stop_guide().await;
-    let _ = companion.dictation_cancel().await;
-    companion.cancel_all_chat_generations().await;
+    let (voice, live, guide, dictation, ()) = tokio::join!(
+        companion.voice_stop(),
+        companion.cancel_live(),
+        companion.stop_guide(),
+        companion.dictation_cancel(),
+        companion.cancel_all_chat_generations()
+    );
+    let errors: Vec<_> = [voice, live, guide, dictation]
+        .into_iter()
+        .filter_map(|result| result.err().map(err_str))
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 async fn enter_companion_mode(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    state.minimal_mode.store(true, Ordering::SeqCst);
+    let _transition = state.companion_transition.lock().await;
+    if state.minimal_mode.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let orb = ensure_orb_window(app)
         .await
         .ok_or_else(|| "could not create companion orb window".to_string())?;
+    // Keep an accessible window open if this platform can't show the orb.
+    if let Err(err) = orb.show() {
+        let _ = orb.close();
+        return Err(err_str(err));
+    }
+    state.minimal_mode.store(true, Ordering::SeqCst);
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.hide();
     }
@@ -1224,25 +1245,30 @@ async fn enter_companion_mode(app: &AppHandle) -> Result<(), String> {
         let _ = sb.set_ignore_cursor_events(true);
         let _ = sb.hide();
     }
-    orb.show().map_err(err_str)?;
+    let _ = orb.set_focus();
     Ok(())
 }
 
 async fn exit_companion_mode(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    state.minimal_mode.store(false, Ordering::SeqCst);
-    pause_companion(&state.companion).await;
-    if let Some(orb) = app.get_webview_window(ORB_LABEL) {
-        // Recreate on next entry so the orb starts fresh and auto-listens.
-        let _ = orb.close();
+    let _transition = state.companion_transition.lock().await;
+    let leaving_orb = state.minimal_mode.load(Ordering::SeqCst);
+    if leaving_orb {
+        pause_companion(&state.companion).await?;
     }
-    if let Some(sb) = app.get_webview_window(STATUS_BAR_LABEL) {
-        let _ = sb.show();
-        let _ = sb.set_ignore_cursor_events(true);
-    }
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.show();
-        let _ = main.set_focus();
+    let main = app.get_webview_window("main").ok_or("main window is unavailable")?;
+    main.show().map_err(err_str)?;
+    let _ = main.set_focus();
+    if leaving_orb {
+        state.minimal_mode.store(false, Ordering::SeqCst);
+        if let Some(orb) = app.get_webview_window(ORB_LABEL) {
+            let _ = orb.hide();
+            let _ = orb.close();
+        }
+        if let Some(sb) = app.get_webview_window(STATUS_BAR_LABEL) {
+            let _ = sb.show();
+            let _ = sb.set_ignore_cursor_events(true);
+        }
     }
     Ok(())
 }
@@ -1254,19 +1280,28 @@ async fn companion_enter(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn companion_resume(state: State<'_, AppState>) -> Result<(), String> {
-    state.companion.voice_set_live_commands(true).await;
+    let _transition = state.companion_transition.lock().await;
+    if !state.minimal_mode.load(Ordering::SeqCst) {
+        return Err("minimal Companion mode is no longer active".into());
+    }
     let language = state.companion.config().voice.language;
     state
         .companion
         .voice_start(VoiceMode::HandsFree, Some(language))
         .await
-        .map_err(err_str)
+        .map_err(err_str)?;
+    if state.companion.emergency().is_triggered() {
+        let _ = state.companion.voice_stop().await;
+        return Err("emergency stop is active".into());
+    }
+    state.companion.voice_set_live_commands(true).await;
+    Ok(())
 }
 
 #[tauri::command]
 async fn companion_pause(state: State<'_, AppState>) -> Result<(), String> {
-    pause_companion(&state.companion).await;
-    Ok(())
+    let _transition = state.companion_transition.lock().await;
+    pause_companion(&state.companion).await
 }
 
 #[tauri::command]
@@ -1498,6 +1533,7 @@ pub fn run() {
                 last_cursor: Mutex::new(None),
                 last_question: Mutex::new(None),
                 minimal_mode: AtomicBool::new(false),
+                companion_transition: tokio::sync::Mutex::new(()),
                 shutting_down: AtomicBool::new(false),
             };
             app.manage(state);
@@ -1541,10 +1577,12 @@ pub fn run() {
                 .tooltip("OpenDive")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) = exit_companion_mode(&app).await {
+                                tracing::warn!(error = %err, "could not restore the main window");
+                            }
+                        });
                     }
                     "companion" => {
                         let app = app.clone();

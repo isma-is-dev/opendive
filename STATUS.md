@@ -15,6 +15,9 @@ integration for Code Mode.
   `opendive-desktop` binary, its desktop launcher and ALSA, GTK, WebKitGTK and
   tray dependencies. Native `opendive --json doctor` reported Linux headless,
   Offline, no configured providers, no microphone devices and no actions.
+- **Companion orb:** opening the mode does not start capture on this branch.
+  The simulated browser exercised start/pause, an unacknowledged pause,
+  emergency stop while Start is pending, and returning with Escape.
 - **Not tested here:** installing the package, opening its GUI on a user's
   desktop, Linux X11/Wayland actions, Windows/macOS packaging on this branch,
   and physical microphone input. The test environment could not open the
