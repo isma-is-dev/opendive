@@ -28,6 +28,8 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
+const WINDOWS_STOP_KEY: &str = "Ctrl+Shift+F12";
+
 struct HotkeyState {
     current: String,
     registered: bool,
@@ -37,6 +39,7 @@ struct HotkeyState {
 struct AppState {
     companion: Arc<Companion>,
     hotkey: Mutex<HotkeyState>,
+    stop_hotkey: Mutex<Option<Shortcut>>,
     overlay_pinned: AtomicBool,
     guide_windows: Mutex<Vec<String>>,
     hud_windows: Mutex<Vec<String>>,
@@ -75,6 +78,7 @@ struct AppSnapshot {
     voice: VoiceSnapshot,
     version: String,
     active_hotkey: Option<String>,
+    global_stop_key: Option<String>,
     hotkey_registered: bool,
     hotkey_error: Option<String>,
 }
@@ -205,6 +209,9 @@ fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     };
     let parsed = hotkey.parse::<Shortcut>()
         .map_err(|err| format!("Invalid shortcut '{hotkey}': {err}"))?;
+    if state.stop_hotkey.lock().unwrap_or_else(|e| e.into_inner()).as_ref() == Some(&parsed) {
+        return Err(format!("{WINDOWS_STOP_KEY} is reserved for emergency stop"));
+    }
     let previous = old.parse::<Shortcut>().ok().filter(|_| registered);
     if previous.as_ref() != Some(&parsed) {
         app.global_shortcut().register(parsed)
@@ -398,6 +405,9 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle, main: bool)
         voice,
         version: companion_runtime::VERSION.to_string(),
         active_hotkey,
+        global_stop_key: app.state::<AppState>().stop_hotkey
+            .lock().unwrap_or_else(|e| e.into_inner())
+            .as_ref().map(|_| WINDOWS_STOP_KEY.to_string()),
         hotkey_registered,
         hotkey_error,
     }
@@ -1449,7 +1459,16 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
+                    let Some(state) = app.try_state::<AppState>() else { return };
+                    let is_stop = state.stop_hotkey.lock().unwrap_or_else(|e| e.into_inner())
+                        .as_ref() == Some(shortcut);
+                    if is_stop {
+                        if event.state() == ShortcutState::Pressed && !state.companion.emergency().is_triggered() {
+                            state.companion.emergency_stop();
+                        }
+                        return;
+                    }
                     static DOWN: AtomicBool = AtomicBool::new(false);
                     if event.state() == ShortcutState::Pressed {
                         if !DOWN.swap(true, Ordering::SeqCst) {
@@ -1472,6 +1491,7 @@ pub fn run() {
             let initial_hotkey = companion.config().execution.hotkey.clone();
             let state = AppState {
                 companion: companion.clone(),
+                stop_hotkey: Mutex::new(None),
                 hotkey: Mutex::new(HotkeyState {
                     current: initial_hotkey.clone(),
                     registered: false,
@@ -1497,6 +1517,20 @@ pub fn run() {
                 let st = handle.state::<AppState>();
                 let mut hk = st.hotkey.lock().unwrap_or_else(|e| e.into_inner());
                 hk.error = Some(error);
+            }
+            // The user's existing overlay shortcut takes priority. Never
+            // advertise a global stop binding Windows did not grant us.
+            if cfg!(target_os = "windows") {
+                if let Ok(key) = WINDOWS_STOP_KEY.parse::<Shortcut>() {
+                    let st = handle.state::<AppState>();
+                    let conflict = {
+                        let hk = st.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+                        hk.registered && hk.current.parse::<Shortcut>().ok() == Some(key)
+                    };
+                    if !conflict && handle.global_shortcut().register(key).is_ok() {
+                        *st.stop_hotkey.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+                    }
+                }
             }
             if companion.config().execution.autostart {
                 apply_autostart(true);

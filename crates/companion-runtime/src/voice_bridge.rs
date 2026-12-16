@@ -313,6 +313,10 @@ impl Companion {
         mode: VoiceMode,
         language: Option<String>,
     ) -> RuntimeResult<()> {
+        let stop = self.emergency.subscribe();
+        if self.emergency.is_triggered() {
+            return Err("Unlock OpenDive before starting voice".into());
+        }
         let config = self.config();
         let offline = config.execution.profile == companion_protocol::ExecutionProfile::Offline;
         let mut voice_settings = config.voice.clone();
@@ -330,6 +334,9 @@ impl Companion {
             None
         };
         self.voice_stop().await.ok();
+        if stop.has_changed().unwrap_or(true) {
+            return Err("Voice startup interrupted".into());
+        }
         let (tx, rx) = mpsc::channel::<Vec<f32>>(64);
         let cancel = CancellationToken::new();
         let capture = start_capture(
@@ -344,6 +351,10 @@ impl Companion {
         let gate = Arc::new(AtomicBool::new(mode == VoiceMode::HandsFree));
         {
             let mut v = self.voice.lock().await;
+            if stop.has_changed().unwrap_or(true) {
+                cancel.cancel();
+                return Err("Voice startup interrupted".into());
+            }
             v.asr = Some(asr.clone());
             v.mode = Some(mode);
             v.active = true;

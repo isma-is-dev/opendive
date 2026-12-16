@@ -51,6 +51,10 @@ impl Companion {
     /// Start dictation through Hex. Launches an installed Hex in the
     /// background if it isn't running and waits for its local API.
     pub async fn dictation_start_scoped(self: &Arc<Self>, scope: &str) -> RuntimeResult<()> {
+        let stop = self.emergency.subscribe();
+        if self.emergency.is_triggered() {
+            return Err("Unlock OpenDive before starting dictation".into());
+        }
         let _ = self.dictation_cancel().await;
         let mut endpoint = hex::discover_endpoint();
         if endpoint.is_none() {
@@ -85,6 +89,9 @@ impl Companion {
         let mut capture = None;
         let mut last_err = String::new();
         for attempt in 0..8 {
+            if stop.has_changed().unwrap_or(true) {
+                return Err("Dictation startup interrupted".into());
+            }
             match hex::start_capture(&endpoint, "OpenDive").await {
                 Ok(found) => {
                     capture = Some(found);
@@ -164,6 +171,12 @@ impl Companion {
         });
         {
             let mut state = self.dictation.lock().await;
+            if stop.has_changed().unwrap_or(true) {
+                drop(state);
+                cancel.cancel();
+                hex::cancel_capture(&endpoint, &capture).await;
+                return Err("Dictation startup interrupted".into());
+            }
             state.active = true;
             state.scope = scope_owned.clone();
             state.capture = Some(capture);

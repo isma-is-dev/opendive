@@ -915,7 +915,8 @@ function renderTopbar(): void {
       class: "btn btn-sm", title: t("overlayHint"), "aria-label": t("overlayHint"), onclick: async () => { try { await api.toggleOverlay(); } catch (err) { toast(errorMessage(err), "error"); } },
     }, icon("window", "icon icon-sm"), h("span", {}, "Overlay")),
     h("button", {
-      class: "btn btn-danger btn-sm", title: t("emergency"),
+      class: "btn btn-danger btn-sm",
+      title: snap?.globalStopKey ? t("stopKeyActive", { key: snap.globalStopKey }) : t("emergency"),
       onclick: async () => { try { await api.emergencyStop(); } catch (err) { toast(errorMessage(err), "error"); } },
     }, icon("stop", "icon icon-sm"), h("span", {}, t("emergency"))),
   );
@@ -936,7 +937,7 @@ function renderBanner(): void {
     root.append(h("div", { class: "emergency-banner", role: "alert" },
       h("strong", {}, "● " + t("emergencyActive")),
       h("span", { class: "spacer" }),
-      h("button", { class: "btn btn-sm", onclick: async () => { try { await api.clearEmergency(); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("resume")),
+      h("button", { class: "btn btn-sm", onclick: async () => { try { await api.clearEmergency(); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("unlockActions")),
     ));
   }
 }
@@ -1770,6 +1771,10 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
         field(t("defaultModel"), defaultModelSel),
         field(t("hotkey"), hotkey, state.snapshot?.activeHotkey ? t("shortcutActive", { key: state.snapshot.activeHotkey }) : t("hotkeyHint")),
       ),
+      state.snapshot?.platform.platform.toLowerCase().startsWith("win")
+        ? h("p", { class: "hint muted" }, state.snapshot.globalStopKey
+          ? t("stopKeyActive", { key: state.snapshot.globalStopKey }) : t("stopKeyBusy"))
+        : null,
       checkboxRow(t("ephemeralDefault"), exec.ephemeralByDefault, (v) => void saveExecution({ ephemeralByDefault: v }), t("ephemeralHint")),
       checkboxRow(t("memory"), exec.memoryEnabled, (v) => void saveExecution({ memoryEnabled: v }), t("memoryHint")),
       checkboxRow(t("autostart"), exec.autostart, (v) => void saveExecution({ autostart: v })),
@@ -2506,6 +2511,14 @@ async function initOverlay(): Promise<void> {
       }
     }
   });
+  const stopBanner = h("div", { class: "emergency-banner hidden", role: "alert" },
+    h("span", { class: "spacer" }, t("emergencyActive")),
+    h("button", {
+      type: "button", class: "btn btn-sm", onclick: async () => {
+        try { await api.clearEmergency(); } catch (err) { toast(errorMessage(err), "error"); }
+      },
+    }, t("unlockActions")),
+  );
   const shell = h("div", { class: "overlay-shell" },
     h("div", { class: "overlay-bar", "data-tauri-drag-region": "" },
       cursorMarkSvg("brand-mark cursor-mark"),
@@ -2514,6 +2527,7 @@ async function initOverlay(): Promise<void> {
       newBtn, pinBtn, expandBtn, closeBtn,
     ),
     strip,
+    stopBanner,
     messages,
     activity,
     answerForm,
@@ -2560,7 +2574,10 @@ async function initOverlay(): Promise<void> {
       dictationEl.replaceChildren();
     }
     const stopping = Boolean(state.overlay.streaming || running);
-    const busy = starting || stopping || cancelling;
+    const blocked = Boolean(state.snapshot?.emergencyActive);
+    stopBanner.classList.toggle("hidden", !blocked);
+    const busy = starting || stopping || cancelling || blocked;
+    listenBtn.disabled = blocked;
     const label = running ? t("stop") : stopping ? t("stopTitle") : t("send");
     if (sendBtn.title !== label || !sendBtn.firstChild) {
       sendBtn.classList.toggle("stop", stopping);
@@ -2568,7 +2585,7 @@ async function initOverlay(): Promise<void> {
       sendBtn.title = label;
       sendBtn.setAttribute("aria-label", label);
     }
-    sendBtn.disabled = cancelling || starting || (!stopping && (!textarea.value.trim() || d.active));
+    sendBtn.disabled = blocked || cancelling || starting || (!stopping && (!textarea.value.trim() || d.active));
     newBtn.disabled = busy || d.active;
     micBtn.disabled = busy || d.busy;
     micBtn.title = micLabel + " (Ctrl+M)";
@@ -2615,7 +2632,7 @@ async function initOverlay(): Promise<void> {
 
   async function submit(command?: string, background = false): Promise<void> {
     const text = command ?? textarea.value.trim();
-    if (!text || questionId || starting || running || cancelling || state.overlay.streaming || state.dictation.active || state.confirmation) return;
+    if (!text || state.snapshot?.emergencyActive || questionId || starting || running || cancelling || state.overlay.streaming || state.dictation.active || state.confirmation) return;
     starting = true;
     early = [];
     const draft = textarea.value;
@@ -2777,7 +2794,9 @@ async function initOverlay(): Promise<void> {
       void handleVoiceEvent(ev.event);
     } else if (ev.type === "emergency_stop") {
       if (state.snapshot) state.snapshot.emergencyActive = ev.active;
+      if (ev.active && questionId) displayQuestion({ active: false, questionId });
       updateVoiceStrip();
+      updateOverlayChrome();
     }
   }
   function renderOverlayMessages(forceFollow = false): void {
@@ -3698,7 +3717,6 @@ let lastEscapeAt: number | null = null;
 async function stopAllActivity(): Promise<void> {
   try {
     await api.emergencyStop();
-    await Promise.allSettled([api.cancelLive(), api.stopGuide(), api.voiceStop(), api.dictationCancel()]);
     toast(getLang() === "es" ? "Actividad detenida" : "Activity stopped", "ok");
   } catch (err) { toast(errorMessage(err), "error"); }
 }

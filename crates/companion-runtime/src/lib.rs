@@ -1754,6 +1754,10 @@ impl Companion {
                         active: true,
                         reason,
                     });
+                    // Tray, voice, keyboard and UI stops share one cleanup path.
+                    // Close the voice gate and stop dictation even when the
+                    // foreground application is outside OpenDive.
+                    let _ = tokio::join!(this.voice_stop(), this.dictation_cancel(), this.stop_guide());
                 } else {
                     this.events.publish(CompanionEvent::EmergencyStop {
                         active: false,
