@@ -863,11 +863,11 @@ async fn voice_capture_loop(
             biased;
             _ = cancel.cancelled() => break,
             frame = rx.recv() => {
-                let Some(frame) = frame else { break };
+                let Some(packet) = frame else { break };
                 level_counter += 1;
                 if level_counter >= 2 {
                     level_counter = 0;
-                    let level = companion_voice::rms(&frame);
+                    let level = companion_voice::rms(&packet);
                     events.publish_voice(VoiceEvent::AudioLevel { rms: level, peak: level.min(1.0) });
                 }
                 if !gate.load(Ordering::SeqCst) {
@@ -887,150 +887,156 @@ async fn voice_capture_loop(
                     }
                     continue;
                 }
-                if !speech_active && !overflow {
-                    lead.extend(frame.iter().copied());
-                    lead.drain(..lead.len().saturating_sub(PRE_ROLL));
-                }
-                let frame_events = vad.push_frame(&frame);
-                let mut started = false;
-                let mut ended = false;
-                for ev in frame_events {
-                    match ev {
-                        VadEvent::SpeechStart => started = true,
-                        VadEvent::SpeechEnd { .. } => ended = true,
+                // Driver callbacks are not a speech clock. Analyze at most
+                // 10 ms at once so one pop in a large packet cannot count
+                // as an entire voice onset or obscure a pause.
+                for frame in packet.chunks(160) {
+                    if cancel.is_cancelled() { break; }
+                    if !speech_active && !overflow {
+                        lead.extend(frame.iter().copied());
+                        lead.drain(..lead.len().saturating_sub(PRE_ROLL));
                     }
-                }
-                // SpeechEnd + SpeechStart in one frame is the VAD length
-                // limit. Never dispatch a clipped command or its trailing half.
-                if (started && ended) || segment.len() > 16_000 * 90 {
-                    if let Some(job) = partial.take() { job.abort(); }
-                    tail = QuietTail::default();
-                    overflow = true;
-                    speech_active = false;
-                    segment.clear();
-                    events.publish_voice(VoiceEvent::Error {
-                        message: "Voice command too long. Please repeat a shorter command.".into(),
-                    });
-                }
-                if overflow {
-                    if ended && !started {
-                        overflow = false;
-                        events.publish_voice(VoiceEvent::StateChanged { state: VoiceState::Listening, mode });
-                    }
-                    continue;
-                }
-                if started {
-                    speech_active = true;
-                    segment.clear();
-                    segment.extend(lead.drain(..));
-                    next_preview = segment.len() + 16_000 * 550 / 1000;
-                    // The user started speaking: take control immediately.
-                    // Cancel any previous voice turn and, if the assistant is
-                    // thinking/transcribing/speaking, cancel it (barge-in) and
-                    // steer to the new utterance. Capture keeps running so the
-                    // always-listening mode never blocks on a reply.
-                    question_at_onset = companion.as_ref().and_then(|owner| owner.pending_question_id());
-                    if question_at_onset.is_none() {
-                        if let Some(turn) = current_turn.take() {
-                            turn.cancel();
+                    let frame_events = vad.push_frame(frame);
+                    let mut started = false;
+                    let mut ended = false;
+                    for ev in frame_events {
+                        match ev {
+                            VadEvent::SpeechStart => started = true,
+                            VadEvent::SpeechEnd { .. } => ended = true,
                         }
                     }
-                    if let Some(companion) = &companion {
-                        let (was_speaking, was_thinking) = {
-                            let mut v = companion.voice.lock().await;
-                            let was_speaking = v.speaking;
-                            let was_thinking = matches!(v.state, VoiceState::Transcribing | VoiceState::Thinking);
-                            v.state = VoiceState::Capturing;
-                            v.speaking = false;
-                            if let Some(token) = v.speak_cancel.take() {
-                                token.cancel();
+                    // SpeechEnd + SpeechStart in one frame is the VAD length
+                    // limit. Never dispatch a clipped command or its trailing half.
+                    if (started && ended) || segment.len() > 16_000 * 90 {
+                        if let Some(job) = partial.take() { job.abort(); }
+                        tail = QuietTail::default();
+                        overflow = true;
+                        speech_active = false;
+                        segment.clear();
+                        events.publish_voice(VoiceEvent::Error {
+                            message: "Voice command too long. Please repeat a shorter command.".into(),
+                        });
+                    }
+                    if overflow {
+                        if ended && !started {
+                            overflow = false;
+                            events.publish_voice(VoiceEvent::StateChanged { state: VoiceState::Listening, mode });
+                        }
+                        continue;
+                    }
+                    if started {
+                        speech_active = true;
+                        segment.clear();
+                        segment.extend(lead.drain(..));
+                        next_preview = segment.len() + 16_000 * 550 / 1000;
+                        // The user started speaking: take control immediately.
+                        // Cancel any previous voice turn and, if the assistant is
+                        // thinking/transcribing/speaking, cancel it (barge-in) and
+                        // steer to the new utterance. Capture keeps running so the
+                        // always-listening mode never blocks on a reply.
+                        question_at_onset = companion.as_ref().and_then(|owner| owner.pending_question_id());
+                        if question_at_onset.is_none() {
+                            if let Some(turn) = current_turn.take() {
+                                turn.cancel();
                             }
-                            (was_speaking, was_thinking)
-                        };
-                        if was_speaking || (was_thinking && question_at_onset.is_none()) {
-                            events.publish_voice(VoiceEvent::SpeechInterrupted {
-                                reason: if was_speaking {
-                                    "barge-in: user started speaking".into()
-                                } else {
-                                    "interrupted by user speech".into()
-                                },
-                            });
                         }
-                        let (mode_current, state_owner) = {
-                            let v = companion.voice.lock().await;
-                            (v.mode.unwrap_or(mode), v.active)
-                        };
-                        if state_owner {
-                            events.publish_voice(VoiceEvent::StateChanged {
-                                state: VoiceState::Capturing,
-                                mode: mode_current,
-                            });
+                        if let Some(companion) = &companion {
+                            let (was_speaking, was_thinking) = {
+                                let mut v = companion.voice.lock().await;
+                                let was_speaking = v.speaking;
+                                let was_thinking = matches!(v.state, VoiceState::Transcribing | VoiceState::Thinking);
+                                v.state = VoiceState::Capturing;
+                                v.speaking = false;
+                                if let Some(token) = v.speak_cancel.take() {
+                                    token.cancel();
+                                }
+                                (was_speaking, was_thinking)
+                            };
+                            if was_speaking || (was_thinking && question_at_onset.is_none()) {
+                                events.publish_voice(VoiceEvent::SpeechInterrupted {
+                                    reason: if was_speaking {
+                                        "barge-in: user started speaking".into()
+                                    } else {
+                                        "interrupted by user speech".into()
+                                    },
+                                });
+                            }
+                            let (mode_current, state_owner) = {
+                                let v = companion.voice.lock().await;
+                                (v.mode.unwrap_or(mode), v.active)
+                            };
+                            if state_owner {
+                                events.publish_voice(VoiceEvent::StateChanged {
+                                    state: VoiceState::Capturing,
+                                    mode: mode_current,
+                                });
+                            }
+                        }
+                        events.publish_voice(VoiceEvent::SpeechStarted);
+                    } else if speech_active {
+                        segment.extend_from_slice(frame);
+                    }
+                    if let Some(asr) = preview_asr.as_ref().filter(|_| speech_active) {
+                        tail.observe(frame, &vad, ended);
+                        // Never queue a second decode behind an unfinished preview.
+                        // A long or noisy utterance still uses the normal final path.
+                        if !ended && tail.samples >= QuietTail::PAD && tail.decode.is_none()
+                            && segment.len() <= 16_000 * 12
+                            && partial.as_ref().is_none_or(|job| job.is_finished())
+                        {
+                            tail.prepare(asr.clone(), &segment, &settings.language);
                         }
                     }
-                    events.publish_voice(VoiceEvent::SpeechStarted);
-                } else if speech_active {
-                    segment.extend_from_slice(&frame);
-                }
-                if let Some(asr) = preview_asr.as_ref().filter(|_| speech_active) {
-                    tail.observe(&frame, &vad, ended);
-                    // Never queue a second decode behind an unfinished preview.
-                    // A long or noisy utterance still uses the normal final path.
-                    if !ended && tail.samples >= QuietTail::PAD && tail.decode.is_none()
-                        && segment.len() <= 16_000 * 12
+                    // Preview on the local service while speaking. Never queue
+                    // partials behind a slow decoder or execute an interim command.
+                    if speech_active && !ended && segment.len() >= next_preview
+                        && segment.len() <= 16_000 * 12 && vad.silence_ms() < 150
                         && partial.as_ref().is_none_or(|job| job.is_finished())
                     {
-                        tail.prepare(asr.clone(), &segment, &settings.language);
-                    }
-                }
-                // Preview on the local service while speaking. Never queue
-                // partials behind a slow decoder or execute an interim command.
-                if speech_active && !ended && segment.len() >= next_preview
-                    && segment.len() <= 16_000 * 12 && vad.silence_ms() < 150
-                    && partial.as_ref().is_none_or(|job| job.is_finished())
-                {
-                    if let Some(asr) = preview_asr.clone() {
-                        next_preview = segment.len() + preview_interval;
-                        let audio = segment.clone();
-                        let bus = events.clone();
-                        let stop = emergency.clone();
-                        let cancelled = cancel.clone();
-                        let opts = AsrOptions { language: Some(settings.language.clone()), partial: true };
-                        partial = Some(tokio::spawn(async move {
-                            let start = std::time::Instant::now();
-                            if let Ok(result) = asr.transcribe(&audio, 16000, &opts).await {
-                                if cancelled.is_cancelled() { return; }
-                                let text = result.text.trim();
-                                if let Some(phrase) = match_emergency(text) {
-                                    stop.trigger(format!("voice: {phrase}"));
-                                    bus.publish_voice(VoiceEvent::EmergencyCommand {
-                                        phrase: phrase.into(), raw_text: text.into(),
-                                    });
-                                } else if !text.is_empty() {
-                                    bus.publish_voice(VoiceEvent::PartialTranscript {
-                                        text: text.into(), latency_ms: start.elapsed().as_millis() as u64,
-                                    });
+                        if let Some(asr) = preview_asr.clone() {
+                            next_preview = segment.len() + preview_interval;
+                            let audio = segment.clone();
+                            let bus = events.clone();
+                            let stop = emergency.clone();
+                            let cancelled = cancel.clone();
+                            let opts = AsrOptions { language: Some(settings.language.clone()), partial: true };
+                            partial = Some(tokio::spawn(async move {
+                                let start = std::time::Instant::now();
+                                if let Ok(result) = asr.transcribe(&audio, 16000, &opts).await {
+                                    if cancelled.is_cancelled() { return; }
+                                    let text = result.text.trim();
+                                    if let Some(phrase) = match_emergency(text) {
+                                        stop.trigger(format!("voice: {phrase}"));
+                                        bus.publish_voice(VoiceEvent::EmergencyCommand {
+                                            phrase: phrase.into(), raw_text: text.into(),
+                                        });
+                                    } else if !text.is_empty() {
+                                        bus.publish_voice(VoiceEvent::PartialTranscript {
+                                            text: text.into(), latency_ms: start.elapsed().as_millis() as u64,
+                                        });
+                                    }
                                 }
-                            }
-                        }));
+                            }));
+                        }
                     }
-                }
-                if ended && speech_active {
-                    if let Some(job) = partial.take() { job.abort(); }
-                    // Keep a short tail for unvoiced consonants, not the
-                    // entire end-of-turn wait, in the final ASR request.
-                    let prepared = if preview_asr.is_some() {
-                        tail.finish(&mut segment)
-                    } else {
-                        let trim = config.hangover_ms.saturating_sub(300) as usize * 16;
-                        segment.truncate(segment.len().saturating_sub(trim));
-                        None
-                    };
-                    speech_active = false;
-                    let finished = std::mem::take(&mut segment);
-                    if finished.len() >= 1600 {
-                        events.publish_voice(VoiceEvent::EndOfTurn);
-                        if let Some(companion) = &companion {
-                            spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn, question_at_onset.take(), prepared);
+                    if ended && speech_active {
+                        if let Some(job) = partial.take() { job.abort(); }
+                        // Keep a short tail for unvoiced consonants, not the
+                        // entire end-of-turn wait, in the final ASR request.
+                        let prepared = if preview_asr.is_some() {
+                            tail.finish(&mut segment)
+                        } else {
+                            let trim = config.hangover_ms.saturating_sub(300) as usize * 16;
+                            segment.truncate(segment.len().saturating_sub(trim));
+                            None
+                        };
+                        speech_active = false;
+                        let finished = std::mem::take(&mut segment);
+                        if finished.len() >= 1600 {
+                            events.publish_voice(VoiceEvent::EndOfTurn);
+                            if let Some(companion) = &companion {
+                                spawn_voice_segment(companion, &events, &emergency, &settings, finished, 16000, &cancel, &mut current_turn, question_at_onset.take(), prepared);
+                            }
                         }
                     }
                 }

@@ -1014,7 +1014,11 @@ impl AgentPlanner {
                                     entry.2.push_str(&arguments_delta);
                                 }
                                 StreamEvent::ToolCallComplete(call) => {
-                                    if !completed_calls.iter().any(|c| c.id == call.id && c.name == call.name) {
+                                    if let Some(previous) = completed_calls.iter().find(|c| !call.id.is_empty() && c.id == call.id) {
+                                        if previous.name != call.name || previous.arguments != call.arguments {
+                                            return Err(ModelCallError::Provider("Conflicting tool calls with the same ID".into()));
+                                        }
+                                    } else if !completed_calls.iter().any(|c| c.id == call.id && c.name == call.name && c.arguments == call.arguments) {
                                         completed_calls.push(call);
                                     }
                                 }
@@ -1045,19 +1049,40 @@ impl AgentPlanner {
                 return Err(ModelCallError::Provider(last_error));
             }
 
+            // A well-formed prefix of a cancelled or truncated plan is
+            // still an incomplete instruction. Do not run that prefix.
+            if finish_reason == Some(FinishReason::Cancelled) {
+                return Err(ModelCallError::Cancelled("provider cancelled the response".into()));
+            }
+            if matches!(finish_reason, Some(FinishReason::Length | FinishReason::ContentFilter))
+                && (!partial_calls.is_empty() || !completed_calls.is_empty())
+            {
+                return Err(ModelCallError::Provider("Incomplete tool response. No actions sent.".into()));
+            }
+
             // Reconstruct any tool call that only arrived as deltas.
             for (index, (id, name, args)) in partial_calls {
                 if name.is_empty() {
                     continue;
                 }
-                if completed_calls
-                    .iter()
-                    .any(|c| c.name == name && c.id == id && !id.is_empty())
-                {
+                let arguments: serde_json::Value = if args.trim().is_empty() {
+                    serde_json::json!({})
+                } else {
+                    serde_json::from_str(&args).map_err(|_| {
+                        ModelCallError::Provider("Incomplete tool arguments. No actions sent.".into())
+                    })?
+                };
+                if let Some(existing) = completed_calls.iter().find(|c| {
+                    c.id == id && (!id.is_empty() || (c.name == name && c.arguments == arguments))
+                }) {
+                    if existing.name != name || existing.arguments != arguments {
+                        return Err(ModelCallError::Provider("Conflicting streamed tool arguments".into()));
+                    }
                     continue;
                 }
-                let arguments: serde_json::Value = serde_json::from_str(&args)
-                    .unwrap_or_else(|_| serde_json::json!({ "__raw_arguments": args }));
+                if finish_reason.is_none() {
+                    return Err(ModelCallError::Provider("Tool stream ended unexpectedly".into()));
+                }
                 let call_id = if id.is_empty() {
                     format!("call_{index}")
                 } else {
