@@ -36,7 +36,7 @@ axum = "0.7"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 cpal = "0.15"
-dirs = "5"
+dirs = "7"
 eventsource-stream = "0.2"
 futures-util = "0.3"
 hex = "0.4"
