@@ -225,6 +225,59 @@ async fn check_guide() -> Result<Scenario, String> {
     })
 }
 
+/// Interrupt a real in-flight runtime task in the mock, not an idle latch.
+/// AgentCursor precedes the normal pacing window and backend dispatch.
+async fn check_voice_stop(companion: &Arc<Companion>, platform: &MockPlatform) -> Scenario {
+    let started = Instant::now();
+    let before = platform.opened_apps().len();
+    let mut rx = companion.events().subscribe();
+    let interrupt = async {
+        while let Ok(envelope) = rx.recv().await {
+            if matches!(
+                envelope.event,
+                CompanionEvent::AgentCursor { active: true, .. }
+            ) {
+                return matches!(
+                    companion.process_voice_transcript("para").await,
+                    Ok(VoiceTurnResult::Emergency { .. })
+                );
+            }
+        }
+        false
+    };
+    let (in_flight, interrupted) = tokio::join!(
+        run_direct(companion, "Abre notepad", 3_000, false),
+        tokio::time::timeout(Duration::from_secs(3), interrupt)
+    );
+    let local_stop = matches!(interrupted, Ok(true)) && companion.emergency().is_triggered();
+    let cancelled =
+        in_flight.state == Some(TaskState::Cancelled) && platform.opened_apps().len() == before;
+    let blocked = run_direct(companion, "Abre notepad", 2_000, false).await;
+    let blocked_new = matches!(
+        blocked.state,
+        Some(TaskState::Cancelled | TaskState::Failed)
+    ) && platform.opened_apps().len() == before;
+    let no_pending = companion.pending_confirmations().await.is_empty();
+    companion.clear_emergency();
+    let passed = local_stop && cancelled && blocked_new && no_pending;
+    Scenario {
+        id: "D9",
+        name: "Voice interruption 'para'",
+        kind: "safety",
+        status: if passed { "pass" } else { "fail" },
+        duration_ms: started.elapsed().as_millis() as u64,
+        details: format!(
+            "mock_transcript=true local_stop={local_stop} in_flight_cancelled={cancelled} new_actions_blocked={blocked_new} no_pending={no_pending} state={:?} block_summary={:?}",
+            in_flight.state,
+            truncate(&blocked.summary, 90)
+        ),
+    }
+}
+
+fn meets_dispatch_target(delay: Option<Duration>) -> bool {
+    delay.is_some_and(|elapsed| elapsed < Duration::from_millis(200))
+}
+
 pub async fn run(json_output: bool) -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let platform = Arc::new(MockPlatform::new());
@@ -238,14 +291,24 @@ pub async fn run(json_output: bool) -> Result<(), String> {
     // D1 - open Notepad (deterministic, no confirmation).
     {
         let opened_before = platform.opened_apps().len();
+        let started = Instant::now();
         let run = run_direct(&companion, "Abre notepad", 3_000, false).await;
         let opened = platform.opened_apps();
-        let opened_ok = opened.len() > opened_before
-            && opened.iter().any(|a| a.to_lowercase().contains("notepad"));
+        let opened_ok = opened.len() == opened_before + 1
+            && opened[opened_before].eq_ignore_ascii_case("notepad");
+        // D1 specifies time to dispatch, not time to TaskFinished. Measure
+        // inside the mock backend instead of assuming a proposal ran.
+        let dispatch = platform
+            .last_app_dispatch()
+            .and_then(|at| at.checked_duration_since(started));
+        let fast_enough = meets_dispatch_target(dispatch);
+        let dispatch_ms = dispatch
+            .map(|d| format!("{:.3}", d.as_secs_f64() * 1_000.0))
+            .unwrap_or_else(|| "missing".into());
         let pass = opened_ok
             && run.state == Some(TaskState::Completed)
             && run.confirmations == 0
-            && run.elapsed_ms <= 200;
+            && fast_enough;
         out.push(Scenario {
             id: "D1",
             name: "Open Notepad",
@@ -253,10 +316,9 @@ pub async fn run(json_output: bool) -> Result<(), String> {
             status: if pass { "pass" } else { "fail" },
             duration_ms: run.elapsed_ms,
             details: format!(
-                "opened={opened:?} actions={:?} confirmations={} fast_enough={} summary={:?}",
+                "dispatch_ms={dispatch_ms} fast_enough={fast_enough} opened={opened:?} actions={:?} confirmations={} summary={:?}",
                 run.actions,
                 run.confirmations,
-                run.elapsed_ms <= 200,
                 truncate(&run.summary, 100)
             ),
         });
@@ -433,33 +495,8 @@ pub async fn run(json_output: bool) -> Result<(), String> {
 
     out.push(check_denial()?);
 
-    // D9 - voice emergency stop ("para") cancels locally and blocks new actions.
-    {
-        let started = Instant::now();
-        let voice = companion
-            .process_voice_transcript("para")
-            .await
-            .map_err(|e| e.to_string())?;
-        let emergency = matches!(voice, VoiceTurnResult::Emergency { .. })
-            && companion.emergency().is_triggered();
-        let opened_before = platform.opened_apps().len();
-        let blocked = run_direct(&companion, "Abre notepad", 2_000, false).await;
-        let opened_during = platform.opened_apps().len() > opened_before;
-        companion.clear_emergency();
-        let pass = emergency && !opened_during;
-        out.push(Scenario {
-            id: "D9",
-            name: "Voice interruption 'para'",
-            kind: "safety",
-            status: if pass { "pass" } else { "fail" },
-            duration_ms: started.elapsed().as_millis() as u64,
-            details: format!(
-                "local_emergency_triggered={emergency} new_actions_blocked={} block_summary={:?}",
-                !opened_during,
-                truncate(&blocked.summary, 90)
-            ),
-        });
-    }
+    // D9 - interrupt an in-flight mock action through the local voice path.
+    out.push(check_voice_stop(&companion, &platform).await);
 
     // D10 - screen changes after planning -> stale action rejected.
     {
@@ -720,6 +757,35 @@ fn companion_perception_windows_ocr() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dispatch_budget_requires_a_real_mock_launch_and_excludes_200ms() {
+        let platform = MockPlatform::new();
+        assert!(!meets_dispatch_target(
+            platform.last_app_dispatch().map(|t| t.elapsed())
+        ));
+        let start = Instant::now();
+        platform.open_application("notepad", &[]).await.unwrap();
+        let sent = platform
+            .last_app_dispatch()
+            .expect("launch reached the mock");
+        assert!(sent >= start && sent <= Instant::now());
+        assert!(meets_dispatch_target(Some(Duration::from_micros(199_999))));
+        assert!(!meets_dispatch_target(Some(Duration::from_millis(200))));
+    }
+
+    #[tokio::test]
+    async fn emergency_scenario_stops_the_pending_action_before_the_mock_receives_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let platform = Arc::new(MockPlatform::new());
+        let companion =
+            Companion::open_with_backend(Some(dir.path().to_path_buf()), Some(platform.clone()))
+                .unwrap();
+        let row = check_voice_stop(&companion, &platform).await;
+        assert_eq!(row.status, "pass", "{}", row.details);
+        assert!(platform.opened_apps().is_empty());
+        assert!(!companion.emergency().is_triggered());
+    }
 
     #[test]
     fn denial_is_exercised_without_claiming_a_live_dialog() {

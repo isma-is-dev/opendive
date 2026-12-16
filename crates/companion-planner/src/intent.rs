@@ -358,16 +358,22 @@ impl IntentRouter {
         }
 
         // --- Open folder -------------------------------------------------
-        if let Some(caps) = re_open_folder().captures(&clean) {
-            let rest = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-            if let Some(folder) = KnownFolder::from_alias(rest) {
-                return Some(DirectIntent::OpenKnownFolder { folder });
+        // clean_utterance has normalized whitespace. Do not initialize
+        // unrelated regexes on the first spoken command.
+        if clean.contains("carpeta ") {
+            if let Some(caps) = re_open_folder().captures(&clean) {
+                let rest = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+                if let Some(folder) = KnownFolder::from_alias(rest) {
+                    return Some(DirectIntent::OpenKnownFolder { folder });
+                }
             }
         }
-        if let Some(caps) = re_open_folder_en().captures(&clean) {
-            let rest = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-            if let Some(folder) = KnownFolder::from_alias(rest) {
-                return Some(DirectIntent::OpenKnownFolder { folder });
+        if clean.ends_with(" folder") {
+            if let Some(caps) = re_open_folder_en().captures(&clean) {
+                let rest = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+                if let Some(folder) = KnownFolder::from_alias(rest) {
+                    return Some(DirectIntent::OpenKnownFolder { folder });
+                }
             }
         }
 
@@ -630,6 +636,10 @@ fn re_move_pointer() -> &'static Regex {
 }
 
 fn parse_move_pointer(clean: &str) -> Option<DirectIntent> {
+    // A valid final i32 coordinate necessarily ends with an ASCII digit.
+    if !clean.as_bytes().last().is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
     let caps = re_move_pointer().captures(clean)?;
     let x: i32 = caps.get(1)?.as_str().parse().ok()?;
     let y: i32 = caps.get(2)?.as_str().parse().ok()?;
@@ -766,6 +776,29 @@ fn re_search_doc_es() -> &'static Regex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalized_folder_and_coordinate_commands_retain_their_routing() {
+        for text in [
+            "¡Abre la carpeta\u{00a0}de Descargas!",
+            "OPEN my downloads\tfolder.",
+        ] {
+            assert_eq!(
+                IntentRouter::parse(text),
+                Some(DirectIntent::OpenKnownFolder {
+                    folder: KnownFolder::Downloads,
+                })
+            );
+        }
+        assert_eq!(
+            IntentRouter::parse("Mueve el ratón a -20, 40."),
+            Some(DirectIntent::MovePointer { x: -20, y: 40 })
+        );
+        assert_eq!(
+            IntentRouter::parse("Mueve el ratón a -20, 40 y abre notas"),
+            None
+        );
+    }
 
     #[test]
     fn opens_apps_in_spanish_and_english() {

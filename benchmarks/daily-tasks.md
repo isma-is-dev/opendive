@@ -30,6 +30,17 @@ engines, and whether `--mock` or a real desktop was used.
 
 ## Scoring
 
+In the mock runner, D1 reports the monotonic delay until the backend accepts
+the launch as `dispatch_ms` in `details`. The < 200 ms threshold applies to that
+delay, not a proposal event or completion. `durationMs` still measures total
+time through the final task event; an incomplete task, repeated launch or
+unexpected confirmation fails independently of dispatch time.
+
+D9 supplies the transcript `para` after the runtime shows an action preview
+and before dispatch. It checks that the original task is cancelled, the
+backend receives neither launch, and no pending confirmations remain. This
+tests local interruption, not the microphone or speech-recognition accuracy.
+
 Report per task: pass/fail/partial, time to first meaningful feedback, total
 time, number of confirmations, errors and recovery steps. Publish raw notes in
 `benchmarks/results/`.

@@ -268,7 +268,7 @@ impl Companion {
         let prior_context = self.recent_session_context(&session_id, 6);
         let _ = self.add_message_internal(&session_id, MessageRole::User, &objective, None, None);
 
-        if IntentRouter::parse(&objective).is_some() {
+        if let Some(intent) = IntentRouter::parse(&objective) {
             let task = self
                 .tasks
                 .interrupt_and_start(
@@ -290,7 +290,7 @@ impl Companion {
             let sid = session_id.clone();
             let task_id = info.id.clone();
             let handle = tokio::spawn(async move {
-                runtime.run_direct_task(sid, task).await;
+                runtime.run_direct_task(sid, task, intent).await;
             });
             self.live_runs
                 .lock()
@@ -594,30 +594,13 @@ impl Companion {
         self: Arc<Self>,
         session_id: String,
         task: Arc<companion_task::TaskHandle>,
+        intent: DirectIntent,
     ) {
         let task_id = task.id().await;
         let _ = task.transition(TaskTransition::BeginObservation).await;
         let _ = task.transition(TaskTransition::BeginPlanning).await;
-        let objective = task.info().await.objective;
-        let intent = match IntentRouter::parse(&objective) {
-            Some(intent) => intent,
-            None => {
-                let _ = task
-                    .transition(TaskTransition::Fail {
-                        reason: "intent could not be resolved".into(),
-                    })
-                    .await;
-                self.finish_direct(
-                    &session_id,
-                    &task_id,
-                    false,
-                    "Intent could not be resolved.".into(),
-                    None,
-                )
-                .await;
-                return;
-            }
-        };
+        // Reuse the parsed command only. Resolve its current target and
+        // authorize it at execution time as before.
         let (action, expected_window_id, description) =
             match self.resolve_direct_action(&intent).await {
                 Ok(v) => v,
