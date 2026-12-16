@@ -158,12 +158,18 @@ pub(crate) struct PendingConfirmation {
     pub sender: oneshot::Sender<PlannerDecision>,
 }
 
+pub(crate) struct PendingQuestion {
+    pub id: String,
+    pub answer: oneshot::Sender<String>,
+    pub microphone: Option<oneshot::Sender<()>>,
+}
+
 /// Bridges the planner/direct runner to the UI/CLI confirmation flow.
 #[derive(Default)]
 pub(crate) struct RuntimeBroker {
     pub pending: Mutex<HashMap<ConfirmationId, PendingConfirmation>>,
-    /// Active Live ask_user question waiting for a typed answer.
-    pub question_answer: StdMutex<Option<(String, oneshot::Sender<String>)>>,
+    /// The displayed question and its one-use permission to open Hex.
+    pub question_answer: StdMutex<Option<PendingQuestion>>,
     /// Weak handle to the owning runtime, used for voice questions.
     pub owner: StdMutex<Weak<Companion>>,
 }
@@ -218,7 +224,7 @@ impl ConfirmationBroker for RuntimeBroker {
             return Err("runtime is not available for interactive questions".into());
         };
         companion
-            .ask_user_voice(question, cancel)
+            .ask_user_question(question, cancel)
             .await
             .map_err(|e| e.to_string())
     }

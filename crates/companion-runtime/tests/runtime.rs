@@ -489,6 +489,64 @@ async fn deterministic_live_intents_run_without_calling_a_model() {
 }
 
 #[tokio::test]
+async fn live_planner_pauses_for_a_keyboard_answer_without_opening_a_capture() {
+    let h = harness(vec![
+        Script::ToolCall {
+            name: "ask_user".into(),
+            arguments: json!({ "question": "Which label should this task use?" }),
+        },
+        Script::ToolCall {
+            name: "finish_task".into(),
+            arguments: json!({ "summary": "The label was accepted.", "success": true }),
+        },
+    ])
+    .await;
+    let mut rx = h.companion.events().subscribe();
+    let task = h
+        .companion
+        .start_live(
+            None,
+            "Ask me to choose a label before completing this task.".into(),
+        )
+        .await
+        .unwrap();
+    assert!(!task.direct);
+    let shown = wait_for(&mut rx, 3_000, |ev| {
+        matches!(ev, CompanionEvent::AgentQuestion { active: true, .. })
+    })
+    .await
+    .expect("planner displayed a question");
+    let CompanionEvent::AgentQuestion { question_id, .. } = shown else {
+        unreachable!()
+    };
+    assert_eq!(h.llm.request_count(), 1);
+    assert!(h
+        .companion
+        .answer_live_question_for("older-question", "wrong label".into())
+        .is_err());
+    h.companion
+        .answer_live_question_for(&question_id, "sample blue label".into())
+        .unwrap();
+    let finished = wait_for(&mut rx, 3_000, |ev| {
+        assert!(!matches!(ev, CompanionEvent::Dictation { scope: Some(scope), .. } if scope == "question"));
+        matches!(ev, CompanionEvent::TaskFinished { task_id, .. } if task_id == &task.task.id)
+    })
+    .await
+    .expect("same task finished after the typed answer");
+    assert!(matches!(
+        finished,
+        CompanionEvent::TaskFinished {
+            state: companion_protocol::TaskState::Completed,
+            ..
+        }
+    ));
+    let requests = h.llm.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].to_string().contains("sample blue label"));
+    assert!(!requests[1].to_string().contains("wrong label"));
+}
+
+#[tokio::test]
 async fn live_confirmation_approved_once_closes_window() {
     let h = harness(vec![
         Script::ToolCall {
@@ -1647,6 +1705,68 @@ async fn hex_dictation_streams_partials_and_finishes_through_local_api() {
     .expect("spoken emergency did not finish the question");
     assert!(result.unwrap_err().to_string().contains("emergency stop"));
     assert!(companion.emergency().is_triggered());
+
+    // A routine Live question does not grant microphone access. A keyboard
+    // answer works without consulting Hex, and stale UI controls are refused.
+    companion.clear_emergency();
+    while rx.try_recv().is_ok() {}
+    let starts_before = timing.starts.load(Ordering::SeqCst);
+    let talk = companion.clone();
+    let question = tokio::spawn(async move {
+        talk.ask_user_question(
+            "Choose a color.".into(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+    });
+    let event = wait_for(&mut rx, 2_000, |ev| {
+        matches!(ev, CompanionEvent::AgentQuestion { active: true, .. })
+    })
+    .await
+    .expect("question should be displayed");
+    let CompanionEvent::AgentQuestion { question_id, .. } = event else {
+        unreachable!()
+    };
+    assert!(companion.start_question_microphone("outdated").is_err());
+    assert!(companion
+        .answer_live_question_for("outdated", "red".into())
+        .is_err());
+    assert_eq!(timing.starts.load(Ordering::SeqCst), starts_before);
+    companion
+        .answer_live_question_for(&question_id, "blue".into())
+        .unwrap();
+    assert_eq!(question.await.unwrap().unwrap(), "blue");
+    assert_eq!(timing.starts.load(Ordering::SeqCst), starts_before);
+    assert!(companion.start_question_microphone(&question_id).is_err());
+
+    // One explicit microphone request is bound to the displayed ID and is
+    // used once. OpenDive handles the normal one-window voice answer.
+    let talk = companion.clone();
+    let question = tokio::spawn(async move {
+        talk.ask_user_question(
+            "Choose a color.".into(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+    });
+    let event = wait_for(&mut rx, 2_000, |ev| {
+        matches!(ev, CompanionEvent::AgentQuestion { active: true, .. })
+    })
+    .await
+    .expect("question should be displayed");
+    let CompanionEvent::AgentQuestion { question_id, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(timing.starts.load(Ordering::SeqCst), starts_before);
+    companion.start_question_microphone(&question_id).unwrap();
+    assert!(companion.start_question_microphone(&question_id).is_err());
+    let answer = tokio::time::timeout(Duration::from_secs(4), question)
+        .await
+        .expect("voice answer did not finish")
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer, "hola mundo");
+    assert_eq!(timing.starts.load(Ordering::SeqCst), starts_before + 1);
     std::env::remove_var("SEER_HEX");
 }
 

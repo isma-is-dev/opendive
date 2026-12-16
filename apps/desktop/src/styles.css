@@ -378,6 +378,12 @@ a { color: var(--accent); text-underline-offset: 2px; }
 
 /* ---------- composer ---------- */
 .composer-wrap { padding: 6px 24px 12px; }
+.live-question:not([hidden]) { margin-bottom: 6px; padding: 8px; border: 1px solid var(--border-subtle); border-radius: 8px; }
+.live-question-form { display: grid; gap: 5px; }
+.live-question-form .row { flex-wrap: wrap; }
+.live-question-form .input { flex: 1; min-width: 90px; }
+.live-question-text { margin: 0; overflow-wrap: anywhere; }
+.live-question-status:empty { display: none; }
 .composer {
   max-width: 780px; margin: 0 auto; background: var(--bg-raised);
   border: 1px solid var(--border); border-radius: var(--radius-xl); padding: 10px 10px 8px 13px;

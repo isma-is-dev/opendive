@@ -57,6 +57,10 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
           listener = handlers.get(args.handler);
           return 1;
         case "get_snapshot": return structuredClone(snapshot);
+        case "get_last_agent_cursor":
+        case "get_last_agent_question": return null;
+        case "answer_live_question":
+        case "start_question_microphone": return;
         case "update_settings":
           if (!shortcutTest) throw Error("Unexpected settings change");
           if (shortcutAttempts++ === 0) {
@@ -326,6 +330,36 @@ try {
     assert.equal(await draft.inputValue(), "editado definitivo");
     console.log("PASS " + view + " delayed dictation, draft preservation and emergency stop");
 
+    const question = dialogPage.locator("#live-question-prompt");
+    await emit(dialogPage, { type: "agent_question", active: true, questionId: "q-text", question: "¿Azul o verde? <b>literal</b>" });
+    await question.getByText("¿Azul o verde? <b>literal</b>", { exact: true }).waitFor();
+    assert.equal(await question.locator("b").count(), 0);
+    assert.deepEqual(await calls(dialogPage, "start_question_microphone"), []);
+    const reply = question.getByRole("textbox", { name: "Responde a la pregunta" });
+    await checkAccessibility(dialogPage, "#live-question-prompt");
+    await reply.fill("Azul");
+    await reply.press("Enter");
+    assert.deepEqual(await calls(dialogPage, "answer_live_question"), [{ questionId: "q-text", text: "Azul" }]);
+    assert.deepEqual(await calls(dialogPage, "start_question_microphone"), []);
+    assert.equal(await draft.inputValue(), "editado definitivo");
+    await emit(dialogPage, { type: "agent_question", active: false, questionId: "q-text" });
+    await question.waitFor({ state: "hidden" });
+    await emit(dialogPage, { type: "agent_question", active: true, questionId: "q-mic", question: "¿Cuál prefieres?" });
+    const answerWithMic = question.getByRole("button", { name: "Usar el micrófono" });
+    await answerWithMic.press("Enter");
+    assert.equal(await answerWithMic.isDisabled(), true);
+    assert.deepEqual(await calls(dialogPage, "start_question_microphone"), [{ questionId: "q-mic" }]);
+    await emit(dialogPage, { type: "agent_question", active: true, questionId: "q-mic", question: "¿Cuál prefieres?", error: "Micrófono no disponible" });
+    await question.getByText("Micrófono no disponible", { exact: true }).waitFor();
+    assert.equal(await reply.isEnabled(), true);
+    await emit(dialogPage, { type: "agent_question", active: false, questionId: "q-text" });
+    assert.equal(await question.isVisible(), true);
+    await emit(dialogPage, { type: "emergency_stop", active: true });
+    await emit(dialogPage, { type: "dictation", active: true, partial: "respuesta tardía", scope: "question" });
+    await question.waitFor({ state: "hidden" });
+    await emit(dialogPage, { type: "emergency_stop", active: false });
+    console.log("PASS " + view + " keyboard answer, explicit one-question microphone and stale-event isolation");
+
     const dialog = dialogPage.getByRole("dialog", { name: "Se requiere permiso" });
     const deny = dialog.getByRole("button", { name: "Denegar" });
     await emit(dialogPage, { type: "confirmation_requested", request: request("first") });
@@ -396,6 +430,15 @@ try {
   await close(knownModel);
   console.log("PASS no-model keyboard setup opens Models without probing again; a known local model is selected");
 
+  const hud = await open("livehud", { language: "en" });
+  await emit(hud, { type: "agent_question", active: true, questionId: "q-hud", question: "Which label?", x: 120, y: 120 });
+  await hud.getByText("Waiting for your answer", { exact: true }).waitFor();
+  assert.equal(await hud.getByText("Listening…", { exact: true }).count(), 0);
+  assert.deepEqual(await calls(hud, "start_question_microphone"), []);
+  await emit(hud, { type: "dictation", active: true, scope: "question", partial: "" });
+  await hud.getByText("Listening…", { exact: true }).waitFor();
+  await close(hud);
+  console.log("PASS floating question does not say Listening before the capture starts");
   console.log("PASS " + audits + " focused axe checks for the capsule, composers and permission dialogs");
   console.log("PASS " + contexts + " isolated browser contexts; no native actions or network requests");
 } catch (error) {

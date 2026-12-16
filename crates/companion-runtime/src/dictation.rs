@@ -9,7 +9,7 @@ use companion_protocol::{new_id, CompanionEvent};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::{hex, Companion, RuntimeError, RuntimeResult};
+use crate::{hex, Companion, PendingQuestion, RuntimeError, RuntimeResult};
 
 #[derive(Default)]
 pub(crate) struct DictationState {
@@ -340,14 +340,31 @@ impl Companion {
         });
     }
 
-    /// Ask the user a short question in Live Mode: the HUD shows the question
-    /// next to the agent cursor and the answer is captured with Hex dictation
-    /// (speak a short phrase, pause and it is sent) or by `answer_live_question`.
+    /// A planner can display a question, but cannot activate a microphone.
+    pub async fn ask_user_question(
+        self: &Arc<Self>,
+        question: String,
+        cancel: CancellationToken,
+    ) -> RuntimeResult<String> {
+        self.ask_question(question, cancel, false).await
+    }
+
+    /// Explicit spoken request, used for the opt-in manual hardware check.
     pub async fn ask_user_voice(
         self: &Arc<Self>,
         question: String,
         cancel: CancellationToken,
     ) -> RuntimeResult<String> {
+        self.ask_question(question, cancel, true).await
+    }
+
+    async fn ask_question(
+        self: &Arc<Self>,
+        question: String,
+        cancel: CancellationToken,
+        voice_requested: bool,
+    ) -> RuntimeResult<String> {
+        self.require_audio_enabled()?;
         let activation = self.emergency.activation();
         let question_id = new_id("q");
         let anchor = self.backend.active_window().await.ok().flatten().map(|w| {
@@ -361,118 +378,157 @@ impl Companion {
             None => (None, None),
         };
         let (answer_tx, mut answer_rx) = oneshot::channel::<String>();
+        let (microphone_tx, mut microphone_rx) = oneshot::channel();
         {
             let mut pending = self
                 .broker
                 .question_answer
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            *pending = Some((question_id.clone(), answer_tx));
+            if pending.is_some() {
+                return Err("a different question is already awaiting an answer".into());
+            }
+            *pending = Some(PendingQuestion {
+                id: question_id.clone(),
+                answer: answer_tx,
+                microphone: (!voice_requested).then_some(microphone_tx),
+            });
         }
         let mut events_rx = self.events.subscribe();
         self.publish_question(true, &question_id, &question, (x, y), None, None);
-        let generation = match self.start_scoped_dictation("question").await {
-            Ok(generation) => generation,
-            Err(err) => {
-                self.clear_pending_question(&question_id);
-                let message = err.to_string();
-                self.publish_question(
-                    false,
-                    &question_id,
-                    &question,
-                    (x, y),
-                    None,
-                    Some(message.clone()),
-                );
-                return Err(format!(
-                    "voice answer unavailable ({message}). Type the answer instead."
-                )
-                .into());
-            }
-        };
-        let started = Instant::now();
-        // Keep a periodic deadline even when Hex floods the stream with
-        // partials. Recreating a sleep on every partial can keep the mic open.
-        let answer_window = Duration::from_secs(6);
-        let mut tick = tokio::time::interval(Duration::from_millis(120));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last_text = String::new();
-        let mut last_change = Instant::now();
         let stopped = async {
             let mut emergency = self.emergency.subscribe();
             let _ = emergency
                 .wait_for(|active| *active || self.emergency.activation() != activation)
                 .await;
         };
-        tokio::pin!(stopped);
+        let expires = tokio::time::sleep(Duration::from_secs(90));
+        tokio::pin!(stopped, expires);
         let typed_result = |typed: Result<String, oneshot::error::RecvError>| match typed {
             Ok(text) if !text.trim().is_empty() => Ok(text.trim().to_string()),
             _ => Err("question was dismissed".into()),
         };
-        let outcome: Result<String, String> = loop {
-            tokio::select! {
-                biased;
-                _ = &mut stopped => break Err("emergency stop while waiting for the voice answer".into()),
-                _ = cancel.cancelled() => break Err("cancelled while waiting for the voice answer".into()),
-                typed = &mut answer_rx => break typed_result(typed),
-                _ = tick.tick() => {
-                    if self.dictation.lock().await.generation != generation {
-                        break Err("the question microphone was replaced".into());
-                    }
-                    let partials_went_quiet = !last_text.trim().is_empty()
-                        && last_change.elapsed() >= Duration::from_millis(1200);
-                    if partials_went_quiet || started.elapsed() >= answer_window {
-                        // Text and Stop remain usable while Hex transcribes.
-                        // A question must not wait on the longer composer timeout.
-                        break tokio::select! {
-                            biased;
-                            _ = &mut stopped => Err("emergency stop while transcribing the voice answer".into()),
-                            _ = cancel.cancelled() => Err("cancelled while transcribing the voice answer".into()),
-                            typed = &mut answer_rx => typed_result(typed),
-                            finished = tokio::time::timeout(
-                                Duration::from_secs(12),
-                                self.stop_scoped_dictation(Some(generation)),
-                            ) => match finished {
-                                Ok(Ok(text)) if companion_security::match_emergency(&text).is_some() => {
-                                    self.emergency.trigger("spoken stop while answering a question");
-                                    Err("emergency stop while answering the question".into())
-                                }
-                                Ok(Ok(text)) if !text.trim().is_empty() => Ok(text.trim().to_string()),
-                                Ok(Ok(_)) => Err("I couldn't hear an answer".into()),
-                                Ok(Err(err)) => Err(err.to_string()),
-                                Err(_) => Err("Hex did not finish transcribing the voice answer".into()),
-                            }
-                        };
+        let outcome = 'input: {
+            if !voice_requested {
+                tokio::select! {
+                    biased;
+                    _ = &mut stopped => break 'input Err("emergency stop while waiting for an answer".into()),
+                    _ = cancel.cancelled() => break 'input Err("cancelled while waiting for an answer".into()),
+                    typed = &mut answer_rx => break 'input typed_result(typed),
+                    _ = &mut expires => break 'input Err("no answer before the question expired".into()),
+                    consent = &mut microphone_rx => {
+                        if consent.is_err() {
+                            break 'input Err("voice capture was not authorized".into());
+                        }
                     }
                 }
-                item = events_rx.recv() => {
-                    if let Ok(envelope) = item {
-                        if let CompanionEvent::Dictation {
-                            scope: Some(scope),
-                            active,
-                            partial,
-                            error,
-                            ..
-                        } = envelope.event
-                        {
-                            if scope == "question" {
-                                if active && partial != last_text {
-                                    last_text = partial;
-                                    last_change = Instant::now();
-                                } else if !active {
-                                    if let Some(err) = error {
-                                        break Err(err);
+            }
+            let generation = match self.start_scoped_dictation("question").await {
+                Ok(generation) => generation,
+                Err(_)
+                    if self.emergency.is_triggered()
+                        || self.emergency.activation() != activation
+                        || cancel.is_cancelled() =>
+                {
+                    break 'input Err("cancelled while opening the question microphone".into());
+                }
+                Err(err) if voice_requested => {
+                    break 'input Err(format!("voice answer unavailable: {err}"))
+                }
+                Err(err) => {
+                    // A missing device or Hex failure does not close the
+                    // question; the same user can still respond by keyboard.
+                    self.publish_question(
+                        true,
+                        &question_id,
+                        &question,
+                        (x, y),
+                        None,
+                        Some(format!("Voice answer unavailable: {err}")),
+                    );
+                    break 'input tokio::select! {
+                        biased;
+                        _ = &mut stopped => Err("emergency stop while waiting for an answer".into()),
+                        _ = cancel.cancelled() => Err("cancelled while waiting for an answer".into()),
+                        typed = &mut answer_rx => typed_result(typed),
+                        _ = &mut expires => Err("no answer before the question expired".into()),
+                    };
+                }
+            };
+            let started = Instant::now();
+            // The deadline must not be postponed by rapidly arriving partials.
+            let answer_window = Duration::from_secs(6);
+            let mut tick = tokio::time::interval(Duration::from_millis(120));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut last_text = String::new();
+            let mut last_change = Instant::now();
+            let outcome: Result<String, String> = loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stopped => break Err("emergency stop while waiting for the voice answer".into()),
+                    _ = cancel.cancelled() => break Err("cancelled while waiting for the voice answer".into()),
+                    _ = &mut expires => break Err("question expired before a voice answer".into()),
+                    typed = &mut answer_rx => break typed_result(typed),
+                    _ = tick.tick() => {
+                        if self.dictation.lock().await.generation != generation {
+                            break Err("the question microphone was replaced".into());
+                        }
+                        let partials_went_quiet = !last_text.trim().is_empty()
+                            && last_change.elapsed() >= Duration::from_millis(1200);
+                        if partials_went_quiet || started.elapsed() >= answer_window {
+                            // Text and Stop remain usable while Hex transcribes.
+                            // A question must not wait on the longer composer timeout.
+                            break tokio::select! {
+                                biased;
+                                _ = &mut stopped => Err("emergency stop while transcribing the voice answer".into()),
+                                _ = cancel.cancelled() => Err("cancelled while transcribing the voice answer".into()),
+                                _ = &mut expires => Err("question expired while transcribing the voice answer".into()),
+                                typed = &mut answer_rx => typed_result(typed),
+                                finished = tokio::time::timeout(
+                                    Duration::from_secs(12),
+                                    self.stop_scoped_dictation(Some(generation)),
+                                ) => match finished {
+                                    Ok(Ok(text)) if companion_security::match_emergency(&text).is_some() => {
+                                        self.emergency.trigger("spoken stop while answering a question");
+                                        Err("emergency stop while answering the question".into())
+                                    }
+                                    Ok(Ok(text)) if !text.trim().is_empty() => Ok(text.trim().to_string()),
+                                    Ok(Ok(_)) => Err("I couldn't hear an answer".into()),
+                                    Ok(Err(err)) => Err(err.to_string()),
+                                    Err(_) => Err("Hex did not finish transcribing the voice answer".into()),
+                                }
+                            };
+                        }
+                    }
+                    item = events_rx.recv() => {
+                        if let Ok(envelope) = item {
+                            if let CompanionEvent::Dictation {
+                                scope: Some(scope),
+                                active,
+                                partial,
+                                error,
+                                ..
+                            } = envelope.event
+                            {
+                                if scope == "question" {
+                                    if active && partial != last_text {
+                                        last_text = partial;
+                                        last_change = Instant::now();
+                                    } else if !active {
+                                        if let Some(err) = error {
+                                            break Err(err);
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
+            };
+            // Do not stop a newer, unrelated composer capture.
+            self.reset_dictation_capture(Some(generation)).await;
+            outcome
         };
-        // The question owns this capture until the backend has been told to
-        // release it. Do not stop a newer, unrelated composer capture.
-        self.reset_dictation_capture(Some(generation)).await;
         self.clear_pending_question(&question_id);
         let outcome = if self.emergency.is_triggered() || self.emergency.activation() != activation
         {
@@ -516,34 +572,70 @@ impl Companion {
             .unwrap_or_else(|e| e.into_inner());
         if pending
             .as_ref()
-            .map(|(id, _)| id == question_id)
-            .unwrap_or(false)
+            .is_some_and(|question| question.id == question_id)
         {
             *pending = None;
         }
     }
 
-    /// Provide the answer to the active Live question without the microphone
-    /// (useful when no microphone is available or for accessibility).
+    /// Authorize Hex for this displayed question only. Stale or repeated
+    /// clicks cannot start a second capture or affect another question.
+    pub fn start_question_microphone(&self, question_id: &str) -> RuntimeResult<()> {
+        self.require_audio_enabled()?;
+        let mut pending = self
+            .broker
+            .question_answer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(question) = pending
+            .as_mut()
+            .filter(|question| question.id == question_id)
+        else {
+            return Err("the question is no longer active".into());
+        };
+        let sender = question
+            .microphone
+            .take()
+            .ok_or("this question already received a microphone request")?;
+        sender
+            .send(())
+            .map_err(|_| RuntimeError::Message("the question is no longer active".into()))
+    }
+
+    /// Provide a typed answer bound to the question shown in the UI.
+    pub fn answer_live_question_for(&self, question_id: &str, text: String) -> RuntimeResult<()> {
+        self.submit_question_answer(Some(question_id), text)
+    }
+
+    /// Test and local runtime helper; app callers must provide a question ID.
     pub async fn answer_live_question(&self, text: String) -> RuntimeResult<()> {
+        self.submit_question_answer(None, text)
+    }
+
+    fn submit_question_answer(&self, question_id: Option<&str>, text: String) -> RuntimeResult<()> {
         let text = text.trim().to_string();
         if text.is_empty() {
             return Err("answer is empty".into());
         }
-        let pending = {
+        let question = {
             let mut guard = self
                 .broker
                 .question_answer
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            if let Some(id) = question_id {
+                if !guard.as_ref().is_some_and(|question| question.id == id) {
+                    return Err("the question is no longer active".into());
+                }
+            }
             guard.take()
         };
-        let Some((_, sender)) = pending else {
+        let Some(question) = question else {
             return Err("there is no active Live question to answer".into());
         };
-        sender
+        question
+            .answer
             .send(text)
-            .map_err(|_| RuntimeError::Message("the question is no longer active".into()))?;
-        Ok(())
+            .map_err(|_| RuntimeError::Message("the question is no longer active".into()))
     }
 }

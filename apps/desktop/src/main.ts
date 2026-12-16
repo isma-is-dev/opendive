@@ -108,6 +108,14 @@ interface LiveLogEntry { id: string; kind: "state" | "proposed" | "result" | "in
 interface CodeEntry { id: string; role: string; text: string; }
 interface DictationState { active: boolean; baseText: string; partial: string; busy: boolean; phase: "idle" | "starting" | "listening" | "stopping"; }
 interface ComposerCtl { get: () => string; set: (v: string) => void; focus: () => void; update: () => void; }
+interface LiveQuestion {
+  id: string;
+  text: string;
+  draft: string;
+  microphone: "ready" | "requested" | "listening" | "finished";
+  submitting: boolean;
+  error: string;
+}
 
 const state = {
   snapshot: null as T.AppSnapshot | null,
@@ -119,6 +127,7 @@ const state = {
   view: "chat" as ViewName,
   settingsTab: "general",
   confirmation: null as T.ConfirmationRequest | null,
+  liveQuestion: null as LiveQuestion | null,
   streaming: null as StreamDeltaState | null,
   pendingAttachments: [] as T.Attachment[],
   dictation: { active: false, baseText: "", partial: "", busy: false, phase: "idle" } as DictationState,
@@ -271,6 +280,7 @@ async function bootstrap(): Promise<void> {
     applyAppearance();
     await buildShell();
     await onEvent(handleEvent);
+    void restoreLiveQuestion();
     if (snapshot.session) {
       state.view = "chat";
     }
@@ -371,11 +381,125 @@ function dismissConfirmation(): void {
   closeModal();
 }
 
+let questionRevision = 0;
+
+function renderLiveQuestion(host = $("#live-question-prompt")): void {
+  if (!host) return;
+  const question = state.liveQuestion;
+  const focused = host.contains(document.activeElement) ? (document.activeElement as HTMLElement)?.id : "";
+  if (!question || state.snapshot?.emergencyActive) {
+    host.hidden = true;
+    host.replaceChildren();
+    if (focused && !state.confirmation) state.composerCtl?.focus();
+    return;
+  }
+  const input = h("input", {
+    id: "live-question-answer", class: "input", type: "text", value: question.draft,
+    "aria-describedby": "live-question-content",
+    maxlength: 4000, autocomplete: "off", disabled: question.submitting,
+  }) as HTMLInputElement;
+  const reply = h("button", {
+    id: "live-question-reply", class: "btn btn-primary btn-sm", type: "submit",
+    disabled: question.submitting || !question.draft.trim(),
+  }, t("questionReply")) as HTMLButtonElement;
+  input.oninput = () => {
+    question.draft = input.value;
+    reply.disabled = !input.value.trim();
+  };
+  const microphone = h("button", {
+    id: "live-question-mic", class: "btn btn-sm", type: "button",
+    disabled: question.submitting || question.microphone !== "ready",
+    onclick: async () => {
+      if (state.liveQuestion !== question || state.snapshot?.emergencyActive || state.confirmation
+        || question.microphone !== "ready" || question.submitting) return;
+      question.microphone = "requested";
+      renderLiveQuestion();
+      try {
+        await api.startQuestionMicrophone(question.id);
+      } catch (error) {
+        if (state.liveQuestion !== question) return;
+        question.microphone = "finished";
+        question.error = errorMessage(error);
+        renderLiveQuestion();
+      }
+    },
+  }, t("questionSpeak"));
+  const status = question.error || (question.microphone === "listening" ? t("questionListening")
+    : question.microphone === "requested" ? t("questionMicOpening") : "");
+  host.replaceChildren(h("form", { class: "live-question-form", onsubmit: async (event: Event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text || state.liveQuestion !== question || state.snapshot?.emergencyActive || state.confirmation || question.submitting) return;
+    question.submitting = true;
+    renderLiveQuestion();
+    try {
+      await api.answerLiveQuestion(question.id, text);
+    } catch (error) {
+      if (state.liveQuestion !== question) return;
+      question.submitting = false;
+      question.error = errorMessage(error);
+      renderLiveQuestion();
+    }
+  } },
+  h("p", { id: "live-question-content", class: "live-question-text", role: "status" }, question.text),
+  h("label", { for: input.id }, t("questionAnswerLabel")),
+  h("div", { class: "row" }, input, reply, microphone),
+  h("span", { class: "muted live-question-status", role: "status" }, status)));
+  host.hidden = false;
+  if (focused && !state.confirmation) {
+    const target = document.getElementById(focused) as HTMLInputElement | HTMLButtonElement | null;
+    if (target && !target.disabled) target.focus();
+    else if (!input.disabled) input.focus();
+  }
+}
+
+function liveQuestionHost(): HTMLElement {
+  const host = h("div", { id: "live-question-prompt", class: "live-question", hidden: true });
+  renderLiveQuestion(host);
+  return host;
+}
+
+function applyLiveQuestion(event: Record<string, unknown>, revision = ++questionRevision): void {
+  if (revision !== questionRevision || typeof event.questionId !== "string") return;
+  if (event.active === true && !state.snapshot?.emergencyActive) {
+    if (state.liveQuestion?.id !== event.questionId) {
+      state.liveQuestion = {
+        id: event.questionId, text: String(event.question ?? ""), draft: "",
+        microphone: "ready", submitting: false, error: "",
+      };
+    }
+    if (event.error && state.liveQuestion) {
+      state.liveQuestion.microphone = "finished";
+      state.liveQuestion.error = String(event.error);
+    }
+    renderLiveQuestion();
+  } else if (state.liveQuestion?.id === event.questionId) {
+    state.liveQuestion = null;
+    renderLiveQuestion();
+  }
+}
+
+async function restoreLiveQuestion(): Promise<void> {
+  const revision = questionRevision;
+  try {
+    const last = await api.getLastAgentQuestion();
+    if (last?.active) applyLiveQuestion(last, revision);
+  } catch { /* the window still receives live question events */ }
+}
+
 // A cancellation may not emit confirmation_resolved. Invalidate in-flight
 // queue reads as well, so they cannot bring a stale dialog back.
 function handleWindowLifecycle(ev: any): void {
   const request = state.confirmation;
-  if (ev.type === "confirmation_resolved") {
+  if (ev.type === "agent_question") {
+    applyLiveQuestion(ev);
+  } else if (ev.type === "dictation" && ev.scope === "question" && state.liveQuestion) {
+    const next = ev.active ? "listening" : "finished";
+    if (next !== state.liveQuestion.microphone) {
+      state.liveQuestion.microphone = next;
+      renderLiveQuestion();
+    }
+  } else if (ev.type === "confirmation_resolved") {
     confirmationRevision++;
     if (request?.id === ev.id) dismissConfirmation();
     if (!state.confirmation) void refreshConfirmations();
@@ -383,6 +507,9 @@ function handleWindowLifecycle(ev: any): void {
     if (state.snapshot) state.snapshot.emergencyActive = ev.active;
     if (ev.active) {
       confirmationRevision++;
+      questionRevision++;
+      state.liveQuestion = null;
+      renderLiveQuestion();
       dismissConfirmation();
       discardDictation();
       void handleVoiceEvent({ type: "state_changed", state: "idle" });
@@ -390,6 +517,9 @@ function handleWindowLifecycle(ev: any): void {
     state.composerCtl?.update();
   } else if (ev.type === "task_finished" ||
     (ev.type === "task_state_changed" && ["completed", "failed", "cancelled"].includes(ev.state))) {
+    questionRevision++;
+    state.liveQuestion = null;
+    renderLiveQuestion();
     confirmationRevision++;
     if (ev.taskId && request?.taskId === ev.taskId) {
       dismissConfirmation();
@@ -1217,7 +1347,7 @@ function renderChatView(): HTMLElement {
     ),
     fileInput,
   );
-  composerWrap.append(composer, h("div", { class: "composer-foot" },
+  composerWrap.append(liveQuestionHost(), composer, h("div", { class: "composer-foot" },
     h("span", { id: "composer-keyhint" }, composerShortcutHint(snap)),
     h("span", { id: "composer-status" }, snap.session?.ephemeral ? t("ephemeralHint") : ""),
   ));
@@ -2470,6 +2600,7 @@ async function initOverlay(): Promise<void> {
     strip,
     messages,
     h("div", { class: "overlay-composer" },
+      liveQuestionHost(),
       textarea,
       h("div", { class: "row" },
         micBtn, listenBtn, modelSel, dictationEl,
@@ -2612,6 +2743,7 @@ async function initOverlay(): Promise<void> {
     }
     messages.scrollTop = messages.scrollHeight;
   }
+  void restoreLiveQuestion();
   if (snap.pendingConfirmations.length) openConfirmation(snap.pendingConfirmations[0]);
   setTimeout(() => { if (!state.confirmation) textarea.focus(); updateOverlayChrome(); }, 60);
 }
@@ -2641,7 +2773,7 @@ async function initLiveHud(): Promise<void> {
   const cursor = h("div", { class: "hud-cursor" });
   cursor.innerHTML = `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M4 2.5 19.5 11l-6.6 1.6L10.4 19z" fill="#9dbefe" stroke="#0b0b0b" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
   const caption = h("div", { class: "hud-caption", role: "status", "aria-live": "polite" });
-  const questionEl = h("div", { class: "hud-question", role: "alertdialog", "aria-live": "assertive" });
+  const questionEl = h("div", { class: "hud-question", role: "status", "aria-live": "assertive" });
   const annotationLayer = h("div", { class: "hud-annotation-layer", "aria-hidden": "true" });
   canvas.append(trailSvg, annotationLayer, halo, cursor, caption, questionEl);
   $("#app")!.replaceChildren(canvas);
@@ -2764,7 +2896,7 @@ async function initLiveHud(): Promise<void> {
       questionPos = anchor;
       caption.className = "hud-caption";
       showCursor(true);
-      renderQuestion(activeQuestionText, t("questionListening"), "listening");
+      renderQuestion(activeQuestionText, String(ev.error ?? t("questionWaiting")), ev.error ? "error" : "waiting");
     } else if (ev.questionId === activeQuestionId) {
       if (ev.answer) {
         updateQuestionStatus(t("questionYou") + ": " + ev.answer, "answer");

@@ -45,6 +45,6 @@ Keep CI claims, physical test results and simulated evidence distinct.
 | Focus | Next concrete check |
 |---|---|
 | First run and distribution | Open the packaged app on a real Windows 11 or Linux desktop, check Doctor with no account, then record platform support and any missing device or dependency. No signed or public build without maintainer approval. |
-| Accessible desktop and voice | Make Live questions answerable by keyboard from the main and overlay composers. Require a deliberate user action before opening a microphone for a question. Test both parties to a late reply: the old question and a newer capture. |
+| Accessible desktop and voice | Exercise the keyboard reply and per-question microphone consent on an installed desktop and with a screen reader. Simulated tests now cover both composers, denied or repeated microphone requests, and stale question IDs. Next, verify focus recovery when switching windows mid-question. |
 | Portability and assurance | Keep the Linux package and offline UI smoke checks in PR CI. Exercise Linux X11 and Wayland capabilities separately with a disposable user session; validate the physical microphone and screen reader on supported hardware. |
 | Local-first onboarding | Make unavailable audio and models clear before asking for credentials, templates or permissions. Reproduce new-account and no-device flows without network services. |

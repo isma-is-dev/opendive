@@ -149,16 +149,13 @@ What you should see:
   (`Windows.Media.Ocr`). Verified on this machine: "lee lo que aparece en
   pantalla" extracted >1000 characters in ~110 ms; a planner run read the
   Notepad text `MANZANA 42` correctly.
-- **Floating question + spoken answer:** when the planner calls `ask_user`, a
-  question bubble appears next to the cursor with the microphone icon, a short
-  question, a status line and the hint *"Answer out loud — listening for 6 s
-  (short phrase)"*. Hex opens a local dictation capture; partials update the
-  bubble when Hex streams them; after 6 seconds (or sooner when partials go
-  quiet) the capture finishes, the bubble shows `You: <transcript>` for a
-  moment and the transcript is sent back to the same task so the model can
-  continue. A typed answer is also accepted through the
-  `answer_live_question` command (useful without a microphone or for
-  accessibility/testing).
+- **Floating question:** when the planner calls `ask_user`, the HUD shows
+  the question beside the cursor. Open the main window or overlay to answer
+  using the keyboard. To answer aloud, choose **Use microphone** for that
+  question. Hex then starts a short capture (six seconds at most); typing
+  supersedes the capture. A missing microphone or Hex failure does not stop
+  you answering by keyboard. The response is bound to the displayed question
+  so a delayed reply cannot answer the next one.
 - **Honesty on stale observations:** before a modifying action the planner
   re-observes. If the active window / accessibility text / window list is
   semantically unchanged (only a caret, cursor or clock animation moved), it

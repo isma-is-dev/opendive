@@ -65,7 +65,8 @@ against the native backend and reports capabilities without launching the GUI.
 On Linux it needs `libasound2-dev` and `pkg-config` to build, but not WebKitGTK.
 The CLI binary is `opendive`; the desktop binary is `opendive-desktop`.
 For a safe simulated workflow with no desktop actions, use
-`cargo run -p opendive-cli -- --mock bench daily`.
+`cargo run -p opendive-cli -- --mock bench daily`. If a CLI Live task asks a
+question, type the reply when prompted. The question cannot start the microphone.
 
 ## 2. Choose a profile
 
@@ -139,17 +140,18 @@ Press **Esc / emergency shortcut** or say "para"/"stop" to stop immediately.
 
 While a task runs, a transparent HUD shows the agent cursor, an action caption
 with ✓/✗ and ripples/trails on the monitor where the action happens. If the
-planner calls `ask_user`, a floating question appears next to the cursor and
-OpenDive listens for a short spoken answer through Hex for up to 6 seconds,
-then continues the task with that answer.
+planner calls `ask_user`, a floating question appears next to the cursor.
+Open the main window or overlay and type a reply. To speak instead, choose
+**Use microphone** on that question. Only then can OpenDive use Hex for up to
+six seconds of capture. If Hex cannot start, you can still type.
 
 ## 7. Voice
 
 **Composer microphone (Hex):** click the mic button in the chat composer (or
 overlay). If Hex is installed, OpenDive starts it when needed, streams partial
 text into the composer and inserts the final transcript when you click the mic
-again. The same local Hex service captures short spoken answers to Live Mode
-questions.
+again. The same local Hex service can capture short spoken answers only
+after you choose to use it on a Live Mode question.
 
 Open Voice, pick microphone/input language, push-to-talk or hands-free.
 Windows SAPI speaks out of the box. For local speech recognition configure an

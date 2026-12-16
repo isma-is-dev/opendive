@@ -1412,12 +1412,23 @@ async fn get_last_agent_question(
 }
 
 #[tauri::command]
-async fn answer_live_question(state: State<'_, AppState>, text: String) -> Result<(), String> {
+async fn answer_live_question(
+    state: State<'_, AppState>,
+    question_id: String,
+    text: String,
+) -> Result<(), String> {
     state
         .companion
-        .answer_live_question(text)
-        .await
+        .answer_live_question_for(&question_id, text)
         .map_err(err_str)
+}
+
+#[tauri::command]
+async fn start_question_microphone(
+    state: State<'_, AppState>,
+    question_id: String,
+) -> Result<(), String> {
+    state.companion.start_question_microphone(&question_id).map_err(err_str)
 }
 
 // ---------------------------------------------------------------------------
@@ -1714,6 +1725,7 @@ pub fn run() {
             get_last_agent_cursor,
             get_last_agent_question,
             answer_live_question,
+            start_question_microphone,
             voice_start,
             voice_stop,
             voice_push,

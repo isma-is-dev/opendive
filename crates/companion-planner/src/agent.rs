@@ -457,8 +457,8 @@ impl AgentPlanner {
                         });
                     }
                     ToolCallOutcome::AskUser { question } => {
-                        // Ask a short spoken question through the HUD and wait
-                        // for the user's reply, then keep the same task going.
+                        // Display a short question and wait for the user's
+                        // reply, without requesting microphone access.
                         let content = match self
                             .confirmations
                             .ask_user(question.clone(), cancel.clone())

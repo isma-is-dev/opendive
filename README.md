@@ -36,8 +36,9 @@ maintainers.
   a transparent click-through **HUD** draws a visible agent cursor, an action
   caption with the outcome, click ripples and drag trails on the right monitor.
   When the planner needs a clarification it shows a **floating question next
-  to the cursor** and waits for a short **spoken answer** through Hex (or a
-  typed answer via `answer_live_question`), then continues the same task.
+  to the cursor**. Reply by keyboard in the app or overlay, or choose **Use
+  microphone** for that question to answer with Hex. Asking a question does
+  not activate the microphone.
   Every action goes through policy, specific confirmations and freshness
   checks; stale clicks are rejected and semantically-unchanged screens are
   re-observed right before execution so slow models still work.
@@ -125,9 +126,10 @@ cargo run -p opendive-cli -- chat -m ollama/qwen2.5vl:7b "Hello, local world"
   is installed, OpenDive discovers its local API automatically
   (`local-api.json`, no endpoint to configure) and starts Hex if it is closed.
   The composer microphone runs a Hex dictation session with live partials;
-  Live Mode's `ask_user` tool shows the question next to the agent cursor,
-  listens for a short 6-second voice window, auto-finishes the Hex capture and
-  feeds the transcript back to the planner. No audio is stored.
+  Live Mode's `ask_user` tool shows a question next to the agent cursor.
+  Only when you choose **Use microphone** does OpenDive capture up to six
+  seconds and pass the recognized answer to the same task. OpenDive does
+  not store raw audio.
 - Raw audio is never stored; emergency voice phrases cancel locally before any
   model is consulted.
 
