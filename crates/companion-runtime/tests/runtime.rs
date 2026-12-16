@@ -693,12 +693,14 @@ fn confirmation_id_dummy() -> String {
 
 #[tokio::test]
 async fn remote_provider_requires_explicit_authorization_and_offline_blocks_it() {
-    let h = harness(vec![Script::Text("should not be reached".into())]).await;
+    // Mark the provider explicitly remote for policy checks, but use the
+    // loopback fixture for transport. Never wait for external DNS or a proxy.
+    let h = harness(vec![Script::Text("authorized".into())]).await;
     let remote = ProviderConfig {
         id: "remote".into(),
         kind: ProviderKind::OpenAiCompatible,
         name: "Remote".into(),
-        base_url: Some("https://example.invalid/v1".into()),
+        base_url: Some(h.llm.base_url.clone()),
         api_key_env: None,
         api_key: None,
         enabled: true,
@@ -726,6 +728,8 @@ async fn remote_provider_requires_explicit_authorization_and_offline_blocks_it()
         "error: {err}"
     );
 
+    assert_eq!(h.llm.request_count(), 0, "offline must not reach transport");
+
     // Switch to Hybrid without authorization: still refused.
     h.companion
         .update_settings(SettingsPatch {
@@ -752,7 +756,9 @@ async fn remote_provider_requires_explicit_authorization_and_offline_blocks_it()
         "error: {err}"
     );
 
-    // Explicitly authorizing lets the request proceed to the provider (which then fails on the network, not policy).
+    assert_eq!(h.llm.request_count(), 0, "hybrid still requires consent");
+
+    // Only explicit authorization allows this provider to receive the prompt.
     let mut authorized = remote;
     authorized.remote_authorized = Some(true);
     h.companion.save_provider(authorized).unwrap();
@@ -767,7 +773,7 @@ async fn remote_provider_requires_explicit_authorization_and_offline_blocks_it()
         })
         .await
         .unwrap();
-    let failed = wait_for(&mut rx, 5_000, |ev| {
+    let outcome = wait_for(&mut rx, 5_000, |ev| {
         matches!(
             ev,
             CompanionEvent::MessageFailed { .. } | CompanionEvent::MessageCompleted { .. }
@@ -775,10 +781,11 @@ async fn remote_provider_requires_explicit_authorization_and_offline_blocks_it()
     })
     .await
     .expect("outcome event");
-    assert!(
-        matches!(failed, CompanionEvent::MessageFailed { .. }),
-        "unreachable host should fail: {failed:?}"
-    );
+    match outcome {
+        CompanionEvent::MessageCompleted { content, .. } => assert_eq!(content, "authorized"),
+        other => panic!("expected the authorized fixture response, got {other:?}"),
+    }
+    assert_eq!(h.llm.request_count(), 1);
 }
 
 #[tokio::test]

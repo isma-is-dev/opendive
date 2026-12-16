@@ -392,17 +392,20 @@ fn recognize_windows_frame(frame: &ScreenFrame) -> Result<(String, Vec<OcrBlock>
     Ok((lines_text.join("\n"), blocks))
 }
 
-#[cfg(not(target_os = "windows"))]
-fn recognize_windows_frame(_frame: &ScreenFrame) -> Result<(String, Vec<OcrBlock>), String> {
-    Err("Windows.Media.Ocr is only available on Windows; use TesseractCliOcr".into())
-}
-
 #[async_trait]
 impl OcrEngine for WindowsOcr {
     fn name(&self) -> &str {
         "windows-ocr"
     }
 
+    #[cfg(not(target_os = "windows"))]
+    async fn recognize(&self, _frame: &ScreenFrame) -> Result<OcrResult, PerceptionError> {
+        Err(PerceptionError::Unsupported(
+            "Windows.Media.Ocr is only available on Windows; use TesseractCliOcr".into(),
+        ))
+    }
+
+    #[cfg(target_os = "windows")]
     async fn recognize(&self, frame: &ScreenFrame) -> Result<OcrResult, PerceptionError> {
         let started = Instant::now();
         let frame = frame.clone();

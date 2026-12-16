@@ -1,3 +1,5 @@
+#![cfg(target_os = "windows")]
+
 //! Windows 11 platform backend for OpenDive.
 //!
 //! Implements [`PlatformBackend`] with native Win32 APIs:

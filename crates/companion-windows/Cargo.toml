@@ -8,7 +8,7 @@ authors.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
-[dependencies]
+[target.'cfg(target_os = "windows")'.dependencies]
 async-trait.workspace = true
 companion-platform = { path = "../companion-platform" }
 companion-protocol = { path = "../companion-protocol" }
