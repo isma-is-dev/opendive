@@ -568,8 +568,9 @@ async function changeContinuousVoice(): Promise<void> {
     return;
   }
   try {
-    const language = state.snapshot?.settings.voice.language || (getLang() === "es" ? "es-ES" : "en-US");
-    await api.voiceStart({ mode: "hands_free", language });
+    // The overlay can outlive a settings change in the main window.
+    // Let the runtime read the latest language without persisting an override.
+    await api.voiceStart({ mode: "hands_free" });
     if (state.snapshot) { state.snapshot.voice.listening = true; state.snapshot.voice.state = "listening"; }
     await refreshSnapshot();
     updateVoiceStrip();
@@ -2172,17 +2173,17 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
   const micSel = h("select", { class: "select" }) as HTMLSelectElement;
   micSel.append(h("option", { value: "" }, t("defaultMic")));
   for (const d of state.devices?.inputs ?? []) micSel.append(h("option", { value: d.name, selected: d.name === voice.microphone }, d.name + (d.isDefault ? " (default)" : "")));
-  const speakChk = h("input", { type: "checkbox", checked: voice.speakResponses }) as HTMLInputElement;
+  let speakResponses = voice.speakResponses;
   const pause = selectOf([
     ["600", t("pauseQuick")], ["1100", t("pauseNormal")], ["1800", t("pauseLong")],
   ], String(voice.endSilenceMs ?? 1100), () => undefined);
-  const wakeChk = h("input", { type: "checkbox", checked: voice.wakeWordEnabled }) as HTMLInputElement;
+  let wakeWordEnabled = voice.wakeWordEnabled;
   const save = h("button", { class: "btn btn-primary", onclick: async () => {
     const ok = await saveVoice({
       mode: modeSel.value as T.VoiceSettings["mode"], language: langInput.value.trim() || "en-US",
       asrEngine: asrEngine.value, asrBaseUrl: asrUrl.value.trim(), asrModel: asrModel.value.trim(),
       ttsEngine: ttsEngine.value, ttsBaseUrl: ttsUrl.value.trim(), ttsModel: ttsModel.value.trim(), ttsVoice: ttsVoice.value.trim(),
-      endSilenceMs: Number(pause.value), speechRate: Number(rate.value), microphone: micSel.value, speakResponses: speakChk.checked, wakeWordEnabled: wakeChk.checked,
+      endSilenceMs: Number(pause.value), speechRate: Number(rate.value), microphone: micSel.value, speakResponses, wakeWordEnabled,
     });
     if (ok) renderView();
   } }, t("save"));
@@ -2231,8 +2232,8 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
         field(t("ttsVoice"), ttsVoice),
       ),
       field(t("speechRate"), h("div", { class: "scale-row" }, rate, rateOut)),
-      checkboxRow(t("speakResponses"), speakChk.checked, () => undefined),
-      checkboxRow("Wake word (\"hey opendive\")", wakeChk.checked, () => undefined),
+      checkboxRow(t("speakResponses"), speakResponses, value => { speakResponses = value; }),
+      checkboxRow(t("wakePhrase"), wakeWordEnabled, value => { wakeWordEnabled = value; }, t("wakeHint")),
       h("div", { class: "hint muted" }, t("voiceNote")),
       h("div", { class: "row" }, save),
     ),

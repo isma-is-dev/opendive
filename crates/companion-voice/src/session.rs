@@ -376,7 +376,11 @@ pub async fn speak_with_barge_in(
     if cancel.is_cancelled() {
         return Ok(PlaybackOutcome::Interrupted);
     }
-    let clip = tts.synthesize(text, options).await?;
+    let clip = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Ok(PlaybackOutcome::Interrupted),
+        result = tts.synthesize(text, options) => result?,
+    };
     if cancel.is_cancelled() {
         return Ok(PlaybackOutcome::Interrupted);
     }

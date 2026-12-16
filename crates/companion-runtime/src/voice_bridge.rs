@@ -59,7 +59,6 @@ pub(crate) struct VoiceRuntime {
     pub partial: String,
     pub last_transcript: String,
     pub asr: Option<Arc<dyn AsrEngine>>,
-    pub tts: Option<Arc<dyn TtsEngine>>,
     pub playback: Arc<dyn Playback>,
     pub capture: Option<CaptureHandle>,
     pub cancel: Option<CancellationToken>,
@@ -82,7 +81,6 @@ impl Default for VoiceRuntime {
             partial: String::new(),
             last_transcript: String::new(),
             asr: None,
-            tts: None,
             playback: Arc::new(companion_voice::RodioPlayback::new()),
             capture: None,
             cancel: None,
@@ -102,6 +100,24 @@ fn env_key(var: &Option<String>) -> Option<String> {
         return None;
     }
     std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// Keep local audio and speech requests on loopback, including when a
+/// provider responds with a redirect or the system configures a proxy.
+fn speech_client(base: &str, offline: bool) -> RuntimeResult<reqwest::Client> {
+    let url = reqwest::Url::parse(base).map_err(|_| "Invalid speech endpoint")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("Speech endpoints require HTTP or HTTPS".into());
+    }
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if offline && !local {
+        return Err("Offline mode requires a local speech endpoint".into());
+    }
+    let mut client = reqwest::Client::builder();
+    if local {
+        client = client.no_proxy().redirect(reqwest::redirect::Policy::none());
+    }
+    client.build().map_err(|_| "Could not configure the speech client".into())
 }
 
 pub(crate) fn build_asr(
@@ -129,7 +145,8 @@ pub(crate) fn build_asr(
                     .ok()
                     .filter(|v| !v.is_empty())
             });
-            Ok(Arc::new(OpenAiCompatibleAsr::new(base, key, model)))
+            let client = speech_client(&base, offline)?;
+            Ok(Arc::new(OpenAiCompatibleAsr::with_client(base, key, model, client)))
         }
         "whisper_cli" => {
             let binary = settings
@@ -166,7 +183,8 @@ pub(crate) fn build_asr(
                 .clone()
                 .filter(|m| !m.trim().is_empty())
                 .or_else(crate::hex::selected_model);
-            Ok(Arc::new(HexServiceAsr::new(base, token).with_model(model)))
+            let client = speech_client(&base, offline)?;
+            Ok(Arc::new(HexServiceAsr::with_client(base, token, client).with_model(model)))
         }
         "none" => Err(
             "Speech recognition is not configured. Install Hex (auto-detected) or choose an ASR engine in Settings -> Voice."
@@ -176,7 +194,7 @@ pub(crate) fn build_asr(
     }
 }
 
-pub(crate) fn build_tts(settings: &VoiceSettings) -> RuntimeResult<Arc<dyn TtsEngine>> {
+fn build_tts(settings: &VoiceSettings, offline: bool) -> RuntimeResult<Arc<dyn TtsEngine>> {
     match settings.tts_engine.as_str() {
         "windows_sapi" => {
             if !WindowsSapiTts::available() {
@@ -192,7 +210,8 @@ pub(crate) fn build_tts(settings: &VoiceSettings) -> RuntimeResult<Arc<dyn TtsEn
             })?;
             let model = settings.tts_model.clone().unwrap_or_else(|| "tts-1".into());
             let key = env_key(&settings.tts_api_key_env);
-            Ok(Arc::new(OpenAiCompatibleTts::new(base, key, model)))
+            let client = speech_client(&base, offline)?;
+            Ok(Arc::new(OpenAiCompatibleTts::with_client(base, key, model, client)))
         }
         "say" => Ok(Arc::new(MacSayTts::new())),
         "espeak" => Ok(Arc::new(EspeakTts::new())),
@@ -305,7 +324,6 @@ impl Companion {
                 return Err(err);
             }
         };
-        let tts = build_tts(&config.voice).ok();
         let wake = if config.voice.wake_word_enabled {
             Some(WakeWordMatcher::new(None))
         } else {
@@ -327,7 +345,6 @@ impl Companion {
         {
             let mut v = self.voice.lock().await;
             v.asr = Some(asr);
-            v.tts = tts;
             v.mode = Some(mode);
             v.active = true;
             v.state = VoiceState::Listening;
@@ -477,16 +494,13 @@ impl Companion {
 
     /// Cancel any ongoing speech playback (barge-in or emergency stop).
     pub(crate) async fn cancel_speaking(&self) {
-        let token = {
-            let mut v = self.voice.lock().await;
-            let t = v.speak_cancel.take();
-            if v.speaking {
-                v.speaking = false;
-            }
-            t
-        };
-        if let Some(token) = token {
+        let mut v = self.voice.lock().await;
+        if let Some(token) = v.speak_cancel.take() {
             token.cancel();
+        }
+        v.speaking = false;
+        if v.state == VoiceState::Speaking {
+            v.state = if v.active { VoiceState::Listening } else { VoiceState::Idle };
         }
     }
 
@@ -496,26 +510,20 @@ impl Companion {
             return Ok(());
         }
         let config = self.config();
-        let tts = {
-            let v = self.voice.lock().await;
-            v.tts.clone()
-        };
-        let tts = match tts {
-            Some(t) => t,
-            None => build_tts(&config.voice)?,
-        };
-        let playback = {
-            let v = self.voice.lock().await;
-            v.playback.clone()
-        };
-        self.cancel_speaking().await;
+        let tts = build_tts(&config.voice, config.execution.profile.forbids_remote_inference())?;
         let token = CancellationToken::new();
-        {
+        let playback = {
             let mut v = self.voice.lock().await;
-            v.speak_cancel = Some(token.clone());
+            if self.emergency.is_triggered() {
+                return Ok(());
+            }
+            if let Some(previous) = v.speak_cancel.replace(token.clone()) {
+                previous.cancel();
+            }
             v.speaking = true;
             v.state = VoiceState::Speaking;
-        }
+            v.playback.clone()
+        };
         self.events.publish_voice(VoiceEvent::SpeakingStarted {
             text: trimmed.clone(),
         });
@@ -534,6 +542,10 @@ impl Companion {
         .await;
         {
             let mut v = self.voice.lock().await;
+            // Another turn may own the playback state by now.
+            if token.is_cancelled() {
+                return Ok(());
+            }
             v.speaking = false;
             v.speak_cancel = None;
             if v.active {
@@ -840,17 +852,17 @@ async fn voice_capture_loop(
                         }
                     }
                     if let Some(companion) = &companion {
-                        let (was_speaking, was_thinking, speaking_token) = {
+                        let (was_speaking, was_thinking) = {
                             let mut v = companion.voice.lock().await;
                             let was_speaking = v.speaking;
                             let was_thinking = matches!(v.state, VoiceState::Transcribing | VoiceState::Thinking);
                             v.state = VoiceState::Capturing;
-                            let token = if v.speaking { v.speak_cancel.take() } else { None };
-                            (was_speaking, was_thinking, token)
+                            v.speaking = false;
+                            if let Some(token) = v.speak_cancel.take() {
+                                token.cancel();
+                            }
+                            (was_speaking, was_thinking)
                         };
-                        if let Some(token) = speaking_token {
-                            token.cancel();
-                        }
                         if was_speaking || (was_thinking && question_at_onset.is_none()) {
                             events.publish_voice(VoiceEvent::SpeechInterrupted {
                                 reason: if was_speaking {

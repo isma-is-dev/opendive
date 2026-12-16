@@ -588,6 +588,12 @@ async fn update_settings(
             return Err(err_str(err));
         }
     };
+    if !old.execution.profile.forbids_remote_inference()
+        && settings.execution.profile.forbids_remote_inference()
+    {
+        // Drop in-flight recognition and synthesis under the previous policy.
+        let _ = state.companion.voice_stop().await;
+    }
     if old.execution.autostart != settings.execution.autostart {
         apply_autostart(settings.execution.autostart);
     }
