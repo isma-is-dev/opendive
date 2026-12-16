@@ -132,7 +132,7 @@ export interface AppSnapshot {
   settings: SettingsSnapshot; session?: SessionDetail | null; sessions: SessionSummary[];
   models: ModelInfo[]; providers: ProviderStatus[]; platform: PlatformCapabilities;
   permissions: PermissionGrant[]; pendingConfirmations: ConfirmationRequest[];
-  activeTask?: TaskInfo | null; guide?: GuideSession | null; opencode: OpenCodeStatus; hex: HexStatus;
+  activeTask?: TaskInfo | null; guide?: GuideSession | null; opencode: OpenCodeStatus | null; hex: HexStatus | null;
   emergencyActive: boolean; voice: { state: string; listening: boolean; partial: string; lastTranscript: string; speaking?: boolean };
   version: string; hotkeySupported: boolean; hotkeyRegistered: boolean; hotkeyError?: string | null;
 }

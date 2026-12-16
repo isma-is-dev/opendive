@@ -13,7 +13,7 @@ let contexts = 0;
 let audits = 0;
 
 // This function runs only in the isolated browser, never in the app bundle.
-function installMock({ language, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts, microphoneTest }) {
+function installMock({ language, profile, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts, microphoneTest }) {
   const handlers = new Map();
   const calls = [];
   const requests = new Map(pending.map(r => [r.id, r]));
@@ -26,12 +26,12 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
   let release;
   const snapshot = {
     settings: {
-      execution: { language, theme: "dark", textScale: 1, reduceMotion: true, profile: "offline", onboardingDone: true, hotkey: "Alt+Space" },
-      voice: { language, mode: "hands_free" },
+      execution: { language, theme: "dark", textScale: 1, reduceMotion: true, profile, onboardingDone: true, hotkey: "Alt+Space" },
       platform: { platform: "linux", backend: "fixture" },
-      voice: microphoneTest ? {
-        speechRate: 1, language: "es-ES", microphone: "Saved headset",
-      } : {},
+      voice: {
+        language, mode: "hands_free", speechRate: 1,
+        ...(microphoneTest ? { microphone: "Saved headset" } : {}),
+      },
     },
     models: readyModel ? [{
       reference: { provider: "ollama", model: "fixture" }, name: "Fixture model",
@@ -40,7 +40,7 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
     providers: readyModel ? [{
       id: "ollama", name: "Ollama", kind: "ollama", enabled: true, reachable: true, local: true, modelsCount: 1,
     }] : [],
-    sessions: [], permissions: [], platform: {}, opencode: {}, hex: {},
+    sessions: [], permissions: [], platform: {}, opencode: null, hex: null,
     voice: { state: initialVoice, listening: initialVoice !== "idle", partial: "", lastTranscript: "" },
     pendingConfirmations: pending, emergencyActive: false, version: "test",
     hotkeySupported: !noGlobalShortcuts, hotkeyRegistered: !noGlobalShortcuts,
@@ -97,7 +97,7 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
           if (!companionPauses++) throw Error("Fixture: pause unacknowledged");
           return;
         case "dictation_start": return;
-        case "hex_status": return {};
+        case "hex_status": return { running: true, installed: true, detail: "Fixture Hex is reachable" };
         case "pending_confirmations": return [...requests.values()].filter(r => r.expiresAtUnixMs > Date.now());
         case "respond_confirmation":
           if (!requests.delete(args.id)) throw Error("Stale response");
@@ -151,7 +151,7 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
 }
 
 async function open(view, options = {}) {
-  const { language = "es", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false, readyModel = false, noGlobalShortcuts = false, microphoneTest = false } = options;
+  const { language = "es", profile = "offline", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false, readyModel = false, noGlobalShortcuts = false, microphoneTest = false } = options;
   const page = await browser.newPage({
     offline: true, serviceWorkers: "block", permissions: [],
     viewport: view === "statusbar" ? { width, height: 52 }
@@ -171,7 +171,7 @@ async function open(view, options = {}) {
       url.pathname.endsWith(".css") ? "text/css" : "text/html";
     await route.fulfill({ contentType, body: await readFile(new URL(url.pathname.slice(1), dist)) });
   });
-  await page.addInitScript(installMock, { language, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts, microphoneTest });
+  await page.addInitScript(installMock, { language, profile, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts, microphoneTest });
   await page.goto(origin + "/index.html?view=" + view);
   await page.waitForFunction(() => window.fixture.ready);
   return page;
@@ -492,26 +492,43 @@ try {
   console.log("PASS microphone check distinguishes empty and failed detection, preserves settings and never starts audio");
 
   const firstRun = await open("main");
-  await firstRun.waitForFunction(() => window.fixture.calls.some(call => call.command === "list_providers"));
   const setupModel = firstRun.getByRole("button", { name: "Configurar un modelo", exact: true });
   await setupModel.waitFor();
   await checkAccessibility(firstRun, "#model-setup");
-  const discoveriesBefore = (await calls(firstRun, "list_models")).length;
+  assert.deepEqual(await calls(firstRun, "list_models"), [], "Offline bootstrap must not discover models");
+  assert.deepEqual(await calls(firstRun, "hex_status"), []);
+  assert.deepEqual(await calls(firstRun, "opencode_status"), []);
+  assert.deepEqual(await calls(firstRun, "voice_start"), []);
   await setupModel.press("Enter");
   await firstRun.getByRole("tab", { name: "Modelos", selected: true }).waitFor();
-  assert.equal((await calls(firstRun, "list_models")).length, discoveriesBefore);
+  assert.deepEqual(await calls(firstRun, "list_models"), [], "Opening Settings does not discover models");
   assert.deepEqual(await calls(firstRun, "test_provider"), []);
   assert.deepEqual(await calls(firstRun, "opencode_accounts"), []);
+  await firstRun.getByRole("button", { name: "Descubrir modelos", exact: true }).first().press("Enter");
+  await firstRun.waitForFunction(() => window.fixture.calls.filter(call => call.command === "get_snapshot").length >= 2);
+  assert.deepEqual(await calls(firstRun, "list_models"), [{ refresh: true }]);
   await firstRun.locator("#opencode-accounts-host").getByRole("button", { name: "Actualizar", exact: true }).press("Enter");
   await firstRun.waitForFunction(() => window.fixture.calls.some(call => call.command === "opencode_accounts"));
   assert.equal((await calls(firstRun, "opencode_accounts")).length, 1);
+  await firstRun.getByRole("tab", { name: "Voz", exact: true }).click();
+  await firstRun.getByText("Actualizar consulta el servicio local de Hex. No graba audio.").waitFor();
+  assert.deepEqual(await calls(firstRun, "hex_status"), []);
+  await firstRun.getByRole("button", { name: "Actualizar", exact: true }).press("Enter");
+  await firstRun.getByText("Fixture Hex is reachable").waitFor();
+  assert.equal((await calls(firstRun, "hex_status")).length, 1);
+  assert.deepEqual(await calls(firstRun, "dictation_start"), []);
   await close(firstRun);
   const knownModel = await open("main", { language: "en", readyModel: true });
-  await knownModel.waitForFunction(() => window.fixture.calls.some(call => call.command === "list_providers"));
+  await knownModel.locator(".composer-model").waitFor();
   assert.equal(await knownModel.getByRole("button", { name: "Set up a model" }).count(), 0);
   assert.match(await knownModel.locator(".composer-model").inputValue(), /ollama\/fixture/);
+  assert.deepEqual(await calls(knownModel, "list_models"), []);
   await close(knownModel);
-  console.log("PASS no-model keyboard setup opens Models without probing again; a known local model is selected");
+  const free = await open("main", { profile: "free" });
+  await free.waitForFunction(() => window.fixture.calls.some(call => call.command === "list_providers"));
+  assert.deepEqual(await calls(free, "list_models"), [{ refresh: true }]);
+  await close(free);
+  console.log("PASS Offline startup makes no discovery or audio calls, cached models work and service checks are explicit");
 
   const hud = await open("livehud", { language: "en" });
   await emit(hud, { type: "agent_question", active: true, questionId: "q-hud", question: "Which label?", x: 120, y: 120 });

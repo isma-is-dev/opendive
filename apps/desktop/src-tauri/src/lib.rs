@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -72,8 +73,8 @@ struct AppSnapshot {
     pending_confirmations: Vec<ConfirmationRequest>,
     active_task: Option<TaskInfo>,
     guide: Option<GuideSession>,
-    opencode: OpenCodeStatus,
-    hex: HexStatus,
+    opencode: Option<OpenCodeStatus>,
+    hex: Option<HexStatus>,
     emergency_active: bool,
     voice: VoiceSnapshot,
     version: String,
@@ -377,6 +378,27 @@ async fn sync_guide_windows(app: &AppHandle, guide: GuideSession) {
     *labels = new_labels;
 }
 
+async fn snapshot_integrations(
+    offline: bool,
+    opencode: impl Future<Output = OpenCodeStatus>,
+    hex: impl Future<Output = HexStatus>,
+) -> (Option<OpenCodeStatus>, Option<HexStatus>) {
+    if offline {
+        // Do not poll integration futures while building an Offline snapshot.
+        // Explicit checks still have their own commands.
+        return (None, None);
+    }
+    let opencode = tokio::time::timeout(Duration::from_millis(450), opencode)
+        .await
+        .unwrap_or_else(|_| OpenCodeStatus {
+            available: false,
+            base_url: None,
+            detail: "checking OpenCode server…".into(),
+            cli_version: None,
+        });
+    (Some(opencode), Some(hex.await))
+}
+
 async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnapshot {
     let settings = companion.settings_snapshot();
     let models = companion.list_models_cached();
@@ -397,16 +419,12 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         .cloned()
         .or_else(|| tasks.last().cloned());
     let guide = companion.current_guide().await;
-    let opencode =
-        match tokio::time::timeout(Duration::from_millis(450), companion.opencode_status()).await {
-            Ok(status) => status,
-            Err(_) => OpenCodeStatus {
-                available: false,
-                base_url: None,
-                detail: "checking OpenCode server…".into(),
-                cli_version: None,
-            },
-        };
+    let (opencode, hex) = snapshot_integrations(
+        settings.execution.profile.forbids_remote_inference(),
+        companion.opencode_status(),
+        companion.hex_status(),
+    )
+    .await;
     let (vstate, listening, partial, last_transcript, speaking) = companion.voice_snapshot().await;
     let voice = VoiceSnapshot {
         state: serde_json::to_value(vstate)
@@ -423,7 +441,6 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         last_transcript,
         speaking,
     };
-    let hex = companion.hex_status().await;
     let (hotkey_supported, hotkey_registered, hotkey_error) = {
         let state = app.state::<AppState>();
         let hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
@@ -1896,6 +1913,41 @@ pub fn run() {
 mod tests {
     use super::*;
     use companion_protocol::Rect;
+
+    #[tokio::test]
+    async fn offline_snapshot_never_polls_integration_probes() {
+        let (opencode, hex) = snapshot_integrations(
+            true,
+            async { panic!("Offline snapshot must never poll OpenCode") },
+            async { panic!("Offline snapshot must never poll Hex") },
+        )
+        .await;
+        assert!(opencode.is_none() && hex.is_none());
+    }
+
+    #[tokio::test]
+    async fn ordinary_snapshot_still_reports_integration_results() {
+        let (opencode, hex) = snapshot_integrations(
+            false,
+            async {
+                OpenCodeStatus {
+                    available: true,
+                    base_url: None,
+                    detail: "test service".into(),
+                    cli_version: None,
+                }
+            },
+            async {
+                HexStatus {
+                    installed: true,
+                    ..HexStatus::default()
+                }
+            },
+        )
+        .await;
+        assert!(opencode.unwrap().available);
+        assert!(hex.unwrap().installed);
+    }
 
     #[test]
     fn tray_is_not_created_by_tauri_before_the_optional_setup() {

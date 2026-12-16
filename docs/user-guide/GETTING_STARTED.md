@@ -96,10 +96,15 @@ Open Settings → General → Execution profile (or edit the config file; run
 
 | Profile | What it allows |
 |---|---|
-| Offline | Local providers only; all non-loopback network requests are blocked |
+| Offline | Model inference is restricted to local providers |
 | Free | Local + free models; remote consent is shown |
 | Private cloud | Providers you explicitly enable |
 | Hybrid | Local perception/automation, remote reasoning only when you pick a remote model |
+
+When OpenDive starts in Offline, it loads cached model information and does
+not probe OpenCode or Hex. Use **Discover models** in Models or **Refresh**
+in the Hex panel to check them explicitly. Neither viewing Settings nor
+refreshing Hex starts a recording.
 
 ## 3. Configure a model
 

@@ -33,6 +33,12 @@ integration for Code Mode.
   launcher. The staging and verification commands accepted the native bundle
   and rejected a synthetic older package renamed to match. No signing,
   installation or publication was performed.
+- **Offline desktop startup:** Rust tests verify that snapshot generation
+  never polls the OpenCode and Hex status probes in Offline. A keyboard
+  walkthrough of the compiled interface verified no automatic model
+  discovery or audio capture, continued use of cached local models and
+  explicit model discovery and Hex refresh. The UI walkthrough used a
+  simulated bridge, not a native desktop.
 - **Not tested here:** installing the package, opening its GUI on a user's
   desktop, Linux X11/Wayland actions, Windows/macOS packaging on this branch,
   and physical microphone input. The test environment could not open the

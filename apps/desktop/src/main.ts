@@ -290,21 +290,23 @@ async function bootstrap(): Promise<void> {
     // Populate liveLog with any already-active task.
     const pending = snapshot.pendingConfirmations ?? [];
     if (pending.length) openConfirmation(pending[0]);
-    // Discover models from configured providers in the background (OpenCode
-    // free models, Ollama, etc.) without blocking the first paint.
-    void api.listModels(true).then(async (models) => {
-      const providers = await api.listProviders();
-      state.models = models;
-      if (state.snapshot) state.snapshot.providers = providers;
-      const sel = document.querySelector(".composer-model") as HTMLSelectElement | null;
-      if (sel) modelOptions(sel, sel.value || state.snapshot?.settings.execution.defaultModel || preferredModelRef());
-      const label = document.querySelector(".sidebar-foot .status-line .label");
-      if (label) label.textContent = modelLabelForFooter();
-      if (state.view === "chat" && !state.snapshot?.session?.messages.length
-        && !$("#model-setup")?.contains(document.activeElement)) {
-        void renderMessages();
-      }
-    }).catch(() => {});
+    // Offline startup uses cached models. Discovery is explicit there,
+    // from Settings → Models.
+    if (snapshot.settings.execution.profile !== "offline") {
+      void api.listModels(true).then(async (models) => {
+        const providers = await api.listProviders();
+        state.models = models;
+        if (state.snapshot) state.snapshot.providers = providers;
+        const sel = document.querySelector(".composer-model") as HTMLSelectElement | null;
+        if (sel) modelOptions(sel, sel.value || state.snapshot?.settings.execution.defaultModel || preferredModelRef());
+        const label = document.querySelector(".sidebar-foot .status-line .label");
+        if (label) label.textContent = modelLabelForFooter();
+        if (state.view === "chat" && !state.snapshot?.session?.messages.length
+          && !$("#model-setup")?.contains(document.activeElement)) {
+          void renderMessages();
+        }
+      }).catch(() => {});
+    }
   } catch (err) {
     const root = $("#app")!;
     root.replaceChildren(h("div", { class: "center-note" }, h("h2", {}, t("appName")), h("p", {}, errorMessage(err))));
@@ -1935,7 +1937,7 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
   const defaultModelSel = h("select", { class: "select" }) as HTMLSelectElement;
   modelOptions(defaultModelSel, exec.defaultModel ?? "");
   const profileSel = selectOf([
-    ["offline", t("profileOffline") + " — no external connections"],
+    ["offline", t("profileOffline") + " — " + t("profileOfflineHint")],
     ["free", t("profileFree") + " — local + free models"],
     ["private_cloud", t("profilePrivate") + " — authorized providers"],
     ["hybrid", t("profileHybrid") + " — local perception, remote reasoning"],
@@ -2411,10 +2413,13 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
     if (ok) renderView();
   } }, t("save"));
   const hex = state.snapshot!.hex;
+  const hexStatusLabel = !hex ? t("hexNotChecked")
+    : hex.running ? "Hex"
+    : hex.installed ? t("hexNotRunning") : t("hexNotInstalled");
   const hexCard = h("div", { class: "panel" },
     h("div", { class: "panel-head" },
       h("span", { class: "eyebrow" }, t("hexTitle")),
-      h("span", { class: "badge" + (hex?.running ? " badge-ok" : "") }, hex?.running ? "Hex" : hex?.installed ? t("hexNotRunning") : t("hexNotInstalled")),
+      h("span", { class: "badge" + (hex?.running ? " badge-ok" : "") }, hexStatusLabel),
       h("span", { class: "spacer" }),
       h("button", { class: "btn btn-sm", onclick: async () => {
         try { if (state.snapshot) state.snapshot.hex = await api.hexStatus(); renderView(); } catch (err) { toast(errorMessage(err), "error"); }
@@ -2423,8 +2428,8 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
     h("div", { class: "hex-card" },
       h("span", { class: "dot " + (hex?.running ? "ok" : "off") }),
       h("div", { class: "col", style: "gap:1px; min-width:0; flex:1" },
-        h("strong", {}, hex?.running ? (hex.version ? `Hex ${hex.version}` : "Hex") : hex?.installed ? t("hexNotRunning") : t("hexNotInstalled")),
-        h("span", { class: "hint muted" }, hex?.detail ?? ""),
+        h("strong", {}, hex?.running && hex.version ? `Hex ${hex.version}` : hexStatusLabel),
+        h("span", { class: "hint muted" }, hex?.detail ?? t("hexCheckHint")),
       ),
     ),
     h("div", { class: "hint muted" }, t("hexNote")),
