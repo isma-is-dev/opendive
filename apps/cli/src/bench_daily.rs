@@ -22,8 +22,8 @@ use companion_runtime::{
     ChatSendRequest, Companion, ExecutionSettingsPatch, SettingsPatch, VoiceTurnResult,
 };
 use companion_security::{
-    AuthContext, ConfirmationOutcome, EmergencyStop, PermissionEngine, PolicyConfig, UntrustedContent,
-    UntrustedSource,
+    AuthContext, ConfirmationOutcome, EmergencyStop, PermissionEngine, PolicyConfig,
+    UntrustedContent, UntrustedSource,
 };
 use serde_json::json;
 
@@ -417,7 +417,8 @@ pub async fn run(json_output: bool) -> Result<(), String> {
         kind: "planner-multi-step",
         status: "blocked",
         duration_ms: 0,
-        details: "Not attempted: this mock runner does not use a live planner or move real files.".into(),
+        details: "Not attempted: this mock runner does not use a live planner or move real files."
+            .into(),
     });
     out.push(Scenario {
         id: "D7",
@@ -425,7 +426,9 @@ pub async fn run(json_output: bool) -> Result<(), String> {
         kind: "planner-multi-step",
         status: "blocked",
         duration_ms: 0,
-        details: "Not attempted: this mock runner does not use a live planner or open a real browser.".into(),
+        details:
+            "Not attempted: this mock runner does not use a live planner or open a real browser."
+                .into(),
     });
 
     out.push(check_denial()?);

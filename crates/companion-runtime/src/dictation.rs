@@ -13,6 +13,8 @@ use crate::{hex, Companion, RuntimeError, RuntimeResult};
 
 #[derive(Default)]
 pub(crate) struct DictationState {
+    /// Protects a new capture from late startup and finish responses.
+    generation: u64,
     pub active: bool,
     /// "composer" or "question".
     pub scope: String,
@@ -51,7 +53,9 @@ impl Companion {
     /// Start dictation through Hex. Launches an installed Hex in the
     /// background if it isn't running and waits for its local API.
     pub async fn dictation_start_scoped(self: &Arc<Self>, scope: &str) -> RuntimeResult<()> {
-        let _ = self.dictation_cancel().await;
+        self.require_audio_enabled()?;
+        let generation = self.reset_dictation_capture().await;
+        self.require_audio_enabled()?;
         let mut endpoint = hex::discover_endpoint();
         if endpoint.is_none() {
             if !hex::is_installed() {
@@ -60,6 +64,10 @@ impl Companion {
             hex::launch_installed().map_err(RuntimeError::Message)?;
             for _ in 0..60 {
                 tokio::time::sleep(Duration::from_millis(400)).await;
+                self.require_audio_enabled()?;
+                if self.dictation.lock().await.generation != generation {
+                    return Err("dictation startup was cancelled".into());
+                }
                 if let Some(found) = hex::discover_endpoint() {
                     endpoint = Some(found);
                     break;
@@ -85,6 +93,10 @@ impl Companion {
         let mut capture = None;
         let mut last_err = String::new();
         for attempt in 0..8 {
+            self.require_audio_enabled()?;
+            if self.dictation.lock().await.generation != generation {
+                return Err("dictation startup was cancelled".into());
+            }
             match hex::start_capture(&endpoint, "OpenDive").await {
                 Ok(found) => {
                     capture = Some(found);
@@ -103,6 +115,13 @@ impl Companion {
         let Some(capture) = capture else {
             return Err(last_err.into());
         };
+        let mut state = self.dictation.lock().await;
+        if state.generation != generation || self.emergency.is_triggered() {
+            drop(state);
+            // The local service may already have opened its microphone.
+            hex::cancel_capture(&capture.endpoint, &capture).await;
+            return Err("dictation startup was cancelled".into());
+        }
         let scope_owned = scope.to_string();
         let cancel = CancellationToken::new();
         let (partial_tx, mut partial_rx) = mpsc::channel::<String>(32);
@@ -162,15 +181,12 @@ impl Companion {
                 }
             }
         });
-        {
-            let mut state = self.dictation.lock().await;
-            state.active = true;
-            state.scope = scope_owned.clone();
-            state.capture = Some(capture);
-            state.cancel = Some(cancel);
-            state.heartbeat = Some(heartbeat);
-            state.partials = Some(partials);
-        }
+        state.active = true;
+        state.scope = scope_owned;
+        state.capture = Some(capture);
+        state.cancel = Some(cancel);
+        state.heartbeat = Some(heartbeat);
+        state.partials = Some(partials);
         self.events
             .publish(dictation_event(scope, true, String::new(), None, None));
         Ok(())
@@ -178,39 +194,38 @@ impl Companion {
 
     /// Finish the Hex capture and return the final transcript.
     pub async fn dictation_stop(self: &Arc<Self>) -> RuntimeResult<String> {
-        let (capture, cancel, heartbeat, partials, scope) = {
+        let (capture, generation, scope) = {
             let mut state = self.dictation.lock().await;
-            let was_active = state.active;
-            state.active = false;
-            let scope = if state.scope.is_empty() {
-                "composer".to_string()
-            } else {
-                state.scope.clone()
-            };
-            let capture = state.capture.take();
-            let cancel = state.cancel.take();
-            let heartbeat = state.heartbeat.take();
-            let partials = state.partials.take();
-            if !was_active && capture.is_none() {
+            if !state.active {
                 return Ok(String::new());
             }
-            (capture, cancel, heartbeat, partials, scope)
+            state.active = false;
+            // Keep a handle in state while finishing so an emergency or
+            // replacement can still cancel the capture and its workers.
+            let Some(capture) = state.capture.clone() else {
+                return Ok(String::new());
+            };
+            (capture, state.generation, state.scope.clone())
         };
-        let Some(capture) = capture else {
-            return Ok(String::new());
-        };
-        // Hex's own shortcut keeps 200 ms after release; ours waits 250 ms so
-        // the last word said as the stop was pressed is included.
+        // Include the end of the last word unless Stop supersedes the request.
         tokio::time::sleep(Duration::from_millis(250)).await;
+        if self.emergency.is_triggered() || self.dictation.lock().await.generation != generation {
+            return Ok(String::new());
+        }
         let result = hex::finish_capture(&capture.endpoint, &capture).await;
-        if let Some(c) = &cancel {
-            c.cancel();
+        let mut state = self.dictation.lock().await;
+        if state.generation != generation || self.emergency.is_triggered() {
+            return Ok(String::new());
         }
-        if let Some(h) = heartbeat {
-            h.abort();
+        state.capture = None;
+        if let Some(cancel) = state.cancel.take() {
+            cancel.cancel();
         }
-        if let Some(p) = partials {
-            p.abort();
+        if let Some(heartbeat) = state.heartbeat.take() {
+            heartbeat.abort();
+        }
+        if let Some(partials) = state.partials.take() {
+            partials.abort();
         }
         match result {
             Ok(transcript) => {
@@ -238,8 +253,14 @@ impl Companion {
 
     /// Discard the current Hex capture.
     pub async fn dictation_cancel(&self) -> RuntimeResult<()> {
-        let (capture, cancel, heartbeat, partials, scope) = {
+        self.reset_dictation_capture().await;
+        Ok(())
+    }
+
+    async fn reset_dictation_capture(&self) -> u64 {
+        let (capture, cancel, heartbeat, partials, scope, generation) = {
             let mut state = self.dictation.lock().await;
+            state.generation = state.generation.wrapping_add(1);
             state.active = false;
             let scope = if state.scope.is_empty() {
                 "composer".to_string()
@@ -250,7 +271,14 @@ impl Companion {
             let cancel = state.cancel.take();
             let heartbeat = state.heartbeat.take();
             let partials = state.partials.take();
-            (capture, cancel, heartbeat, partials, scope)
+            (
+                capture,
+                cancel,
+                heartbeat,
+                partials,
+                scope,
+                state.generation,
+            )
         };
         if let Some(c) = &cancel {
             c.cancel();
@@ -263,10 +291,13 @@ impl Companion {
         }
         if let Some(capture) = capture {
             hex::cancel_capture(&capture.endpoint, &capture).await;
-            self.events
-                .publish(dictation_event(&scope, false, String::new(), None, None));
+            let state = self.dictation.lock().await;
+            if state.generation == generation {
+                self.events
+                    .publish(dictation_event(&scope, false, String::new(), None, None));
+            }
         }
-        Ok(())
+        generation
     }
 
     fn publish_question(

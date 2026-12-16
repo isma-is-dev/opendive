@@ -1329,8 +1329,38 @@ async fn save_provider_preserves_inline_key_and_discovered_defaults() {
 async fn mock_hex_caps() -> Json<Value> {
     Json(json!({ "serviceCapture": true, "dictationPartials": true }))
 }
-async fn mock_hex_start() -> Json<Value> {
+#[derive(Clone, Default)]
+struct MockCaptureTiming {
+    starts: Arc<AtomicUsize>,
+    finishes: Arc<AtomicUsize>,
+    cancels: Arc<AtomicUsize>,
+    waiting: Arc<tokio::sync::Notify>,
+    resume: Arc<tokio::sync::Notify>,
+}
+
+impl MockCaptureTiming {
+    async fn pause_second_response(&self, counter: &AtomicUsize) {
+        if counter.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.waiting.notify_one();
+            self.resume.notified().await;
+        }
+    }
+
+    async fn wait_until_pending(&self) {
+        tokio::time::timeout(Duration::from_secs(3), self.waiting.notified())
+            .await
+            .expect("mock request reached the local service");
+    }
+}
+
+async fn mock_hex_start(State(timing): State<MockCaptureTiming>) -> Json<Value> {
+    timing.pause_second_response(&timing.starts).await;
     Json(json!({ "id": 7, "ownerToken": "owner-token" }))
+}
+
+async fn mock_hex_cancel(State(timing): State<MockCaptureTiming>) -> Json<Value> {
+    timing.cancels.fetch_add(1, Ordering::SeqCst);
+    Json(json!({}))
 }
 async fn mock_hex_partials() -> Response {
     let body = "data: {\"stable\":\"hola\",\"tentative\":\" mundo\"}\n\n".to_string();
@@ -1346,19 +1376,22 @@ async fn mock_hex_partials() -> Response {
 async fn mock_hex_ok() -> Json<Value> {
     Json(json!({}))
 }
-async fn mock_hex_finish() -> Json<Value> {
+async fn mock_hex_finish(State(timing): State<MockCaptureTiming>) -> Json<Value> {
+    timing.pause_second_response(&timing.finishes).await;
     Json(json!({ "transcript": "hola mundo" }))
 }
 
 #[tokio::test]
 async fn hex_dictation_streams_partials_and_finishes_through_local_api() {
+    let timing = MockCaptureTiming::default();
     let app = Router::new()
         .route("/capabilities", get(mock_hex_caps))
         .route("/dictations", post(mock_hex_start))
         .route("/dictations/7/partials", get(mock_hex_partials))
         .route("/dictations/7/heartbeat", post(mock_hex_ok))
         .route("/dictations/7/finish", post(mock_hex_finish))
-        .route("/dictations/7/cancel", post(mock_hex_ok));
+        .route("/dictations/7/cancel", post(mock_hex_cancel))
+        .with_state(timing.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -1400,7 +1433,43 @@ async fn hex_dictation_streams_partials_and_finishes_through_local_api() {
     })
     .await;
     assert!(final_ev.is_some(), "final dictation event expected");
+
+    // Stop while the service is opening its second capture. The delayed
+    // response must be discarded and the remote handle explicitly cancelled.
+    let pending = companion.clone();
+    let startup = tokio::spawn(async move { pending.dictation_start().await });
+    timing.wait_until_pending().await;
     companion.dictation_cancel().await.unwrap();
+    timing.resume.notify_one();
+    assert!(startup.await.unwrap().is_err());
+    assert_eq!(timing.cancels.load(Ordering::SeqCst), 1);
+
+    // A final transcript arriving after an emergency cannot repopulate the
+    // composer, even if the request was already inside the service.
+    companion.dictation_start().await.unwrap();
+    let pending = companion.clone();
+    let finish = tokio::spawn(async move { pending.dictation_stop().await });
+    timing.wait_until_pending().await;
+    companion.emergency_stop();
+    wait_for(&mut rx, 3_000, |ev| {
+        matches!(ev, CompanionEvent::EmergencyStop { active: true, .. })
+    })
+    .await
+    .expect("emergency stopped dictation");
+    timing.resume.notify_one();
+    assert_eq!(finish.await.unwrap().unwrap(), "");
+    assert_eq!(timing.cancels.load(Ordering::SeqCst), 2);
+    assert!(companion.dictation_start().await.is_err());
+    assert_eq!(timing.starts.load(Ordering::SeqCst), 3);
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(
+            event.event,
+            CompanionEvent::Dictation {
+                final_text: Some(_),
+                ..
+            }
+        ));
+    }
     std::env::remove_var("SEER_HEX");
 }
 

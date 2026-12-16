@@ -1707,6 +1707,13 @@ impl Companion {
     // Emergency & data
     // ------------------------------------------------------------------
 
+    pub(crate) fn require_audio_enabled(&self) -> RuntimeResult<()> {
+        if self.emergency.is_triggered() {
+            return Err("emergency stop is active; clear it before starting audio".into());
+        }
+        Ok(())
+    }
+
     pub fn emergency_stop(&self) {
         self.emergency.trigger("manual emergency stop");
     }
@@ -1738,7 +1745,13 @@ impl Companion {
                     }
                     this.broker.pending.lock().await.clear();
                     this.cancel_all_chat_generations().await;
-                    this.cancel_speaking().await;
+                    // The latch must stop capture as well as playback even
+                    // when it was set by a shortcut outside the main window.
+                    let _ = tokio::join!(
+                        this.voice_stop(),
+                        this.dictation_cancel(),
+                        this.stop_guide()
+                    );
                     this.events.publish(CompanionEvent::EmergencyStop {
                         active: true,
                         reason,

@@ -53,6 +53,8 @@ pub enum VoiceTurnResult {
 }
 
 pub(crate) struct VoiceRuntime {
+    /// Invalidates an in-flight ASR startup when Stop or a newer start wins.
+    generation: u64,
     pub mode: Option<VoiceMode>,
     pub active: bool,
     pub state: VoiceState,
@@ -76,6 +78,7 @@ pub(crate) struct VoiceRuntime {
 impl Default for VoiceRuntime {
     fn default() -> Self {
         Self {
+            generation: 0,
             mode: None,
             active: false,
             state: VoiceState::Idle,
@@ -294,6 +297,9 @@ impl Companion {
         mode: VoiceMode,
         language: Option<String>,
     ) -> RuntimeResult<()> {
+        self.require_audio_enabled()?;
+        let generation = self.reset_voice_capture().await;
+        self.require_audio_enabled()?;
         let config = self.config();
         let offline = config.execution.profile == companion_protocol::ExecutionProfile::Offline;
         let mut voice_settings = config.voice.clone();
@@ -311,7 +317,10 @@ impl Companion {
         } else {
             None
         };
-        self.voice_stop().await.ok();
+        self.require_audio_enabled()?;
+        if self.voice.lock().await.generation != generation {
+            return Err("voice startup was cancelled".into());
+        }
         let (tx, rx) = mpsc::channel::<Vec<f32>>(64);
         let cancel = CancellationToken::new();
         let capture = start_capture(
@@ -326,6 +335,12 @@ impl Companion {
         let gate = Arc::new(AtomicBool::new(mode == VoiceMode::HandsFree));
         {
             let mut v = self.voice.lock().await;
+            // CaptureHandle cancels its worker on drop. Never install a
+            // device that finished opening after a stop or another start.
+            self.require_audio_enabled()?;
+            if v.generation != generation {
+                return Err("voice startup was cancelled".into());
+            }
             v.asr = Some(asr);
             v.tts = tts;
             v.mode = Some(mode);
@@ -336,6 +351,10 @@ impl Companion {
             v.gate = gate.clone();
             v.wake = wake;
             v.partial.clear();
+            self.events.publish_voice(VoiceEvent::StateChanged {
+                state: VoiceState::Listening,
+                mode,
+            });
         }
         if let Some(lang) = language {
             if !lang.trim().is_empty() {
@@ -345,10 +364,6 @@ impl Companion {
                 let _ = cfg.save(&self.config_path);
             }
         }
-        self.events.publish_voice(VoiceEvent::StateChanged {
-            state: VoiceState::Listening,
-            mode,
-        });
         // The capture loop calls back into the runtime on final transcripts.
         let companion_arc = self.self_arc().ok_or_else(|| {
             RuntimeError::Message("voice mode requires the runtime to be held in an Arc".into())
@@ -372,9 +387,16 @@ impl Companion {
     }
 
     pub async fn voice_stop(&self) -> RuntimeResult<()> {
-        let (handle, mode) = {
+        self.reset_voice_capture().await;
+        Ok(())
+    }
+
+    async fn reset_voice_capture(&self) -> u64 {
+        let (handle, mode, generation) = {
             let mut v = self.voice.lock().await;
+            v.generation = v.generation.wrapping_add(1);
             v.active = false;
+            v.partial.clear();
             if let Some(cancel) = v.cancel.take() {
                 cancel.cancel();
             }
@@ -386,16 +408,19 @@ impl Companion {
             v.state = VoiceState::Idle;
             let handle = v.capture.take();
             let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
-            (handle, mode)
+            (handle, mode, v.generation)
         };
         if let Some(handle) = handle {
             let _ = tokio::task::spawn_blocking(move || handle.stop()).await;
         }
-        self.events.publish_voice(VoiceEvent::StateChanged {
-            state: VoiceState::Idle,
-            mode,
-        });
-        Ok(())
+        let voice = self.voice.lock().await;
+        if voice.generation == generation {
+            self.events.publish_voice(VoiceEvent::StateChanged {
+                state: VoiceState::Idle,
+                mode,
+            });
+        }
+        generation
     }
 
     /// Route final voice transcripts to Live Mode desktop tasks instead of
@@ -424,6 +449,9 @@ impl Companion {
 
     pub async fn voice_push(&self, pressed: bool) -> RuntimeResult<()> {
         let mut v = self.voice.lock().await;
+        if pressed {
+            self.require_audio_enabled()?;
+        }
         if !v.active {
             return Err("voice mode is not active".into());
         }
@@ -485,6 +513,7 @@ impl Companion {
     }
 
     pub async fn speak_text(self: &Arc<Self>, text: String) -> RuntimeResult<()> {
+        self.require_audio_enabled()?;
         let trimmed: String = text.trim().chars().take(1500).collect();
         if trimmed.is_empty() {
             return Ok(());
@@ -506,6 +535,7 @@ impl Companion {
         let token = CancellationToken::new();
         {
             let mut v = self.voice.lock().await;
+            self.require_audio_enabled()?;
             v.speak_cancel = Some(token.clone());
             v.speaking = true;
             v.state = VoiceState::Speaking;
@@ -1064,6 +1094,57 @@ mod tests {
     use companion_computer::testing::MockPlatform;
     use companion_platform::PlatformBackend;
     use companion_voice::ScriptedAsr;
+
+    #[tokio::test]
+    async fn emergency_cancels_audio_workers_and_requires_an_explicit_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let companion = Companion::open_with_backend(
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(MockPlatform::new())),
+        )
+        .unwrap();
+        let mic = CancellationToken::new();
+        let speaker = CancellationToken::new();
+        let guide = CancellationToken::new();
+        let gate = Arc::new(AtomicBool::new(true));
+        {
+            // Pure runtime state: no capture device, speaker or network.
+            let mut voice = companion.voice.lock().await;
+            voice.active = true;
+            voice.state = VoiceState::Speaking;
+            voice.speaking = true;
+            voice.partial = "private partial".into();
+            voice.cancel = Some(mic.clone());
+            voice.speak_cancel = Some(speaker.clone());
+            voice.gate = gate.clone();
+        }
+        *companion.guide_cancel.lock().await = Some(guide.clone());
+        let mut events = companion.events().subscribe();
+        companion.emergency_stop();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = events.recv().await.unwrap().event;
+                if matches!(event, CompanionEvent::EmergencyStop { active: true, .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("runtime must acknowledge the emergency");
+        assert!(mic.is_cancelled() && speaker.is_cancelled() && guide.is_cancelled());
+        assert!(!gate.load(Ordering::SeqCst));
+        let (phase, listening, partial, _, speaking) = companion.voice_snapshot().await;
+        assert_eq!(phase, VoiceState::Idle);
+        assert!(!listening && !speaking && partial.is_empty());
+        assert!(companion.require_audio_enabled().is_err());
+        assert!(companion.voice_push(true).await.is_err());
+        companion.clear_emergency();
+        assert!(companion.require_audio_enabled().is_ok());
+        assert!(
+            !companion.voice_snapshot().await.1,
+            "clearing is not consent to restart"
+        );
+    }
 
     #[tokio::test]
     async fn companion_live_commands_route_voice_utterance_to_live_mode() {
