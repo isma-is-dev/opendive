@@ -65,11 +65,21 @@ see what your platform/backend can actually do.
 
 ## Quick start (Windows)
 
-When a [Release workflow run](https://github.com/isma-is-dev/opendive/actions/workflows/release.yml)
-for your chosen revision includes **OpenDive-Windows-unsigned**, sign in to
-GitHub and download that artifact. Extract it and compare the installer's
-SHA-256 with the bundled checksum. This checks file integrity only. The
-development installer is unsigned. Only install builds whose source you trust.
+Open [GitHub Releases](https://github.com/isma-is-dev/opendive/releases)
+and look for a Windows x64 preview. Under **Assets**, download the file
+ending in `setup.exe` and `SHA256SUMS.txt` to the same folder. You can
+download public releases without signing in. In PowerShell, open that folder
+and run the following before installing.
+
+```powershell
+$expected, $file = (Get-Content .\SHA256SUMS.txt -Raw).Trim() -split '  ', 2
+if ((Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected) {
+  throw "Checksum mismatch. Do not install this file."
+}
+```
+
+The checksum checks file integrity. The installer is unsigned and Windows
+may show a SmartScreen warning. Only install a build whose source you trust.
 
 Open OpenDive, press **Alt+Space** and select **List open windows**. This
 command requires no account, model download or API key. The welcome screen

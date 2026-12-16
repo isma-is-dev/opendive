@@ -89,6 +89,26 @@ The Windows shortcut and voice work also draws on the following parts of
 - The [onboarding demo](https://github.com/walidboulanouar/freefall/blob/30085234f8fe4fee8a42e2bc31a25843f294ed7a/app/Sources/FreefallClient/UI/DemoStage.swift)
   inspired the editable, non-executing shortcut example in the overlay.
 
+## Desktop interaction design references
+
+These projects informed design decisions. No source or assets from these
+references were incorporated in this iteration.
+
+- [OpenSkydive](https://github.com/nafisfaysal/OpenSkydive/blob/3fdacc372ddf80f18f7cb0e863e9c843c08784a5/Sources/OpenSkydive/SpeechBoundary.swift)
+  measures short audio frames. OpenDive splits incoming packets into at most
+  10 ms of samples to limit how much speech a brief spike can count for.
+- [BOT-HARI-01/opendive](https://github.com/BOT-HARI-01/opendive/blob/15d7398ff711818267ea8abe16be9d7f38359fea/src/core/liveCommands.ts)
+  validates command inputs. [Altitude](https://github.com/carbongotfound/altitude/blob/ebfea04d604b479f571d7184971b23e68db9ba8f/Sources/AltitudeCore/Context.swift)
+  explores incremental actions. OpenDive waits for a complete response before
+  executing streamed tool calls and rejects conflicting calls per response,
+  informed by [Freefall's command tracking](https://github.com/walidboulanouar/freefall/blob/30085234f8fe4fee8a42e2bc31a25843f294ed7a/app/Sources/FreefallCore/SeenCommands.swift).
+- [LocalDive](https://github.com/EschatiaLabs/localdive/blob/004045d22135119513cca7663e5fa15ba8a61bc2/src/localdive/voice/commands.py)
+  inspired accepting repeated stop words as an entire voice command.
+- [OpenSky](https://github.com/saadkamal/opensky/blob/ad73c90942dae8d9824d305c5bed1b27b76e501a/app/input-guard.js)
+  inspired checking user activity before desktop input. Windows input
+  timestamps can include synthetic events, so the guard may also stop a
+  pending action when another application sends input.
+
 ## Accessibility audit tool
 
 - **axe-core 4.10.2** (Deque Systems, Mozilla Public License 2.0) is vendored
