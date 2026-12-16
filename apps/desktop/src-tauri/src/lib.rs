@@ -37,6 +37,7 @@ struct HotkeyState {
 
 struct AppState {
     companion: Arc<Companion>,
+    hotkey_supported: bool,
     hotkey: Mutex<HotkeyState>,
     overlay_pinned: AtomicBool,
     guide_windows: Mutex<Vec<String>>,
@@ -76,6 +77,7 @@ struct AppSnapshot {
     emergency_active: bool,
     voice: VoiceSnapshot,
     version: String,
+    hotkey_supported: bool,
     hotkey_registered: bool,
     hotkey_error: Option<String>,
 }
@@ -235,8 +237,21 @@ fn switch_hotkey(
     Ok(())
 }
 
+// The current Linux plugin uses X11 grabs, not the Wayland shortcuts
+// portal. An XWayland DISPLAY is not proof of a desktop-wide binding.
+fn can_use_x11_shortcuts(env: impl Fn(&str) -> Option<String>) -> bool {
+    let present = |name| env(name).is_some_and(|s| !s.trim().is_empty());
+    present("DISPLAY")
+        && !present("WAYLAND_DISPLAY")
+        && !present("WAYLAND_SOCKET")
+        && !env("XDG_SESSION_TYPE").is_some_and(|s| s.trim().eq_ignore_ascii_case("wayland"))
+}
+
 fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
+    if !state.hotkey_supported {
+        return Err("Global shortcuts are unavailable in this session. Use the Overlay button.".into());
+    }
     let mut hotkey_state = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
     let shortcuts = app.global_shortcut();
     switch_hotkey(
@@ -409,10 +424,10 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         speaking,
     };
     let hex = companion.hex_status().await;
-    let (hotkey_registered, hotkey_error) = {
+    let (hotkey_supported, hotkey_registered, hotkey_error) = {
         let state = app.state::<AppState>();
         let hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-        (hk.registered, hk.error.clone())
+        (state.hotkey_supported, hk.registered, hk.error.clone())
     };
     AppSnapshot {
         settings,
@@ -430,6 +445,7 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         emergency_active: companion.emergency().is_triggered(),
         voice,
         version: companion_runtime::VERSION.to_string(),
+        hotkey_supported,
         hotkey_registered,
         hotkey_error,
     }
@@ -1632,8 +1648,11 @@ pub fn run() {
     }
     tracing::info!(log = %log_path.display(), "OpenDive desktop starting");
 
-    tauri::Builder::default()
-        .plugin(
+    let hotkey_supported = !cfg!(target_os = "linux")
+        || can_use_x11_shortcuts(|name| std::env::var(name).ok());
+    let mut builder = tauri::Builder::default();
+    if hotkey_supported {
+        builder = builder.plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
@@ -1641,9 +1660,11 @@ pub fn run() {
                     }
                 })
                 .build(),
-        )
+        );
+    }
+    builder
         .plugin(tauri_plugin_notification::init())
-        .setup(|app| {
+        .setup(move |app| {
             let companion = Companion::open(None).map_err(|e| {
                 std::io::Error::new(
                     std::io::ErrorKind::Other,
@@ -1653,6 +1674,7 @@ pub fn run() {
             let initial_hotkey = companion.config().execution.hotkey.clone();
             let state = AppState {
                 companion: companion.clone(),
+                hotkey_supported,
                 hotkey: Mutex::new(HotkeyState {
                     current: initial_hotkey.clone(),
                     registered: false,
@@ -1892,6 +1914,27 @@ mod tests {
         }
         assert_eq!(close_action("main", false, true, true), CloseAction::Quit);
         assert_eq!(close_action("main", false, false, true), CloseAction::Hide);
+    }
+
+    #[test]
+    fn only_a_native_x11_session_can_request_linux_global_shortcuts() {
+        let session = |pairs: &[(&str, &str)]| {
+            can_use_x11_shortcuts(|name| {
+                pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
+            })
+        };
+        assert!(session(&[("DISPLAY", ":0"), ("XDG_SESSION_TYPE", "x11")]));
+        assert!(session(&[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "")]));
+        assert!(!session(&[]));
+        assert!(!session(&[("DISPLAY", " ")]));
+        assert!(!session(&[("WAYLAND_DISPLAY", "wayland-0")]));
+        for marker in [
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("WAYLAND_SOCKET", "6"),
+            ("XDG_SESSION_TYPE", "Wayland"),
+        ] {
+            assert!(!session(&[("DISPLAY", ":0"), marker]));
+        }
     }
 
     #[test]

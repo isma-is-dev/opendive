@@ -134,7 +134,7 @@ export interface AppSnapshot {
   permissions: PermissionGrant[]; pendingConfirmations: ConfirmationRequest[];
   activeTask?: TaskInfo | null; guide?: GuideSession | null; opencode: OpenCodeStatus; hex: HexStatus;
   emergencyActive: boolean; voice: { state: string; listening: boolean; partial: string; lastTranscript: string; speaking?: boolean };
-  version: string; hotkeyRegistered: boolean; hotkeyError?: string | null;
+  version: string; hotkeySupported: boolean; hotkeyRegistered: boolean; hotkeyError?: string | null;
 }
 export interface CompanionEventEnvelope { seq: number; timestampUnixMs: number; event: Record<string, unknown> & { type: string }; }
 export interface VoiceDevices { inputs: { id: string; name: string; isDefault: boolean }[]; outputs: { id: string; name: string; isDefault: boolean }[]; }

@@ -41,6 +41,27 @@ screenshots to disk. Live/destructive manual checks are documented as
 - Emergency stop pre-empts model calls and action execution; loop detection
   stops repeated failing actions; provider errors fail honestly.
 
+## Manual trayless Linux check
+
+Use a disposable desktop profile, with no configured model and no audio
+capture. Run the package on a genuine desktop session, not by changing the
+display variables. Keep X11 and Wayland results separate.
+
+1. Launch `OPENDIVE_NO_TRAY=1 opendive-desktop`. Check that one main window
+   opens, no tray icon is added, and the Overlay button works by keyboard.
+2. On X11, check that an available shortcut opens the overlay. On Wayland,
+   check there is no shortcut hint, even when XWayland sets `DISPLAY`.
+   Save another setting. Confirm the shortcut is unchanged next time on X11.
+3. Enter Companion without recording. Close its orb with the window manager.
+   Check the main window reappears. Repeat with Escape.
+4. Minimize and restore the main window, then close it. Confirm the process
+   exits rather than hiding behind the other webviews. Repeat with tray setup
+   enabled on a panel that does not display AppIndicator icons.
+
+Record the build, compositor and result of each step. The Rust session and
+close-policy tests and the isolated browser smoke tests do not exercise a
+real window manager, global shortcut registration or screen reader.
+
 ## Manual microphone check (Hex)
 
 Use a machine with a microphone and a local Hex installation. Open Hex first,

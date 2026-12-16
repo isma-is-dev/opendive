@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-15. This file reflects what is **actually verified** in
+Last updated: 2026-12-16. This file reflects what is **actually verified** in
 this repository versus experimental, pending or blocked. Nothing here is a
 claim of parity with any commercial product.
 
@@ -18,6 +18,11 @@ integration for Code Mode.
 - **Companion orb:** opening the mode does not start capture on this branch.
   The simulated browser exercised start/pause, an unacknowledged pause,
   emergency stop while Start is pending, and returning with Escape.
+- **Trayless and Wayland fallback:** Rust tests cover the close policy and
+  when to skip the X11 shortcut plugin. Isolated EN/ES browser fixtures
+  exercised the keyboard Overlay button and saving settings without replacing
+  a shortcut on an unsupported session. These are not native desktop results.
+  See the [manual desktop checks](docs/development/TESTING.md#manual-trayless-linux-check).
 - **Not tested here:** installing the package, opening its GUI on a user's
   desktop, Linux X11/Wayland actions, Windows/macOS packaging on this branch,
   and physical microphone input. The test environment could not open the

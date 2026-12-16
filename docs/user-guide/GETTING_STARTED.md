@@ -125,9 +125,14 @@ Anthropic), set its API key in the environment variable named in the config
 
 Use the active shortcut displayed by the **Overlay** button (default
 **Alt+Space**) to open the floating overlay over the active application.
-If your OS reserves that key or does not register global shortcuts, use the
-Overlay button or the tray menu. Change the key in **Settings → General →
-Overlay shortcut**. An invalid or reserved replacement keeps the old binding. Type or dictate; results stream in place. Use the pin button to
+On Wayland, including XWayland sessions, use the **Overlay** button instead.
+OpenDive's current Linux shortcut integration only targets X11. It does not
+register an X11 key under Wayland or advertise one as active. Saving other
+settings preserves your shortcut for a future supported session.
+
+If your OS reserves that key, use the Overlay button and change the key in
+**Settings → General → Overlay shortcut**. An invalid or reserved replacement
+keeps the old binding. Type or dictate; results stream in place. Use the pin button to
 keep it above other windows, expand to move the conversation into the main
 window, and close it (`Esc`) without losing the session.
 

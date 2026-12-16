@@ -13,7 +13,7 @@ let contexts = 0;
 let audits = 0;
 
 // This function runs only in the isolated browser, never in the app bundle.
-function installMock({ language, pending, failStop, initialVoice, shortcutTest, readyModel }) {
+function installMock({ language, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts }) {
   const handlers = new Map();
   const calls = [];
   const requests = new Map(pending.map(r => [r.id, r]));
@@ -38,7 +38,8 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
     }] : [],
     sessions: [], permissions: [], platform: {}, opencode: {}, hex: {},
     voice: { state: initialVoice, listening: initialVoice !== "idle", partial: "", lastTranscript: "" },
-    pendingConfirmations: pending, emergencyActive: false, version: "test", hotkeyRegistered: true,
+    pendingConfirmations: pending, emergencyActive: false, version: "test",
+    hotkeySupported: !noGlobalShortcuts, hotkeyRegistered: !noGlobalShortcuts,
   };
   window.__TAURI_INTERNALS__ = {
     transformCallback(callback) {
@@ -63,6 +64,7 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
         case "answer_live_question":
         case "start_question_microphone": return;
         case "update_settings":
+          if (noGlobalShortcuts) return { settings: structuredClone(snapshot.settings), hotkeyRegistered: false };
           if (!shortcutTest) throw Error("Unexpected settings change");
           if (shortcutAttempts++ === 0) {
             return { settings: structuredClone(snapshot.settings), hotkeyRegistered: false, hotkeyError: "Fixture: system reserved shortcut" };
@@ -130,7 +132,7 @@ function installMock({ language, pending, failStop, initialVoice, shortcutTest, 
 }
 
 async function open(view, options = {}) {
-  const { language = "es", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false, readyModel = false } = options;
+  const { language = "es", pending = [], failStop = false, initialVoice = "idle", width = 460, shortcutTest = false, readyModel = false, noGlobalShortcuts = false } = options;
   const page = await browser.newPage({
     offline: true, serviceWorkers: "block", permissions: [],
     viewport: view === "statusbar" ? { width, height: 52 }
@@ -150,7 +152,7 @@ async function open(view, options = {}) {
       url.pathname.endsWith(".css") ? "text/css" : "text/html";
     await route.fulfill({ contentType, body: await readFile(new URL(url.pathname.slice(1), dist)) });
   });
-  await page.addInitScript(installMock, { language, pending, failStop, initialVoice, shortcutTest, readyModel });
+  await page.addInitScript(installMock, { language, pending, failStop, initialVoice, shortcutTest, readyModel, noGlobalShortcuts });
   await page.goto(origin + "/index.html?view=" + view);
   await page.waitForFunction(() => window.fixture.ready);
   return page;
@@ -414,6 +416,26 @@ try {
   assert.equal((await calls(shortcuts, "toggle_overlay")).length, 1);
   await close(shortcuts);
   console.log("PASS reserved shortcut keeps the current binding; replacement label and manual overlay work");
+
+  for (const language of ["en", "es"]) {
+    const page = await open("main", { language, noGlobalShortcuts: true });
+    const english = language === "en";
+    const buttonNamed = name => page.getByRole("button", { name, exact: true });
+    await buttonNamed(english ? "Open overlay" : "Abrir overlay").press("Enter");
+    assert.equal((await calls(page, "toggle_overlay")).length, 1);
+    assert.doesNotMatch(await page.locator("body").innerText(), /Alt\+Space/);
+    await buttonNamed(english ? "Settings" : "Ajustes").click();
+    await page.locator("#shortcut-unavailable").waitFor();
+    await checkAccessibility(page, "#shortcut-unavailable");
+    assert.match(await page.locator("#shortcut-unavailable").innerText(), english ? /Overlay button/ : /botón del overlay/);
+    assert.doesNotMatch(await page.locator("body").innerText(), /Alt\+Space/);
+    await buttonNamed(english ? "Save" : "Guardar").press("Enter");
+    await page.getByText(english ? "Saved" : "Guardado", { exact: true }).waitFor();
+    const [change] = await calls(page, "update_settings");
+    assert.equal("hotkey" in change.patch.execution, false, "preserve the shortcut for the next X11 session");
+    await close(page);
+  }
+  console.log("PASS EN/ES manual overlay and settings without a global shortcut provider");
 
   const firstRun = await open("main");
   await firstRun.waitForFunction(() => window.fixture.calls.some(call => call.command === "list_providers"));

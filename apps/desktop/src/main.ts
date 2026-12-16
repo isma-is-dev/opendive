@@ -1932,7 +1932,9 @@ function selectOf(options: [string, string][], value: string, onChange: (v: stri
 }
 
 function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
-  const hotkey = h("input", { class: "input", value: exec.hotkey }) as HTMLInputElement;
+  const hotkey = state.snapshot?.hotkeySupported === false
+    ? null
+    : h("input", { class: "input", value: exec.hotkey }) as HTMLInputElement;
   const defaultModelSel = h("select", { class: "select" }) as HTMLSelectElement;
   modelOptions(defaultModelSel, exec.defaultModel ?? "");
   const profileSel = selectOf([
@@ -1945,7 +1947,7 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
     const ok = await saveExecution({
       profile: profileSel.value as T.ExecutionSettings["profile"],
       defaultModel: defaultModelSel.value || "",
-      hotkey: hotkey.value.trim(),
+      ...(hotkey ? { hotkey: hotkey.value.trim() } : {}),
     });
     if (ok) renderView();
   } }, t("save"));
@@ -1955,7 +1957,10 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
       h("div", { class: "form-grid" },
         field(t("profile"), profileSel),
         field(t("defaultModel"), defaultModelSel),
-        field(t("hotkey"), hotkey, t("hotkeyHint") + (overlayShortcut() ? "" : " " + t("hotkeyUnavailable"))),
+        hotkey
+          ? field(t("hotkey"), hotkey, t("hotkeyHint") + (overlayShortcut() ? "" : " " + t("hotkeyUnavailable")))
+          : h("div", { class: "field", id: "shortcut-unavailable" },
+              h("strong", {}, t("hotkey")), h("span", { class: "hint" }, t("hotkeyUnsupported"))),
       ),
       checkboxRow(t("ephemeralDefault"), exec.ephemeralByDefault, (v) => void saveExecution({ ephemeralByDefault: v }), t("ephemeralHint")),
       checkboxRow(t("memory"), exec.memoryEnabled, (v) => void saveExecution({ memoryEnabled: v }), t("memoryHint")),
