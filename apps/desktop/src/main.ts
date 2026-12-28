@@ -726,6 +726,12 @@ async function handleVoiceEvent(ev: any): Promise<void> {
     return;
   }
   state.snapshot.voice.state = ev.type === "state_changed" ? ev.state : state.snapshot.voice.state;
+  if (ev.type === "output_muted") {
+    state.snapshot.voice.muted = Boolean(ev.muted);
+    toast(getLang() === "es" ? (ev.muted ? "Voz silenciada" : "Voz activada") : (ev.muted ? "Voice output muted" : "Voice output unmuted"), "info");
+    const output = $("#voice-output-mute") as HTMLButtonElement | null;
+    if (output) { output.setAttribute("aria-pressed", String(Boolean(ev.muted))); output.textContent = voiceOutputMuteLabel(Boolean(ev.muted)); }
+  }
   if (ev.type === "state_changed") state.snapshot.voice.listening = ev.state === "listening" || ev.state === "capturing";
   if (ev.type === "partial_transcript") state.snapshot.voice.partial = ev.text;
   if (ev.type === "final_transcript") { state.snapshot.voice.lastTranscript = ev.text; state.snapshot.voice.partial = ""; }
@@ -2174,6 +2180,10 @@ function renderProviderCard(p: T.ProviderStatus | null, snap: T.AppSnapshot, isN
   );
 }
 
+function voiceOutputMuteLabel(muted: boolean): string {
+  return getLang() === "es" ? (muted ? "Activar voz" : "Silenciar voz") : (muted ? "Unmute voice output" : "Mute voice output");
+}
+
 function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
   const modeSel = selectOf([["push_to_talk", t("pushToTalk")], ["hands_free", t("handsFree")]], voice.mode, () => undefined);
   const langInput = h("input", { class: "input", value: voice.language }) as HTMLInputElement;
@@ -2237,7 +2247,10 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
         field(t("asrModel"), asrModel),
       ),
       h("hr", { class: "divider" }),
-      h("div", { class: "eyebrow" }, t("ttsEngine")),
+      h("div", { class: "row" }, h("div", { class: "eyebrow" }, t("ttsEngine")), h("span", { class: "spacer" }),
+        h("button", { id: "voice-output-mute", class: "btn btn-sm", "aria-pressed": String(Boolean(state.snapshot?.voice.muted)), onclick: async () => {
+          try { await api.setVoiceOutputMuted(!state.snapshot?.voice.muted); } catch (err) { toast(errorMessage(err), "error"); }
+        } }, voiceOutputMuteLabel(Boolean(state.snapshot?.voice.muted)))),
       h("div", { class: "form-grid" },
         field(t("ttsEngine"), ttsEngine),
         field(t("ttsBaseUrl"), ttsUrl),
@@ -3127,11 +3140,13 @@ async function initOrb(): Promise<void> {
   document.documentElement.dataset.motion = "full";
   document.body.classList.add("orb-body");
   let lang: "en" | "es" = "en";
+  let muted = false;
   try {
     const snap = await snapshotWithRetry();
     lang = snap.settings.execution.language === "es" ? "es" : "en";
     setLang(lang);
     document.documentElement.dataset.motion = snap.settings.execution.reduceMotion ? "reduce" : "full";
+    muted = Boolean(snap.voice.muted);
   } catch { /* keep default */ }
   const labels = () => lang === "es"
     ? {
@@ -3166,8 +3181,9 @@ async function initOrb(): Promise<void> {
     orb.classList.toggle("error", Boolean(lastError));
     orb.setAttribute("aria-pressed", String(engaged));
     const label = lastError && !engaged ? labels().error : engaged ? labels().pause : labels().start;
-    orb.title = label + " · " + labels().exit;
-    orb.setAttribute("aria-label", label);
+    const muteHint = muted ? (lang === "es" ? " · Voz silenciada" : " · Voice output muted") : "";
+    orb.title = label + muteHint + " · " + labels().exit;
+    orb.setAttribute("aria-label", label + muteHint);
     if (st !== "listening") orb.style.setProperty("--mic", "0");
     const badge = orb.querySelector(".orb-badge");
     if (badge) badge.replaceChildren(h("span", { class: engaged ? "orb-stop-square" : "orb-play" }));
@@ -3212,7 +3228,9 @@ async function initOrb(): Promise<void> {
         orb.style.setProperty("--mic", normalizeMicLevel(Number(inner.rms || 0)).toFixed(3));
         return;
       }
-      if (inner.type === "state_changed") {
+      if (inner.type === "output_muted") {
+        muted = Boolean(inner.muted);
+      } else if (inner.type === "state_changed") {
         const vst = String(inner.state ?? "");
         if (["listening", "capturing", "transcribing", "thinking", "speaking"].includes(vst)) {
           active = true;

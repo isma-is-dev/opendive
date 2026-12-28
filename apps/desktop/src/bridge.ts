@@ -97,6 +97,7 @@ export const api = {
   // Voice
   voiceStart: (request: VoiceStartRequest) => call<void>("voice_start", { request }),
   voiceStop: () => call<void>("voice_stop"),
+  setVoiceOutputMuted: (muted: boolean) => call<void>("set_voice_output_muted", { muted }),
   voicePush: (pressed: boolean) => call<void>("voice_push", { pressed }),
   speak: (text: string) => call<void>("speak", { text }),
   voiceDevices: () => call<VoiceDevices>("voice_devices"),

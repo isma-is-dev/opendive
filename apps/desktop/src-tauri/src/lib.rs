@@ -54,6 +54,7 @@ struct VoiceSnapshot {
     partial: String,
     last_transcript: String,
     speaking: bool,
+    muted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -384,6 +385,7 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         partial,
         last_transcript,
         speaking,
+        muted: companion.voice_output_muted().await,
     };
     let hex = companion.hex_status().await;
     let (hotkey_registered, hotkey_error) = {
@@ -716,6 +718,11 @@ async fn voice_start(state: State<'_, AppState>, request: VoiceStartInput) -> Re
 #[tauri::command]
 async fn voice_stop(state: State<'_, AppState>) -> Result<(), String> {
     state.companion.voice_stop().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn set_voice_output_muted(state: State<'_, AppState>, muted: bool) {
+    state.companion.set_voice_output_muted(muted).await;
 }
 
 #[tauri::command]
@@ -1536,6 +1543,8 @@ pub fn run() {
                 MenuItem::with_id(app, "companion", "Companion mode (minimal)", true, None::<&str>)?;
             let overlay_item =
                 MenuItem::with_id(app, "overlay", "Toggle Overlay", true, None::<&str>)?;
+            let mute_item =
+                MenuItem::with_id(app, "mute-output", "Toggle voice output", true, None::<&str>)?;
             let emergency_item =
                 MenuItem::with_id(app, "emergency", "Stop", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -1545,6 +1554,7 @@ pub fn run() {
                     &show_item,
                     &companion_item,
                     &overlay_item,
+                    &mute_item,
                     &PredefinedMenuItem::separator(app)?,
                     &emergency_item,
                     &PredefinedMenuItem::separator(app)?,
@@ -1577,6 +1587,13 @@ pub fn run() {
                     }
                     "overlay" => {
                         let _ = toggle_overlay_window(app);
+                    }
+                    "mute-output" => {
+                        let companion = app.state::<AppState>().companion.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let muted = companion.voice_output_muted().await;
+                            companion.set_voice_output_muted(!muted).await;
+                        });
                     }
                     "emergency" => {
                         app.state::<AppState>().companion.emergency_stop();
@@ -1780,6 +1797,7 @@ pub fn run() {
             answer_live_question,
             voice_start,
             voice_stop,
+            set_voice_output_muted,
             voice_push,
             speak,
             voice_devices,

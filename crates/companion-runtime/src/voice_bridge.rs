@@ -5,7 +5,7 @@ use std::time::Duration;
 use companion_protocol::{
     AsrOptions, CompanionEvent, TtsOptions, VoiceEvent, VoiceMode, VoiceState,
 };
-use companion_security::match_emergency;
+use companion_security::{match_emergency, normalize_utterance};
 use companion_voice::{
     start_capture, AsrEngine, CaptureConfig, CaptureHandle, EnergyVad, EspeakTts, HexServiceAsr,
     MacSayTts, OpenAiCompatibleAsr, OpenAiCompatibleTts, PiperTts, Playback, PlaybackOutcome,
@@ -65,6 +65,7 @@ pub(crate) struct VoiceRuntime {
     pub cancel: Option<CancellationToken>,
     pub gate: Arc<AtomicBool>,
     pub speaking: bool,
+    pub output_muted: bool,
     pub speak_cancel: Option<CancellationToken>,
     pub voice_session_id: Option<String>,
     pub wake: Option<WakeWordMatcher>,
@@ -88,11 +89,22 @@ impl Default for VoiceRuntime {
             cancel: None,
             gate: Arc::new(AtomicBool::new(false)),
             speaking: false,
+            output_muted: false,
             speak_cancel: None,
             voice_session_id: None,
             wake: None,
             live_commands: false,
         }
+    }
+}
+
+/// Whole-utterance controls only. Never interpret ordinary speech, screen
+/// text or model output as a request to change voice settings.
+fn local_output_control(text: &str) -> Option<bool> {
+    match normalize_utterance(text).as_str() {
+        "mute yourself" | "be quiet" | "silencia tu voz" | "callate" => Some(true),
+        "unmute yourself" | "unmute" | "vuelve a hablar" | "activa tu voz" => Some(false),
+        _ => None,
     }
 }
 
@@ -484,6 +496,29 @@ impl Companion {
         }
     }
 
+    /// Session-local output mute. It never enables capture or affects the
+    /// emergency latch, permissions, or the user's microphone setting.
+    pub async fn voice_output_muted(&self) -> bool {
+        self.voice.lock().await.output_muted
+    }
+
+    pub async fn set_voice_output_muted(&self, muted: bool) {
+        let changed = {
+            let mut voice = self.voice.lock().await;
+            let changed = voice.output_muted != muted;
+            voice.output_muted = muted;
+            if muted {
+                if let Some(token) = voice.speak_cancel.as_ref() {
+                    token.cancel();
+                }
+            }
+            changed
+        };
+        if changed {
+            self.events.publish_voice(VoiceEvent::OutputMuted { muted });
+        }
+    }
+
     pub async fn speak_text(self: &Arc<Self>, text: String) -> RuntimeResult<()> {
         let trimmed: String = text.trim().chars().take(1500).collect();
         if trimmed.is_empty() {
@@ -492,6 +527,9 @@ impl Companion {
         let config = self.config();
         let tts = {
             let v = self.voice.lock().await;
+            if v.output_muted {
+                return Ok(());
+            }
             v.tts.clone()
         };
         let tts = match tts {
@@ -506,6 +544,9 @@ impl Companion {
         let token = CancellationToken::new();
         {
             let mut v = self.voice.lock().await;
+            if v.output_muted {
+                return Ok(());
+            }
             v.speak_cancel = Some(token.clone());
             v.speaking = true;
             v.state = VoiceState::Speaking;
@@ -603,6 +644,17 @@ impl Companion {
             });
             return Ok(VoiceTurnResult::Emergency {
                 phrase: phrase.to_string(),
+            });
+        }
+        if let Some(muted) = local_output_control(trimmed) {
+            self.set_voice_output_muted(muted).await;
+            return Ok(VoiceTurnResult::Reply {
+                text: if muted {
+                    "Voice output muted"
+                } else {
+                    "Voice output unmuted"
+                }
+                .into(),
             });
         }
         match self.run_voice_chat(trimmed).await? {
@@ -1025,6 +1077,20 @@ async fn handle_voice_segment(
                     let _ = companion.voice_stop().await;
                     return;
                 }
+                if let Some(muted) = local_output_control(&utterance) {
+                    companion.set_voice_output_muted(muted).await;
+                    let mut voice = companion.voice.lock().await;
+                    if voice.active && !voice.speaking {
+                        voice.state = VoiceState::Listening;
+                        let mode = voice.mode.unwrap_or(VoiceMode::PushToTalk);
+                        drop(voice);
+                        events.publish_voice(VoiceEvent::StateChanged {
+                            state: VoiceState::Listening,
+                            mode,
+                        });
+                    }
+                    return;
+                }
                 // A newer spoken instruction supersedes any still-running work.
                 companion.cancel_all_chat_generations().await;
                 let live_commands = companion.voice.lock().await.live_commands;
@@ -1064,6 +1130,33 @@ mod tests {
     use companion_computer::testing::MockPlatform;
     use companion_platform::PlatformBackend;
     use companion_voice::ScriptedAsr;
+
+    #[test]
+    fn output_controls_match_only_complete_utterances() {
+        assert_eq!(local_output_control("¡Cállate!"), Some(true));
+        assert_eq!(local_output_control("UNMUTE"), Some(false));
+        assert_eq!(local_output_control("tell him to be quiet"), None);
+        assert_eq!(local_output_control("show yourself"), None);
+        assert_eq!(local_output_control("stop listening"), None);
+    }
+
+    #[tokio::test]
+    async fn mute_commands_do_not_start_capture_or_require_a_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let companion = Companion::open_with_backend(
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(MockPlatform::new())),
+        )
+        .unwrap();
+        companion.process_voice_transcript("be quiet").await.unwrap();
+        assert!(companion.voice_output_muted().await);
+        assert!(!companion.voice.lock().await.active);
+        // No TTS engine is required and muted speech is a no-op.
+        companion.speak_text("do not play".into()).await.unwrap();
+        companion.process_voice_transcript("unmute").await.unwrap();
+        assert!(!companion.voice_output_muted().await);
+        assert!(!companion.voice.lock().await.active);
+    }
 
     #[tokio::test]
     async fn companion_live_commands_route_voice_utterance_to_live_mode() {
