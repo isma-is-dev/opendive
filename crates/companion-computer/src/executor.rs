@@ -1266,17 +1266,27 @@ impl Executor {
                     window_id,
                     ..Default::default()
                 };
-                let before = self.backend.capture_screen(&request).await.map_err(map_platform)?;
+                let before = self
+                    .backend
+                    .capture_screen(&request)
+                    .await
+                    .map_err(map_platform)?;
                 let point = reader
                     .locate_visual(&before, target)
                     .await
                     .map_err(ExecError::Platform)?;
                 if !reader.visual_locator_enabled() {
-                    return Err(ExecError::Cancelled("local visual locator was disabled".into()));
+                    return Err(ExecError::Cancelled(
+                        "local visual locator was disabled".into(),
+                    ));
                 }
                 // Check the foreground and nearby pixels again after inference.
                 let current_window = self.backend.active_window().await.map_err(map_platform)?;
-                let after = self.backend.capture_screen(&request).await.map_err(map_platform)?;
+                let after = self
+                    .backend
+                    .capture_screen(&request)
+                    .await
+                    .map_err(map_platform)?;
                 if current_window.as_ref().map(|window| window.id) != window_id
                     || !unchanged_target_patch(&before, &after, &point)
                 {

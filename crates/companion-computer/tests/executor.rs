@@ -808,12 +808,19 @@ async fn visual_locator_is_opt_in_and_highlights_without_input_or_planner_coordi
         .executor
         .execute(&ctx(), &envelope(action.clone()), ExecuteOptions::default())
         .await;
-    assert!(matches!(without.status, ExecutionStatus::Unsupported { .. }));
+    assert!(matches!(
+        without.status,
+        ExecutionStatus::Unsupported { .. }
+    ));
     let bus = EventBus::new(64);
     let mut rx = bus.subscribe();
-    let executor = Executor::new(h.backend.clone(), h.permissions.clone(), h.emergency.clone())
-        .with_events(bus)
-        .with_screen_reader(Arc::new(DummyVisualReader { change: None }));
+    let executor = Executor::new(
+        h.backend.clone(),
+        h.permissions.clone(),
+        h.emergency.clone(),
+    )
+    .with_events(bus)
+    .with_screen_reader(Arc::new(DummyVisualReader { change: None }));
     let outcome = executor
         .execute(&ctx(), &envelope(action), ExecuteOptions::default())
         .await;
@@ -838,11 +845,15 @@ async fn visual_locator_is_opt_in_and_highlights_without_input_or_planner_coordi
 #[tokio::test]
 async fn live_visual_locator_rejects_a_changed_target_patch() {
     let h = harness();
-    let executor = Executor::new(h.backend.clone(), h.permissions.clone(), h.emergency.clone())
-        .with_events(EventBus::new(64))
-        .with_screen_reader(Arc::new(DummyVisualReader {
-            change: Some(h.backend.clone()),
-        }));
+    let executor = Executor::new(
+        h.backend.clone(),
+        h.permissions.clone(),
+        h.emergency.clone(),
+    )
+    .with_events(EventBus::new(64))
+    .with_screen_reader(Arc::new(DummyVisualReader {
+        change: Some(h.backend.clone()),
+    }));
     let action = Action::LocateVisual {
         target: "Save".into(),
     };
