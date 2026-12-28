@@ -448,9 +448,20 @@ export function annotationVisibleOnMonitor(
 /** Default lifetime of a non-kept annotation before it fades off the overlay. */
 export const ANNOTATION_LIFETIME_MS = 12000;
 
+export type OrbState = "working" | "listening" | "thinking" | "speaking" | "error" | "paused";
+
+/** Service phases are deliberately distinct from the ability to Stop. */
+export function isOrbVoiceActive(phase: string): boolean {
+  return ["listening", "capturing", "transcribing", "thinking", "speaking"].includes(phase);
+}
+
 /** No idle chat or implicit listening. A task always makes the orb a Stop control. */
-export function deriveOrbState(listening: boolean, taskActive: boolean, error: boolean): "working" | "listening" | "error" | "paused" {
-  return taskActive ? "working" : listening ? "listening" : error ? "error" : "paused";
+export function deriveOrbState(listening: boolean, taskActive: boolean, error: boolean, phase = ""): OrbState {
+  if (taskActive) return "working";
+  if (!listening) return error ? "error" : "paused";
+  if (phase === "transcribing" || phase === "thinking") return "thinking";
+  if (phase === "speaking") return "speaking";
+  return "listening";
 }
 
 export function orbPrimaryAction(listening: boolean, taskActive: boolean): "start" | "stop" {

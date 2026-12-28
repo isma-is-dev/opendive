@@ -4,6 +4,7 @@ import {
   clampQuestionPosition,
   cursorTransforms,
   deriveOrbState,
+  isOrbVoiceActive,
   orbPrimaryAction,
   clampStatusDetail,
   deriveStatus,
@@ -317,4 +318,19 @@ test("a fresh companion orb is paused until activated; an active task always off
   assert.equal(deriveOrbState(false, true, true), "working");
   assert.equal(orbPrimaryAction(false, true), "stop");
   assert.equal(deriveOrbState(false, false, true), "error");
+});
+
+test("orb distinguishes recognition, reasoning and speaking without weakening Stop", () => {
+  for (const phase of ["listening", "capturing", "transcribing", "thinking", "speaking"]) {
+    assert.equal(isOrbVoiceActive(phase), true);
+    assert.equal(orbPrimaryAction(true, false), "stop");
+    assert.equal(deriveOrbState(true, true, true, phase), "working");
+  }
+  assert.equal(deriveOrbState(true, false, false, "capturing"), "listening");
+  assert.equal(deriveOrbState(true, false, false, "transcribing"), "thinking");
+  assert.equal(deriveOrbState(true, false, false, "thinking"), "thinking");
+  assert.equal(deriveOrbState(true, false, false, "speaking"), "speaking");
+  assert.equal(deriveOrbState(false, false, false, "speaking"), "paused");
+  assert.equal(deriveOrbState(false, false, true, "thinking"), "error");
+  for (const phase of ["idle", "paused", "", "unexpected"]) assert.equal(isOrbVoiceActive(phase), false);
 });

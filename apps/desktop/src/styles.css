@@ -780,41 +780,64 @@ body.orb-body #app { display: flex; align-items: center; justify-content: center
 .orb {
   position: relative; width: 44px; height: 44px; padding: 0; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: #141821; color: #9dbefe; cursor: pointer;
-  box-shadow: none; transition: transform 0.16s ease, border-color 0.2s ease, background 0.2s ease;
+  border: 1px solid rgba(255,255,255,0.22);
+  background: linear-gradient(155deg,#252c39 0%,#141821 56%,#10131a 100%);
+  color: #9dbefe; cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), 0 2px 6px rgba(0,0,0,0.26);
+  transition: transform 0.16s ease, border-color 0.2s ease, background 0.2s ease;
 }
 .orb:hover { transform: scale(1.05); border-color: rgba(157, 190, 254, 0.6); }
 .orb:active { transform: scale(0.96); }
 .orb:focus-visible { outline: 2px solid #9dbefe; outline-offset: 3px; }
-.orb-mark { width: 22px; height: 22px; color: #9dbefe; transition: transform 70ms linear; }
+.orb-mark { width: 22px; height: 22px; color: currentColor; transition: transform 70ms linear, color 160ms ease; }
 .orb-ring {
   position: absolute; inset: -4px; border-radius: 50%;
-  border: 1.5px solid #9dbefe; opacity: 0; pointer-events: none;
-  transform: scale(calc(1.02 + var(--mic, 0) * 0.14));
+  border: 1.5px solid currentColor; opacity: 0; pointer-events: none;
   transition: transform 70ms linear, opacity 70ms linear;
 }
-.orb[data-state="listening"] .orb-ring { opacity: calc(0.18 + var(--mic, 0) * 0.62); }
-.orb[data-state="listening"] .orb-mark { transform: scale(calc(1 + var(--mic, 0) * 0.07)); }
-.orb[data-state="listening"]:hover .orb-ring { opacity: calc(0.32 + var(--mic, 0) * 0.55); }
-.orb[data-state="working"] { color: #e0a273; border-color: rgba(224, 162, 115, 0.5); }
-.orb[data-state="working"] .orb-mark { color: #e0a273; }
-.orb[data-state="working"] .orb-ring { opacity: 1; border-color: rgba(224, 162, 115, 0.6); animation: orb-pulse 1.2s ease-out infinite; }
-.orb[data-state="paused"] { color: #b9b9b9; border-color: rgba(255, 255, 255, 0.12); background: #111318; }
-.orb[data-state="paused"] .orb-mark { color: #b9b9b9; }
-.orb[data-state="error"] { color: #f17471; border-color: rgba(241, 116, 113, 0.6); }
-.orb[data-state="error"] .orb-mark { color: #f17471; }
+.orb[data-state="listening"] .orb-ring {
+  opacity: calc(0.34 + var(--mic, 0) * 0.56);
+  transform: scale(calc(1.02 + var(--mic, 0) * 0.12));
+}
+.orb[data-state="listening"] .orb-mark { transform: scale(calc(1 + var(--mic, 0) * 0.06)); }
+.orb[data-state="thinking"] { color: #b6a8ef; border-color: rgba(182,168,239,0.55); }
+.orb[data-state="thinking"] .orb-ring {
+  opacity: 0.88; border-right-color: transparent; border-bottom-color: rgba(182,168,239,0.14);
+  animation: orb-think 1.65s linear infinite;
+}
+.orb[data-state="speaking"] { color: #7fdcbf; border-color: rgba(127,220,191,0.55); }
+.orb[data-state="speaking"] .orb-ring {
+  opacity: 0.6; border-style: double; border-width: 3px;
+  animation: orb-breathe 1.4s ease-in-out infinite;
+}
+.orb[data-state="working"] { color: #e0a273; border-color: rgba(224,162,115,0.58); }
+.orb[data-state="working"] .orb-ring {
+  opacity: 0.72; border-style: dashed;
+  animation: orb-think 5s linear infinite;
+}
+.orb[data-state="paused"] {
+  color: #b9b9b9; border-color: rgba(255,255,255,0.14);
+  background: linear-gradient(155deg,#1d2027,#111318 64%,#101117);
+}
+.orb[data-state="error"] { color: #f17471; border-color: rgba(241,116,113,0.6); }
 .orb-badge {
   position: absolute; right: -3px; bottom: -3px; width: 17px; height: 17px; border-radius: 50%;
-  background: #161616; border: 1px solid rgba(255, 255, 255, 0.22);
+  background: #161616; border: 1px solid rgba(255,255,255,0.22);
   display: flex; align-items: center; justify-content: center;
+  pointer-events: none;
 }
 .orb-stop-square { width: 8px; height: 8px; border-radius: 2px; background: #e5484d; }
 .orb-play { width: 0; height: 0; border-left: 6px solid #6bd586; border-top: 4px solid transparent; border-bottom: 4px solid transparent; margin-left: 2px; }
-@keyframes orb-pulse { 0% { transform: scale(0.92); opacity: 0.75; } 100% { transform: scale(1.18); opacity: 0; } }
-:root[data-motion="reduce"] .orb-ring { animation: none; opacity: 0.5; transition: none; }
-:root[data-motion="reduce"] .orb-mark { transition: none; }
-@media (prefers-reduced-motion: reduce) { .orb-ring { animation: none !important; opacity: 0.5; transition: none; } }
+@keyframes orb-think { to { transform: rotate(360deg); } }
+@keyframes orb-breathe { 0%,100% { transform: scale(1); opacity: 0.48; } 50% { transform: scale(1.1); opacity: 0.86; } }
+/* Reduced motion preserves the distinct static ring shapes and never draws an idle ring. */
+:root[data-motion="reduce"] .orb-ring { animation: none; transition: none; transform: none; }
+:root[data-motion="reduce"] .orb-mark { transform: none; transition: none; }
+:root[data-motion="reduce"] .orb:hover, :root[data-motion="reduce"] .orb:active { transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .orb-ring { animation: none !important; transition: none; transform: none !important; }
+  .orb-mark, .orb:hover, .orb:active { transform: none !important; transition: none; }
+}
 
 /* Explicit local image-grounding tool. The crosshair marks an estimate. */
 .local-vision-preview { position: relative; width: 100%; max-width: 700px; margin-top: 12px; overflow: hidden; border-radius: 8px; border: 1px solid var(--border); }

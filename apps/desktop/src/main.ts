@@ -5,7 +5,7 @@ import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
 import { localVisionMarker } from "./localVisionCore";
 import {
   ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
-  clampQuestionPosition, cursorTransforms, deriveOrbState, orbPrimaryAction, deriveStatus, initialStatusTracker, isDoubleEscape,
+  clampQuestionPosition, cursorTransforms, deriveOrbState, isOrbVoiceActive, orbPrimaryAction, deriveStatus, initialStatusTracker, isDoubleEscape,
   isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
   monitorCssSize, normalizeHudKind, normalizeMicLevel, questionStatusFromDictation, resolveQuestionAnchor,
   resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
@@ -3177,14 +3177,20 @@ async function initOrb(): Promise<void> {
     ? {
         start: "Companion: empezar a escuchar",
         pause: "Companion: pausar escucha y acciones",
-        resume: "Companion: reanudar escucha",
+        listening: "Escuchando",
+        thinking: "Pensando",
+        speaking: "Hablando",
+        working: "Trabajando",
         error: "No se pudo iniciar la voz continua. Configura un motor ASR en Ajustes → Voz, o pulsa para reintentar.",
         exit: "Clic derecho o Mayús+F10: abrir ajustes",
       }
     : {
         start: "Companion: start listening",
         pause: "Companion: pause listening and actions",
-        resume: "Companion: resume listening",
+        listening: "Listening",
+        thinking: "Thinking",
+        speaking: "Speaking",
+        working: "Working",
         error: "Could not start continuous voice. Configure an ASR engine in Settings → Voice, or click to retry.",
         exit: "Right-click or Shift+F10: open settings",
       };
@@ -3196,22 +3202,26 @@ async function initOrb(): Promise<void> {
 
   let active = false;
   let busy = false;
+  let phase = "idle";
+  let lastEngaged: boolean | null = null;
   let taskActive = false;
   let lastError = "";
   function render(): void {
-    const st = deriveOrbState(active, taskActive, Boolean(lastError));
+    const st = deriveOrbState(active, taskActive, Boolean(lastError), phase);
     orb.dataset.state = st;
     const engaged = active || taskActive;
     orb.classList.toggle("paused", !engaged);
     orb.classList.toggle("error", Boolean(lastError));
     orb.setAttribute("aria-pressed", String(engaged));
-    const label = lastError && !engaged ? labels().error : engaged ? labels().pause : labels().start;
+    const L = labels();
+    const label = st === "error" ? L.error : st === "paused" ? L.start : L[st] + " · " + L.pause;
     const muteHint = muted ? (lang === "es" ? " · Voz silenciada" : " · Voice output muted") : "";
     orb.title = label + muteHint + " · " + labels().exit + (globalStop ? " · Ctrl+Alt+Esc" : "");
     orb.setAttribute("aria-label", label + muteHint);
     if (st !== "listening") orb.style.setProperty("--mic", "0");
     const badge = orb.querySelector(".orb-badge");
-    if (badge) badge.replaceChildren(h("span", { class: engaged ? "orb-stop-square" : "orb-play" }));
+    if (badge && engaged !== lastEngaged) badge.replaceChildren(h("span", { class: engaged ? "orb-stop-square" : "orb-play" }));
+    lastEngaged = engaged;
   }
   async function resume(): Promise<void> {
     if (busy) return;
@@ -3219,9 +3229,11 @@ async function initOrb(): Promise<void> {
     try {
       await api.companionResume();
       active = true;
+      if (!isOrbVoiceActive(phase)) phase = "listening";
       lastError = "";
     } catch (err) {
       active = false;
+      phase = "idle";
       lastError = errorMessage(err);
     } finally {
       busy = false;
@@ -3234,6 +3246,7 @@ async function initOrb(): Promise<void> {
     try { await api.companionPause(); } catch { /* ignore */ }
     active = false;
     taskActive = false;
+    phase = "idle";
     busy = false;
     render();
   }
@@ -3250,21 +3263,25 @@ async function initOrb(): Promise<void> {
     if (ev.type === "voice") {
       const inner = ev.event ?? {};
       if (inner.type === "audio_level") {
-        orb.style.setProperty("--mic", normalizeMicLevel(Number(inner.rms || 0)).toFixed(3));
+        if (orb.dataset.state === "listening") {
+          orb.style.setProperty("--mic", normalizeMicLevel(Number(inner.rms || 0)).toFixed(3));
+        }
         return;
       }
       if (inner.type === "output_muted") {
         muted = Boolean(inner.muted);
       } else if (inner.type === "state_changed") {
         const vst = String(inner.state ?? "");
-        if (["listening", "capturing", "transcribing", "thinking", "speaking"].includes(vst)) {
+        phase = vst;
+        if (isOrbVoiceActive(vst)) {
           active = true;
           lastError = "";
-        } else if (vst === "idle") {
+        } else if (vst === "idle" || vst === "paused") {
           active = false;
         }
       } else if (inner.type === "error") {
         active = false;
+        phase = "idle";
         lastError = String(inner.message || labels().error);
       }
     } else if (ev.type === "task_created" || ev.type === "task_progress" || ev.type === "task_action_proposed" || ev.type === "agent_cursor") {
@@ -3275,7 +3292,7 @@ async function initOrb(): Promise<void> {
     } else if (ev.type === "task_finished") {
       taskActive = false;
     } else if (ev.type === "emergency_stop") {
-      if (ev.active) { active = false; taskActive = false; }
+      if (ev.active) { active = false; taskActive = false; phase = "idle"; lastError = ""; }
     } else if (ev.type === "notice" && ev.level === "error") {
       lastError = String(ev.message || labels().error);
     }
