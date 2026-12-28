@@ -13,7 +13,7 @@ mod live;
 mod opencode_bridge;
 mod voice_bridge;
 
-pub use companion_perception::grounding::locate_echo_vision_png;
+pub use companion_perception::grounding::{locate_echo_vision_png, locate_echo_vision_png_bytes};
 pub use companion_storage::{ActionLogEntry, MemoryEntry};
 pub use config::{
     resolve_base_dir, CompanionConfig, ExecutionSettings, ExecutionSettingsPatch, SettingsPatch,

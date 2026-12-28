@@ -680,6 +680,20 @@ async fn start_guide(
     Ok(GuideStartResult { guide })
 }
 
+/// Explicit user-selected PNG only. No desktop capture, model installation or input.
+#[tauri::command]
+async fn locate_local_vision(
+    png: Vec<u8>,
+    port: u16,
+    model: String,
+    instruction: String,
+) -> Result<serde_json::Value, String> {
+    let boxes = companion_runtime::locate_echo_vision_png_bytes(&png, port, model, &instruction)
+        .await
+        .map_err(err_str)?;
+    serde_json::to_value(boxes).map_err(err_str)
+}
+
 #[tauri::command]
 async fn stop_guide(state: State<'_, AppState>) -> Result<(), String> {
     state.companion.stop_guide().await.map_err(err_str)
@@ -1673,6 +1687,7 @@ pub fn run() {
             start_live,
             cancel_live,
             start_guide,
+            locate_local_vision,
             stop_guide,
             advance_guide,
             hex_status,

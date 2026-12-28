@@ -90,6 +90,8 @@ export const api = {
   startLive: (objective: string, sessionId?: string | null) => call<LiveStartResult>("start_live", { objective, sessionId: sessionId ?? null }),
   cancelLive: () => call<void>("cancel_live"),
   startGuide: (instruction: string) => call<GuideStartResult>("start_guide", { instruction }),
+  locateLocalVision: (png: number[], port: number, model: string, instruction: string) =>
+    call<{ label: string; rect: { x: number; y: number; width: number; height: number } }[]>("locate_local_vision", { png, port, model, instruction }),
   stopGuide: () => call<void>("stop_guide"),
   advanceGuide: () => call<boolean>("advance_guide"),
   // Voice

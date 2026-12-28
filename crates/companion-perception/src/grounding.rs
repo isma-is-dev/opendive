@@ -233,7 +233,8 @@ fn parse_echo_point(content: &str, frame: &ScreenFrame) -> Result<Rect, Percepti
         return Err(invalid());
     }
     let project = |value: u64, extent: u32, origin: i32| -> Result<i32, PerceptionError> {
-        let offset = i32::try_from(value * u64::from(extent) / 1000).map_err(|_| invalid())?;
+        let offset = i32::try_from((2 * value + 1) * u64::from(extent) / 2000)
+            .map_err(|_| invalid())?;
         origin.checked_add(offset).ok_or_else(invalid)
     };
     Ok(Rect::new(
@@ -253,19 +254,32 @@ pub async fn locate_echo_vision_png(
     model: String,
     instruction: &str,
 ) -> Result<Vec<GroundingBox>, PerceptionError> {
-    use std::io::{Cursor, Read};
+    use std::io::Read;
 
     const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
-    const MAX_PIXELS: u64 = 16 * 1024 * 1024;
-    let grounder = EchoVisionGrounder::new(port, model)?;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
+    locate_echo_vision_png_bytes(&bytes, port, model, instruction).await
+}
+
+/// Same opt-in image operation for desktop IPC. Bytes are not written to disk.
+pub async fn locate_echo_vision_png_bytes(
+    bytes: &[u8],
+    port: u16,
+    model: String,
+    instruction: &str,
+) -> Result<Vec<GroundingBox>, PerceptionError> {
+    const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_PIXELS: u64 = 16 * 1024 * 1024;
+    let grounder = EchoVisionGrounder::new(port, model)?;
+    if bytes.len() > MAX_FILE_BYTES {
         return Err(PerceptionError::InvalidInput("PNG exceeds 16 MiB".into()));
     }
-    let reader = || image::ImageReader::with_format(Cursor::new(&bytes), image::ImageFormat::Png);
+    let reader = || {
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png)
+    };
     let (width, height) = reader()
         .into_dimensions()
         .map_err(|_| PerceptionError::InvalidInput("invalid PNG".into()))?;
@@ -839,6 +853,11 @@ mod tests {
         assert_eq!(
             parse_echo_point("000 999", &frame).unwrap(),
             Rect::new(-100, 249, 1, 1)
+        );
+        let large = test_support::frame(1920, 1080);
+        assert_eq!(
+            parse_echo_point("999 999", &large).unwrap(),
+            Rect::new(1919, 1079, 1, 1)
         );
     }
 

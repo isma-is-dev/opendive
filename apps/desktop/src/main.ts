@@ -2,6 +2,7 @@ import "./styles.css";
 import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
+import { localVisionMarker } from "./localVisionCore";
 import {
   ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
   clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
@@ -1390,6 +1391,81 @@ async function renderLiveState(): Promise<void> {
 // ---------------------------------------------------------------------------
 // Guide panel (main window)
 // ---------------------------------------------------------------------------
+/** A separate, opt-in visual experiment; does not launch a Live task. */
+function renderLocalVisionPanel(): HTMLElement {
+  const local = (es: string, en: string) => getLang() === "es" ? es : en;
+  const file = h("input", { class: "input", type: "file", accept: "image/png,.png" }) as HTMLInputElement;
+  const target = h("input", { class: "input", maxlength: 1024, placeholder: local("Botón Guardar", "Save button") }) as HTMLInputElement;
+  const port = h("input", { class: "input", type: "number", min: 1, max: 65535, value: 8081 }) as HTMLInputElement;
+  const model = h("input", { class: "input", value: "echo-vision-1", maxlength: 200 }) as HTMLInputElement;
+  const result = h("div", { class: "hint", role: "status", "aria-live": "polite" });
+  const image = h("img", { alt: local("Imagen seleccionada por ti", "Your selected image") }) as HTMLImageElement;
+  const marker = h("span", { class: "local-vision-marker", "aria-hidden": "true", hidden: true }) as HTMLElement;
+  const preview = h("div", { class: "local-vision-preview", hidden: true }, image, marker) as HTMLElement;
+  const controls = [file, target, port, model];
+  const submit = h("button", { class: "btn btn-primary", onclick: async () => {
+    const chosen = file.files?.[0];
+    const endpoint = Number(port.value);
+    const instruction = target.value.trim();
+    const alias = model.value.trim();
+    if (!chosen || chosen.size > 4 * 1024 * 1024 || !chosen.name.toLowerCase().endsWith(".png") ||
+        !instruction || !alias || !Number.isInteger(endpoint) || endpoint < 1 || endpoint > 65535) {
+      result.textContent = local("Elige un PNG de hasta 4 MiB, el objetivo, el modelo y un puerto válido.",
+        "Select a PNG up to 4 MiB, a target, a model and a valid port.");
+      return;
+    }
+    submit.disabled = true;
+    controls.forEach(control => control.disabled = true);
+    result.textContent = local("Buscando en el modelo local…", "Locating with the local model…");
+    marker.hidden = true;
+    preview.hidden = true;
+    try {
+      const bytes = new Uint8Array(await chosen.arrayBuffer());
+      // The Rust adapter validates the PNG bytes and dimensions again.
+      const prediction = await api.locateLocalVision(Array.from(bytes), endpoint, alias, instruction);
+      if (!prediction.length) throw new Error(local("No se encontró el objetivo.", "No target found."));
+      const url = URL.createObjectURL(chosen);
+      try {
+        image.src = url;
+        await image.decode();
+        const point = prediction[0].rect;
+        const position = localVisionMarker(point.x, point.y, image.naturalWidth, image.naturalHeight);
+        if (!position) {
+          throw new Error(local("El modelo devolvió un punto no válido.", "The model returned an invalid point."));
+        }
+        marker.style.left = position.left;
+        marker.style.top = position.top;
+        marker.hidden = false;
+        preview.hidden = false;
+        result.textContent = local("Punto estimado", "Estimated point") + ` (${point.x}, ${point.y}) · ` +
+          local("Sin clic automático", "No automatic click");
+      } finally { URL.revokeObjectURL(url); }
+    } catch (err) {
+      result.textContent = errorMessage(err);
+      image.removeAttribute("src");
+    } finally {
+      submit.disabled = false;
+      controls.forEach(control => control.disabled = false);
+    }
+  } }, local("Buscar elemento", "Locate element")) as HTMLButtonElement;
+  file.addEventListener("change", () => {
+    marker.hidden = true;
+    preview.hidden = true;
+    image.removeAttribute("src");
+    result.textContent = "";
+  });
+  return h("div", { class: "panel" },
+    h("div", { class: "panel-head" }, h("h3", {}, local("Visión local", "Local vision")), h("span", { class: "badge" }, "127.0.0.1")),
+    h("p", { class: "hint" }, local(
+      "Prueba Echo Vision con un PNG elegido por ti. Necesitas un llama-server en este equipo. No se captura el escritorio ni se hace clic, y la imagen se envía solo al puerto local seleccionado.",
+      "Try Echo Vision with a PNG you choose. A local llama-server is required. No desktop capture or click occurs; the image is sent only to your selected loopback port.")),
+    field(local("Imagen PNG (máx. 4 MiB)", "PNG image (max. 4 MiB)"), file),
+    field(local("Elemento a localizar", "Element to locate"), target),
+    h("div", { class: "form-grid" }, field(local("Puerto local", "Local port"), port), field(local("Alias del modelo", "Model alias"), model)),
+    h("div", { class: "row" }, submit, result), preview,
+  );
+}
+
 function renderGuidePanel(): HTMLElement {
   const page = h("div", { class: "page" });
   const inner = h("div", { class: "page-inner" });
@@ -1436,6 +1512,7 @@ function renderGuidePanel(): HTMLElement {
       steps,
     ));
   }
+  inner.append(renderLocalVisionPanel());
   page.append(inner);
   return page;
 }

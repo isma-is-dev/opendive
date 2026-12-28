@@ -815,3 +815,10 @@ body.orb-body #app { display: flex; align-items: center; justify-content: center
 :root[data-motion="reduce"] .orb-ring { animation: none; opacity: 0.5; transition: none; }
 :root[data-motion="reduce"] .orb-mark { transition: none; }
 @media (prefers-reduced-motion: reduce) { .orb-ring { animation: none !important; opacity: 0.5; transition: none; } }
+
+/* Explicit local image-grounding tool. The crosshair marks an estimate. */
+.local-vision-preview { position: relative; width: 100%; max-width: 700px; margin-top: 12px; overflow: hidden; border-radius: 8px; border: 1px solid var(--border); }
+.local-vision-preview[hidden], .local-vision-marker[hidden] { display: none; }
+.local-vision-preview img { display: block; width: 100%; height: auto; }
+.local-vision-marker { position: absolute; width: 18px; height: 18px; transform: translate(-50%, -50%); border-radius: 50%; border: 2px solid white; box-shadow: 0 0 0 2px #285bc0, 0 0 0 5px #285bc066; pointer-events: none; }
+.local-vision-marker::after { content: ''; position: absolute; width: 4px; height: 4px; border-radius: 50%; background: #285bc0; left: 50%; top: 50%; transform: translate(-50%, -50%); }
