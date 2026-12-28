@@ -778,7 +778,7 @@ body.orb-body { background: transparent; overflow: hidden; user-select: none; }
 body.orb-body #app { display: flex; align-items: center; justify-content: center; height: 100%; background: transparent; }
 .brand-mini { width: 26px; height: 26px; margin-left: auto; }
 .orb {
-  position: relative; width: 66px; height: 66px; padding: 0; border-radius: 50%;
+  position: relative; width: 44px; height: 44px; padding: 0; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
   border: 1px solid rgba(255, 255, 255, 0.2);
   background: #141821; color: #9dbefe; cursor: pointer;
@@ -787,9 +787,9 @@ body.orb-body #app { display: flex; align-items: center; justify-content: center
 .orb:hover { transform: scale(1.05); border-color: rgba(157, 190, 254, 0.6); }
 .orb:active { transform: scale(0.96); }
 .orb:focus-visible { outline: 2px solid #9dbefe; outline-offset: 3px; }
-.orb-mark { width: 32px; height: 32px; color: #9dbefe; transition: transform 70ms linear; }
+.orb-mark { width: 22px; height: 22px; color: #9dbefe; transition: transform 70ms linear; }
 .orb-ring {
-  position: absolute; inset: -7px; border-radius: 50%;
+  position: absolute; inset: -4px; border-radius: 50%;
   border: 1.5px solid #9dbefe; opacity: 0; pointer-events: none;
   transform: scale(calc(1.02 + var(--mic, 0) * 0.14));
   transition: transform 70ms linear, opacity 70ms linear;
@@ -805,12 +805,12 @@ body.orb-body #app { display: flex; align-items: center; justify-content: center
 .orb[data-state="error"] { color: #f17471; border-color: rgba(241, 116, 113, 0.6); }
 .orb[data-state="error"] .orb-mark { color: #f17471; }
 .orb-badge {
-  position: absolute; right: -5px; bottom: -5px; width: 25px; height: 25px; border-radius: 50%;
+  position: absolute; right: -3px; bottom: -3px; width: 17px; height: 17px; border-radius: 50%;
   background: #161616; border: 1px solid rgba(255, 255, 255, 0.22);
   display: flex; align-items: center; justify-content: center;
 }
-.orb-stop-square { width: 10px; height: 10px; border-radius: 2px; background: #e5484d; }
-.orb-play { width: 0; height: 0; border-left: 9px solid #6bd586; border-top: 5.5px solid transparent; border-bottom: 5.5px solid transparent; margin-left: 2px; }
+.orb-stop-square { width: 8px; height: 8px; border-radius: 2px; background: #e5484d; }
+.orb-play { width: 0; height: 0; border-left: 6px solid #6bd586; border-top: 4px solid transparent; border-bottom: 4px solid transparent; margin-left: 2px; }
 @keyframes orb-pulse { 0% { transform: scale(0.92); opacity: 0.75; } 100% { transform: scale(1.18); opacity: 0; } }
 :root[data-motion="reduce"] .orb-ring { animation: none; opacity: 0.5; transition: none; }
 :root[data-motion="reduce"] .orb-mark { transition: none; }
@@ -822,3 +822,13 @@ body.orb-body #app { display: flex; align-items: center; justify-content: center
 .local-vision-preview img { display: block; width: 100%; height: auto; }
 .local-vision-marker { position: absolute; width: 18px; height: 18px; transform: translate(-50%, -50%); border-radius: 50%; border: 2px solid white; box-shadow: 0 0 0 2px #285bc0, 0 0 0 5px #285bc066; pointer-events: none; }
 .local-vision-marker::after { content: ''; position: absolute; width: 4px; height: 4px; border-radius: 50%; background: #285bc0; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+
+/* Permission requests have their own decision-only surface in companion mode. */
+body.consent-body { background: var(--bg); overflow: auto; }
+body.consent-body #app { min-height: 100%; }
+.consent-sheet { display: flex; flex-direction: column; gap: 12px; padding: 20px; min-height: 100%; }
+.consent-sheet h2,.consent-sheet p { margin: 0; }
+.consent-sheet details { color: var(--text-muted); overflow-wrap: anywhere; }
+.consent-sheet summary { cursor: pointer; }
+.consent-buttons { justify-content: flex-end; margin-top: 8px; }
+:root[data-motion="reduce"] .orb { transition: none; }

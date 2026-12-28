@@ -1129,12 +1129,20 @@ async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
 }
 
 const ORB_LABEL: &str = "orb";
-const ORB_WINDOW_WIDTH: f64 = 124.0;
-const ORB_WINDOW_HEIGHT: f64 = 124.0;
-const ORB_BOTTOM_MARGIN: f64 = 18.0;
+const ORB_WINDOW_WIDTH: f64 = 72.0;
+const ORB_WINDOW_HEIGHT: f64 = 72.0;
+const ORB_TOP_MARGIN: f64 = 6.0;
 
-/// Create the minimal companion orb window on the primary monitor, bottom
-/// center. The orb is the only UI in minimal mode: a pointer-cursor ball with
+fn orb_position(mx: i32, my: i32, monitor_width: i32, scale: f64) -> (i32, i32) {
+    let width = (ORB_WINDOW_WIDTH * scale).round() as i32;
+    (
+        mx + ((monitor_width - width) / 2).max(0),
+        my + (ORB_TOP_MARGIN * scale).round() as i32,
+    )
+}
+
+/// Create the minimal companion orb window on the primary monitor, top
+/// center. The orb is the only idle UI in minimal mode: a pointer-cursor ball with
 /// one pause/resume button (no chat).
 async fn ensure_orb_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(w) = app.get_webview_window(ORB_LABEL) {
@@ -1147,9 +1155,9 @@ async fn ensure_orb_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         .iter()
         .find(|m| m.is_primary)
         .or_else(|| monitors.first());
-    let (mx, my, mh, scale) = monitor
-        .map(|m| (m.bounds.x, m.bounds.y, m.bounds.height, m.scale_factor.max(0.1)))
-        .unwrap_or((0, 0, 1080, 1.0));
+    let (mx, my, mw, scale) = monitor
+        .map(|m| (m.bounds.x, m.bounds.y, m.bounds.width, m.scale_factor.max(0.1)))
+        .unwrap_or((0, 0, 1920, 1.0));
     let builder = WebviewWindowBuilder::new(
         app,
         ORB_LABEL,
@@ -1168,9 +1176,7 @@ async fn ensure_orb_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         Ok(w) => {
             let phys_w = (ORB_WINDOW_WIDTH * scale).round() as i32;
             let phys_h = (ORB_WINDOW_HEIGHT * scale).round() as i32;
-            let mon_width = monitor.map(|m| m.bounds.width).unwrap_or(1920);
-            let x = mx + ((mon_width - phys_w) / 2).max(0);
-            let y = my + (mh - phys_h - (ORB_BOTTOM_MARGIN * scale).round() as i32).max(0);
+            let (x, y) = orb_position(mx, my, mw, scale);
             let _ = w.set_size(PhysicalSize::new(phys_w.max(1) as u32, phys_h.max(1) as u32));
             let _ = w.set_position(PhysicalPosition::new(x, y));
             Some(w)
@@ -1193,10 +1199,11 @@ async fn pause_companion(companion: &Arc<Companion>) {
 
 async fn enter_companion_mode(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    state.minimal_mode.store(true, Ordering::SeqCst);
     let orb = ensure_orb_window(app)
         .await
         .ok_or_else(|| "could not create companion orb window".to_string())?;
+    orb.show().map_err(err_str)?;
+    state.minimal_mode.store(true, Ordering::SeqCst);
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.hide();
     }
@@ -1204,7 +1211,6 @@ async fn enter_companion_mode(app: &AppHandle) -> Result<(), String> {
         let _ = sb.set_ignore_cursor_events(true);
         let _ = sb.hide();
     }
-    orb.show().map_err(err_str)?;
     Ok(())
 }
 
@@ -1213,10 +1219,10 @@ async fn exit_companion_mode(app: &AppHandle) -> Result<(), String> {
     state.minimal_mode.store(false, Ordering::SeqCst);
     pause_companion(&state.companion).await;
     if let Some(orb) = app.get_webview_window(ORB_LABEL) {
-        // Recreate on next entry so the orb starts fresh and auto-listens.
+        // Recreate on next entry; a fresh orb is paused until activated.
         let _ = orb.close();
     }
-    if let Some(sb) = app.get_webview_window(STATUS_BAR_LABEL) {
+    if let Some(sb) = ensure_status_bar_window(app).await {
         let _ = sb.show();
         let _ = sb.set_ignore_cursor_events(true);
     }
@@ -1234,13 +1240,17 @@ async fn companion_enter(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn companion_resume(state: State<'_, AppState>) -> Result<(), String> {
-    state.companion.voice_set_live_commands(true).await;
     let language = state.companion.config().voice.language;
-    state
+    state.companion.voice_set_live_commands(true).await;
+    if let Err(err) = state
         .companion
         .voice_start(VoiceMode::HandsFree, Some(language))
         .await
-        .map_err(err_str)
+    {
+        state.companion.voice_set_live_commands(false).await;
+        return Err(err_str(err));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1252,6 +1262,41 @@ async fn companion_pause(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 async fn companion_exit(app: AppHandle) -> Result<(), String> {
     exit_companion_mode(&app).await
+}
+
+#[tauri::command]
+async fn companion_settings(app: AppHandle) -> Result<(), String> {
+    exit_companion_mode(&app).await?;
+    app.emit_to("main", "opendive://open-settings", ())
+        .map_err(err_str)?;
+    Ok(())
+}
+
+const CONSENT_LABEL: &str = "consent";
+
+/// Show a separate decision-only window when an orb task asks permission.
+/// Pending requests live in the runtime and are read by the new webview;
+/// no approval is inferred from opening or dismissing the window.
+fn show_consent_window(app: &AppHandle) -> Result<(), String> {
+    let win = match app.get_webview_window(CONSENT_LABEL) {
+        Some(win) => win,
+        None => WebviewWindowBuilder::new(
+            app,
+            CONSENT_LABEL,
+            WebviewUrl::App("index.html?view=consent".into()),
+        )
+        .title("OpenDive — Permission")
+        .inner_size(510.0, 390.0)
+        .min_inner_size(360.0, 300.0)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .center()
+        .visible(false)
+        .build()
+        .map_err(err_str)?,
+    };
+    win.show().map_err(err_str)?;
+    win.set_focus().map_err(err_str)
 }
 
 const STATUS_BAR_LABEL: &str = "statusbar";
@@ -1318,14 +1363,16 @@ async fn ensure_status_bar_window(app: &AppHandle) -> Option<tauri::WebviewWindo
 
 #[tauri::command]
 async fn status_bar_visible(app: AppHandle, visible: bool) -> Result<(), String> {
-    if let Some(w) = ensure_status_bar_window(&app).await {
-        let minimal = app.state::<AppState>().minimal_mode.load(Ordering::SeqCst);
-        if minimal {
+    let minimal = app.state::<AppState>().minimal_mode.load(Ordering::SeqCst);
+    if minimal {
+        if let Some(w) = app.get_webview_window(STATUS_BAR_LABEL) {
             // Minimal companion mode shows only the orb (and the HUD cursor).
             let _ = w.set_ignore_cursor_events(true);
             let _ = w.hide();
-            return Ok(());
         }
+        return Ok(());
+    }
+    if let Some(w) = ensure_status_bar_window(&app).await {
         if !w.is_visible().unwrap_or(false) {
             let _ = w.show();
         }
@@ -1466,7 +1513,7 @@ pub fn run() {
                 hud_windows: Mutex::new(Vec::new()),
                 last_cursor: Mutex::new(None),
                 last_question: Mutex::new(None),
-                minimal_mode: AtomicBool::new(false),
+                minimal_mode: AtomicBool::new(true),
                 shutting_down: AtomicBool::new(false),
             };
             app.manage(state);
@@ -1481,10 +1528,7 @@ pub fn run() {
             if companion.config().execution.autostart {
                 apply_autostart(true);
             }
-            if let Some(main) = app.get_webview_window("main") {
-                let _ = main.show();
-                let _ = main.set_focus();
-            }
+            // The main and overlay windows remain hidden until explicitly requested.
 
             // Tray icon & menu
             let show_item = MenuItem::with_id(app, "show", "Show OpenDive", true, None::<&str>)?;
@@ -1512,10 +1556,10 @@ pub fn run() {
                 .tooltip("OpenDive")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = exit_companion_mode(&app).await;
+                        });
                     }
                     "companion" => {
                         let app = app.clone();
@@ -1583,8 +1627,13 @@ pub fn run() {
             {
                 let preload_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
+                    if let Err(err) = enter_companion_mode(&preload_handle).await {
+                        // Fallback only if the orb cannot be created. Preserve
+                        // a way to configure the app or inspect the startup error.
+                        tracing::warn!(error = %err, "could not enter default companion mode");
+                        let _ = exit_companion_mode(&preload_handle).await;
+                    }
                     ensure_hud_windows(&preload_handle).await;
-                    ensure_status_bar_window(&preload_handle).await;
                 });
             }
 
@@ -1638,6 +1687,27 @@ pub fn run() {
                             } else if hide_cursor {
                                 sync_hud_windows(&forward_handle, false).await;
                             }
+                            let st = forward_handle.state::<AppState>();
+                            if st.minimal_mode.load(Ordering::SeqCst) {
+                                if matches!(&envelope.event, CompanionEvent::ConfirmationRequested { .. }) {
+                                    if let Err(err) = show_consent_window(&forward_handle) {
+                                        tracing::warn!(error = %err, "could not open consent window");
+                                        // Fallback to the existing main-window confirmation UI.
+                                        if let Some(main) = forward_handle.get_webview_window("main") {
+                                            let _ = main.show();
+                                            let _ = main.set_focus();
+                                        }
+                                    }
+                                } else if matches!(&envelope.event, CompanionEvent::ConfirmationResolved { .. }) {
+                                    if st.companion.pending_confirmations().await.is_empty() {
+                                        if let Some(win) = forward_handle.get_webview_window(CONSENT_LABEL) {
+                                            let _ = win.hide();
+                                        }
+                                    } else {
+                                        let _ = show_consent_window(&forward_handle);
+                                    }
+                                }
+                            }
                             let _ = forward_handle.emit("opendive://event", &envelope);
                             if let Some(guide) = guide {
                                 sync_guide_windows(&forward_handle, guide).await;
@@ -1658,6 +1728,17 @@ pub fn run() {
                         // Closing the main window hides it to the tray; quit from the tray menu.
                         api.prevent_close();
                         let _ = window.hide();
+                    } else if window.label() == CONSENT_LABEL && !state.shutting_down.load(Ordering::SeqCst) {
+                        // A closed decision window denies the current request,
+                        // never approves or silently continues it.
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let companion = state.companion.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(request) = companion.pending_confirmations().await.first() {
+                                let _ = companion.respond_confirmation(&request.id, false, None).await;
+                            }
+                        });
                     }
                 }
             }
@@ -1717,6 +1798,7 @@ pub fn run() {
             companion_resume,
             companion_pause,
             companion_exit,
+            companion_settings,
             opencode_sessions,
             opencode_create_session,
             opencode_messages,
@@ -1744,6 +1826,12 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn orb_is_centered_above_desktop_with_scaled_negative_monitor_origin() {
+        assert_eq!(super::orb_position(0, 0, 1920, 1.0), (924, 6));
+        assert_eq!(super::orb_position(-2560, -100, 2560, 1.5), (-1334, -91));
+    }
+
     use super::*;
     use companion_protocol::Rect;
 

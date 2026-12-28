@@ -5,7 +5,7 @@ import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
 import { localVisionMarker } from "./localVisionCore";
 import {
   ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
-  clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
+  clampQuestionPosition, cursorTransforms, deriveOrbState, orbPrimaryAction, deriveStatus, initialStatusTracker, isDoubleEscape,
   isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
   monitorCssSize, normalizeHudKind, normalizeMicLevel, questionStatusFromDictation, resolveQuestionAnchor,
   resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
@@ -261,6 +261,7 @@ async function bootstrap(): Promise<void> {
   if (WINDOW_VIEW === "livehud") { await initLiveHud(); return; }
   if (WINDOW_VIEW === "statusbar") { await initStatusBar(); return; }
   if (WINDOW_VIEW === "orb") { await initOrb(); return; }
+  if (WINDOW_VIEW === "consent") { await initConsent(); return; }
   try {
     const snapshot = await snapshotWithRetry();
     state.snapshot = snapshot;
@@ -277,6 +278,7 @@ async function bootstrap(): Promise<void> {
     renderView();
     renderSidebar();
     renderTopbar();
+    await api.onOpenSettings(() => switchView("settings"));
     // Populate liveLog with any already-active task.
     const pending = snapshot.pendingConfirmations ?? [];
     if (pending.length) openConfirmation(pending[0]);
@@ -3063,6 +3065,63 @@ async function initLiveHud(): Promise<void> {
 // pause/resume control. No chat UI. It hears you continuously and routes
 // spoken instructions to Live Mode (which sees the screen and acts).
 // ---------------------------------------------------------------------------
+/** Used only for a pending permission request in minimal mode. */
+async function initConsent(): Promise<void> {
+  const snapshot = await snapshotWithRetry();
+  setLang(snapshot.settings.execution.language === "es" ? "es" : "en");
+  document.documentElement.dataset.theme = snapshot.settings.execution.theme === "light" ? "light" : "dark";
+  document.body.classList.add("consent-body");
+  const local = (es: string, en: string) => getLang() === "es" ? es : en;
+  let requestId: string | null = null;
+  let generation = 0;
+  async function refresh(): Promise<void> {
+    const currentGeneration = ++generation;
+    const pending = await api.pendingConfirmations();
+    if (currentGeneration !== generation) return;
+    const request = pending[0];
+    const root = $("#app")!;
+    if (!request) {
+      requestId = null;
+      root.replaceChildren(h("p", { class: "hint" }, local("No hay permisos pendientes", "No pending decisions")));
+      return;
+    }
+    // Preserve focus and the exact request being reviewed across unrelated events.
+    if (requestId === request.id && root.childElementCount > 0) return;
+    requestId = request.id;
+    const status = h("p", { role: "status", "aria-live": "polite", class: "hint" });
+    const deny = h("button", { class: "btn" }, t("deny")) as HTMLButtonElement;
+    const approve = h("button", { class: "btn btn-primary" }, t("approveOnce")) as HTMLButtonElement;
+    async function respond(allowed: boolean): Promise<void> {
+      deny.disabled = approve.disabled = true;
+      try {
+        await api.respondConfirmation(request.id, allowed, allowed ? "once" : undefined);
+        requestId = null;
+        await refresh();
+      } catch (err) {
+        status.textContent = errorMessage(err);
+        deny.disabled = approve.disabled = false;
+      }
+    }
+    deny.onclick = () => void respond(false);
+    approve.onclick = () => void respond(true);
+    root.replaceChildren(h("section", { class: "consent-sheet", "aria-label": t("confirmTitle") },
+      h("div", { class: "row" }, cursorMarkSvg("brand-mark cursor-mark"), h("strong", {}, "OpenDive"), h("span", { class: "spacer" }),
+        h("span", { class: `risk risk_${request.risk}` }, riskLabel(request.risk))),
+      h("h2", {}, t("confirmTitle")),
+      h("p", { class: "confirm-summary" }, request.summary),
+      h("p", { class: "confirm-consequences" }, request.consequences),
+      h("details", {}, h("summary", {}, local("Detalles de la acción", "Action details")),
+        h("pre", { class: "confirm-action mono" }, JSON.stringify(request.action, null, 2))),
+      h("div", { class: "row consent-buttons" }, deny, approve), status,
+    ));
+    deny.focus();
+  }
+  await onEvent(envelope => {
+    if (["confirmation_requested", "confirmation_resolved"].includes(envelope.event.type)) void refresh().catch(() => {});
+  });
+  await refresh();
+}
+
 async function initOrb(): Promise<void> {
   document.documentElement.dataset.theme = "dark";
   document.documentElement.dataset.motion = "full";
@@ -3072,6 +3131,7 @@ async function initOrb(): Promise<void> {
     const snap = await snapshotWithRetry();
     lang = snap.settings.execution.language === "es" ? "es" : "en";
     setLang(lang);
+    document.documentElement.dataset.motion = snap.settings.execution.reduceMotion ? "reduce" : "full";
   } catch { /* keep default */ }
   const labels = () => lang === "es"
     ? {
@@ -3079,14 +3139,14 @@ async function initOrb(): Promise<void> {
         pause: "Companion: pausar escucha y acciones",
         resume: "Companion: reanudar escucha",
         error: "No se pudo iniciar la voz continua. Configura un motor ASR en Ajustes → Voz, o pulsa para reintentar.",
-        exit: "Clic derecho: salir del modo Companion",
+        exit: "Clic derecho o Mayús+F10: abrir ajustes",
       }
     : {
         start: "Companion: start listening",
         pause: "Companion: pause listening and actions",
         resume: "Companion: resume listening",
         error: "Could not start continuous voice. Configure an ASR engine in Settings → Voice, or click to retry.",
-        exit: "Right-click: exit Companion mode",
+        exit: "Right-click or Shift+F10: open settings",
       };
   const orb = h("button", {
     class: "orb", id: "orb", type: "button",
@@ -3099,17 +3159,18 @@ async function initOrb(): Promise<void> {
   let taskActive = false;
   let lastError = "";
   function render(): void {
-    const st = lastError ? "error" : taskActive ? "working" : active ? "listening" : "paused";
+    const st = deriveOrbState(active, taskActive, Boolean(lastError));
     orb.dataset.state = st;
-    orb.classList.toggle("paused", !active);
+    const engaged = active || taskActive;
+    orb.classList.toggle("paused", !engaged);
     orb.classList.toggle("error", Boolean(lastError));
-    orb.setAttribute("aria-pressed", String(active));
-    const label = lastError ? labels().error : active ? labels().pause : labels().resume;
-    orb.title = lastError ? label + " · " + labels().exit : label + " · " + labels().exit;
+    orb.setAttribute("aria-pressed", String(engaged));
+    const label = lastError && !engaged ? labels().error : engaged ? labels().pause : labels().start;
+    orb.title = label + " · " + labels().exit;
     orb.setAttribute("aria-label", label);
     if (st !== "listening") orb.style.setProperty("--mic", "0");
     const badge = orb.querySelector(".orb-badge");
-    if (badge) badge.replaceChildren(h("span", { class: active ? "orb-stop-square" : "orb-play" }));
+    if (badge) badge.replaceChildren(h("span", { class: engaged ? "orb-stop-square" : "orb-play" }));
   }
   async function resume(): Promise<void> {
     if (busy) return;
@@ -3135,8 +3196,13 @@ async function initOrb(): Promise<void> {
     busy = false;
     render();
   }
-  orb.onclick = () => { if (active) void pause(); else void resume(); };
-  orb.oncontextmenu = (ev: MouseEvent) => { ev.preventDefault(); void api.companionExit().catch(() => {}); };
+  orb.onclick = () => { if (orbPrimaryAction(active, taskActive) === "stop") void pause(); else void resume(); };
+  const openSettings = () => void api.companionSettings().catch(() => {});
+  orb.oncontextmenu = (ev: MouseEvent) => { ev.preventDefault(); openSettings(); };
+  orb.onkeydown = (ev: KeyboardEvent) => {
+    if (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10")) { ev.preventDefault(); openSettings(); }
+    if (ev.key === "Escape" && (active || taskActive)) { ev.preventDefault(); void pause(); }
+  };
   await onEvent((envelope) => {
     const ev = envelope.event as any;
     if (!ev) return;
@@ -3173,8 +3239,7 @@ async function initOrb(): Promise<void> {
     render();
   });
   render();
-  // Opened fresh: start listening right away; no chat, just the orb.
-  await resume();
+  // A fresh launch stays paused. The first click explicitly starts capture.
 }
 
 // ---------------------------------------------------------------------------

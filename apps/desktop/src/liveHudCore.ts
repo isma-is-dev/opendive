@@ -447,3 +447,12 @@ export function annotationVisibleOnMonitor(
 
 /** Default lifetime of a non-kept annotation before it fades off the overlay. */
 export const ANNOTATION_LIFETIME_MS = 12000;
+
+/** No idle chat or implicit listening. A task always makes the orb a Stop control. */
+export function deriveOrbState(listening: boolean, taskActive: boolean, error: boolean): "working" | "listening" | "error" | "paused" {
+  return taskActive ? "working" : listening ? "listening" : error ? "error" : "paused";
+}
+
+export function orbPrimaryAction(listening: boolean, taskActive: boolean): "start" | "stop" {
+  return listening || taskActive ? "stop" : "start";
+}

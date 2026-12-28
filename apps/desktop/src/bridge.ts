@@ -140,6 +140,8 @@ export const api = {
   companionResume: () => call<void>("companion_resume"),
   companionPause: () => call<void>("companion_pause"),
   companionExit: () => call<void>("companion_exit"),
+  companionSettings: () => call<void>("companion_settings"),
+  onOpenSettings: (handler: () => void) => listen("opendive://open-settings", handler),
   // Windows / system
   toggleOverlay: () => call<WindowMode>("toggle_overlay"),
   setOverlayPinned: (pinned: boolean) => call<WindowMode>("set_overlay_pinned", { pinned }),

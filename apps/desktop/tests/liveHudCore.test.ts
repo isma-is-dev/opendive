@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   clampQuestionPosition,
   cursorTransforms,
+  deriveOrbState,
+  orbPrimaryAction,
   clampStatusDetail,
   deriveStatus,
   initialStatusTracker,
@@ -305,4 +307,14 @@ test("HUD ownership rejects points off-screen and handles negative monitor origi
   assert.equal(shouldHandleCursorEvent(left, true, toLocalPoint(left, 0, 200), false), false);
   assert.equal(isOnMonitor(primary, { x: 20, y: 1080 }), false);
   assert.equal(isOnMonitor(primary, { x: NaN, y: 20 }), false);
+});
+
+test("a fresh companion orb is paused until activated; an active task always offers stop", () => {
+  assert.equal(deriveOrbState(false, false, false), "paused");
+  assert.equal(orbPrimaryAction(false, false), "start");
+  assert.equal(deriveOrbState(true, false, false), "listening");
+  assert.equal(orbPrimaryAction(true, false), "stop");
+  assert.equal(deriveOrbState(false, true, true), "working");
+  assert.equal(orbPrimaryAction(false, true), "stop");
+  assert.equal(deriveOrbState(false, false, true), "error");
 });
