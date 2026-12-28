@@ -41,7 +41,7 @@ jobs:
       - name: Build CLI
         run: cargo build --release -p opendive-cli
       - name: Upload bundles
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: companion-${{ matrix.target }}
           path: |
@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: |
           find target/release apps/desktop/src-tauri/target/release/bundle -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -print0 2>/dev/null | xargs -0 -r sha256sum > SHA256SUMS-${{ matrix.target }}.txt || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: checksums-${{ matrix.target }}
           path: SHA256SUMS-${{ matrix.target }}.txt
