@@ -411,10 +411,11 @@ impl OcrEngine for WindowsOcr {
         {
             let started = Instant::now();
             let frame = frame.clone();
-            let (text, blocks) = tokio::task::spawn_blocking(move || recognize_windows_frame(&frame))
-                .await
-                .map_err(|e| PerceptionError::Backend(format!("Windows OCR task failed: {e}")))?
-                .map_err(PerceptionError::Backend)?;
+            let (text, blocks) =
+                tokio::task::spawn_blocking(move || recognize_windows_frame(&frame))
+                    .await
+                    .map_err(|e| PerceptionError::Backend(format!("Windows OCR task failed: {e}")))?
+                    .map_err(PerceptionError::Backend)?;
             Ok(OcrResult {
                 text,
                 blocks,
