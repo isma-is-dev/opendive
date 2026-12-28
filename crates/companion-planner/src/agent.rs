@@ -1285,7 +1285,9 @@ mod takeover_tests {
         backend.set_user_pointer(Some((100, 100)));
         let executor = Executor::new(
             backend.clone(),
-            Arc::new(PermissionEngine::new(companion_security::PolicyConfig::default())),
+            Arc::new(PermissionEngine::new(
+                companion_security::PolicyConfig::default(),
+            )),
             EmergencyStop::new(),
         );
         let wait = pointer_takeover(&executor);

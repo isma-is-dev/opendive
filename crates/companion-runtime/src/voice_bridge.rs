@@ -7,10 +7,10 @@ use companion_protocol::{
 };
 use companion_security::{match_emergency, normalize_utterance};
 use companion_voice::{
-    start_capture, AsrEngine, CaptureConfig, CaptureHandle, EchoLocalSpeech, EnergyVad, EspeakTts, HexServiceAsr,
-    MacSayTts, OpenAiCompatibleAsr, OpenAiCompatibleTts, PiperTts, Playback, PlaybackOutcome,
-    StreamingTranscriber, TtsEngine, TurnOutcome, VadConfig, VadEvent, VoiceController,
-    WakeWordMatcher, WhisperCliAsr, WindowsSapiTts,
+    start_capture, AsrEngine, CaptureConfig, CaptureHandle, EchoLocalSpeech, EnergyVad, EspeakTts,
+    HexServiceAsr, MacSayTts, OpenAiCompatibleAsr, OpenAiCompatibleTts, PiperTts, Playback,
+    PlaybackOutcome, StreamingTranscriber, TtsEngine, TurnOutcome, VadConfig, VadEvent,
+    VoiceController, WakeWordMatcher, WhisperCliAsr, WindowsSapiTts,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -258,7 +258,9 @@ impl Companion {
             let speech = EchoLocalSpeech::new(settings.asr_base_url.as_deref())
                 .map_err(|e| RuntimeError::Message(e.to_string()))?;
             if !speech.probe().await {
-                return Err("The separately installed local Echo speech server is not reachable".into());
+                return Err(
+                    "The separately installed local Echo speech server is not reachable".into(),
+                );
             }
             return Ok(());
         }

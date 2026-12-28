@@ -398,7 +398,13 @@ impl CompanionConfig {
             if let Some(x) = p.tts_engine {
                 if !matches!(
                     x.as_str(),
-                    "none" | "windows_sapi" | "openai_compatible" | "say" | "espeak" | "piper" | "echo_local"
+                    "none"
+                        | "windows_sapi"
+                        | "openai_compatible"
+                        | "say"
+                        | "espeak"
+                        | "piper"
+                        | "echo_local"
                 ) {
                     return Err(format!("unsupported TTS engine '{x}'"));
                 }
