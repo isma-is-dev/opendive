@@ -128,6 +128,177 @@ impl GroundingEngine for OpenAiCompatibleGrounder {
     }
 }
 
+/// Local-only point grounding for an independently installed Echo Vision 1
+/// llama-server instance. Unlike generic box models, the checkpoint answers on
+/// a 000..999 grid. This returns a one-pixel marker, not a measured element box.
+/// No input injection or automatic click is performed.
+#[derive(Debug, Clone)]
+pub struct EchoVisionGrounder {
+    port: u16,
+    model: String,
+}
+
+impl EchoVisionGrounder {
+    /// The caller explicitly selects a local port and model alias. A literal
+    /// loopback address prevents remote screenshot transmission or DNS lookup.
+    pub fn new(port: u16, model: String) -> Result<Self, PerceptionError> {
+        if port == 0 || model.trim().is_empty() {
+            return Err(PerceptionError::InvalidInput(
+                "local vision requires a nonzero port and model alias".into(),
+            ));
+        }
+        Ok(Self { port, model })
+    }
+}
+
+#[async_trait]
+impl GroundingEngine for EchoVisionGrounder {
+    fn name(&self) -> &str {
+        "echo-vision-local"
+    }
+
+    async fn locate(
+        &self,
+        frame: &ScreenFrame,
+        instruction: &str,
+    ) -> Result<Vec<GroundingBox>, PerceptionError> {
+        let instruction = instruction.trim();
+        if instruction.is_empty() || instruction.len() > 1024 {
+            return Err(PerceptionError::InvalidInput(
+                "grounding instruction must contain 1..1024 bytes".into(),
+            ));
+        }
+        // Keep the frame in memory. PNG is lossless and already supported
+        // by the existing OpenAI-compatible image transport.
+        if frame.width == 0
+            || frame.height == 0
+            || frame.width > 8192
+            || frame.height > 8192
+            || u64::from(frame.width) * u64::from(frame.height) > 16 * 1024 * 1024
+        {
+            return Err(PerceptionError::InvalidInput(
+                "unsupported local vision frame dimensions".into(),
+            ));
+        }
+        let png = encode_png(frame)?;
+        let image = base64::engine::general_purpose::STANDARD.encode(png);
+        let body = json!({
+            "model": self.model,
+            "temperature": 0,
+            "stream": false,
+            "max_tokens": 16,
+            "chat_template_kwargs": { "enable_thinking": false },
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{image}") } },
+                    { "type": "text", "text": format!("Click point for: {instruction}") }
+                ]
+            }]
+        });
+        let response = http_post_json(
+            &format!("http://127.0.0.1:{}/v1/chat/completions", self.port),
+            None,
+            &body,
+        )
+        .await
+        .map_err(|_| PerceptionError::Http("local vision server request failed".into()))?;
+        let text = extract_message_content(&response)
+            .map_err(|_| PerceptionError::Grounding("missing local vision answer".into()))?;
+        let rect = parse_echo_point(&text, frame)?;
+        Ok(vec![GroundingBox {
+            label: instruction.into(),
+            rect,
+            confidence: None,
+        }])
+    }
+}
+
+/// Strict point decoding. Reject prose, multiple points, negatives and values
+/// outside the documented three-digit grid. Never clamp hallucinated output
+/// into a valid click; a malformed prediction is a failed observation.
+fn parse_echo_point(content: &str, frame: &ScreenFrame) -> Result<Rect, PerceptionError> {
+    let invalid = || PerceptionError::Grounding("invalid normalized local vision point".into());
+    let mut parts = content.split_whitespace();
+    let parse = |token: Option<&str>| -> Result<u64, PerceptionError> {
+        let token = token.ok_or_else(invalid)?;
+        if token.len() != 3 || !token.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        token.parse::<u64>().map_err(|_| invalid())
+    };
+    let x = parse(parts.next())?;
+    let y = parse(parts.next())?;
+    if parts.next().is_some() || frame.width == 0 || frame.height == 0 {
+        return Err(invalid());
+    }
+    let project = |value: u64, extent: u32, origin: i32| -> Result<i32, PerceptionError> {
+        let offset = i32::try_from(value * u64::from(extent) / 1000).map_err(|_| invalid())?;
+        origin.checked_add(offset).ok_or_else(invalid)
+    };
+    Ok(Rect::new(
+        project(x, frame.width, frame.origin_x)?,
+        project(y, frame.height, frame.origin_y)?,
+        1,
+        1,
+    ))
+}
+
+/// Ground one explicitly selected PNG file. No screen capture, storage,
+/// provider credentials or OS input are involved. The file is bounded before
+/// decoding and its pixels are sent only to the selected local server.
+pub async fn locate_echo_vision_png(
+    path: &std::path::Path,
+    port: u16,
+    model: String,
+    instruction: &str,
+) -> Result<Vec<GroundingBox>, PerceptionError> {
+    use std::io::{Cursor, Read};
+
+    const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_PIXELS: u64 = 16 * 1024 * 1024;
+    let grounder = EchoVisionGrounder::new(port, model)?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(PerceptionError::InvalidInput("PNG exceeds 16 MiB".into()));
+    }
+    let reader = || image::ImageReader::with_format(Cursor::new(&bytes), image::ImageFormat::Png);
+    let (width, height) = reader()
+        .into_dimensions()
+        .map_err(|_| PerceptionError::InvalidInput("invalid PNG".into()))?;
+    if width == 0
+        || height == 0
+        || width > 8192
+        || height > 8192
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return Err(PerceptionError::InvalidInput(
+            "PNG dimensions exceed local vision limits".into(),
+        ));
+    }
+    let rgba = reader()
+        .decode()
+        .map_err(|_| PerceptionError::InvalidInput("could not decode PNG".into()))?
+        .to_rgba8()
+        .into_raw();
+    let frame = ScreenFrame {
+        width,
+        height,
+        scale_factor: 1.0,
+        monitor_id: None,
+        window_id: None,
+        captured_at_unix_ms: 0,
+        origin_x: 0,
+        origin_y: 0,
+        content_hash: String::new(),
+        rgba,
+    };
+    grounder.locate(&frame, instruction).await
+}
+
 /// Parse the model's textual answer into boxes.
 ///
 /// Accepts a bare JSON array or one wrapped in a ```json fence, clamps every
@@ -655,6 +826,66 @@ mod tests {
             Err(PerceptionError::Grounding(_)) => {}
             other => panic!("expected grounding error, got {other:?}"),
         }
+        handle.abort();
+    }
+
+    #[test]
+    fn echo_point_projects_normalized_grid_and_negative_origins() {
+        let frame = test_support::with_origin(test_support::frame(100, 50), -100, 200);
+        assert_eq!(
+            parse_echo_point("500 500", &frame).unwrap(),
+            Rect::new(-50, 225, 1, 1)
+        );
+        assert_eq!(
+            parse_echo_point("000 999", &frame).unwrap(),
+            Rect::new(-100, 249, 1, 1)
+        );
+    }
+
+    #[test]
+    fn echo_point_rejects_malformed_or_ambiguous_answers() {
+        let frame = test_support::frame(100, 50);
+        for bad in [
+            "1000 500",
+            "-01 500",
+            "50 500",
+            "123",
+            "123 456 789",
+            "click 123 456",
+            "",
+        ] {
+            assert!(parse_echo_point(bad, &frame).is_err(), "{bad}");
+        }
+        assert!(EchoVisionGrounder::new(0, "test".into()).is_err());
+    }
+
+    #[tokio::test]
+    async fn echo_adapter_uses_local_server_and_point_protocol() {
+        async fn handler(Json(body): Json<Value>) -> Json<Value> {
+            assert_eq!(body["model"], "echo-vision-1");
+            assert_eq!(
+                body["messages"][0]["content"][1]["text"],
+                "Click point for: Save"
+            );
+            assert!(body["messages"][0]["content"][0]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,"));
+            Json(json!({ "choices": [{ "message": { "content": "500 250" } }] }))
+        }
+        let app = Router::new().route("/v1/chat/completions", post(handler));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let grounder = EchoVisionGrounder::new(port, "echo-vision-1".into()).unwrap();
+        let boxes = grounder
+            .locate(&test_support::frame(100, 40), "Save")
+            .await
+            .unwrap();
+        assert_eq!(boxes[0].rect, Rect::new(50, 10, 1, 1));
+        assert_eq!(boxes[0].confidence, None);
         handle.abort();
     }
 
