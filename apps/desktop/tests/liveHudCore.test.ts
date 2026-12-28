@@ -283,3 +283,26 @@ test("annotations render on the monitor that contains them, or primary when unpa
   const large = { id: "c", shape: "box", points: [{ x: -20, y: 100 }, { x: 2010, y: 300 }] };
   assert.equal(annotationVisibleOnMonitor(primary, large), true);
 });
+
+test("adjacent monitors never both own a cursor or question at their seam", () => {
+  for (const x of [1919, 1920, 1921]) {
+    const point = { x, y: 200 };
+    const owners = [primary, secondaryScaled].filter(monitor =>
+      shouldHandleCursorEvent(monitor, true, toLocalPoint(monitor, x, 200), false),
+    );
+    assert.equal(owners.length, 1);
+    assert.equal(owners[0].id, x < 1920 ? primary.id : secondaryScaled.id);
+    const questionOwners = [primary, secondaryScaled].filter(monitor =>
+      resolveQuestionAnchor(monitor, point, false, null) !== null,
+    );
+    assert.deepEqual(questionOwners.map(monitor => monitor.id), owners.map(monitor => monitor.id));
+  }
+});
+
+test("HUD ownership rejects points off-screen and handles negative monitor origins", () => {
+  const left = { ...secondaryScaled, x: -2560 };
+  assert.equal(shouldHandleCursorEvent(left, true, toLocalPoint(left, -1, 200), false), true);
+  assert.equal(shouldHandleCursorEvent(left, true, toLocalPoint(left, 0, 200), false), false);
+  assert.equal(isOnMonitor(primary, { x: 20, y: 1080 }), false);
+  assert.equal(isOnMonitor(primary, { x: NaN, y: 20 }), false);
+});

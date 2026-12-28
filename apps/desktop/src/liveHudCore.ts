@@ -38,13 +38,14 @@ export function monitorCssSize(monitor: HudMonitor): { width: number; height: nu
   return { width: monitor.width / scale, height: monitor.height / scale };
 }
 
-export function isOnMonitor(monitor: HudMonitor, point: HudPoint, margin = 40): boolean {
+/** Half-open bounds ensure a point on a shared edge belongs to one monitor. */
+export function isOnMonitor(monitor: HudMonitor, point: HudPoint, margin = 0): boolean {
   const { width, height } = monitorCssSize(monitor);
   return (
     point.x >= -margin &&
     point.y >= -margin &&
-    point.x <= width + margin &&
-    point.y <= height + margin
+    point.x < width + margin &&
+    point.y < height + margin
   );
 }
 
