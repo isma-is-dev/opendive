@@ -233,8 +233,8 @@ fn parse_echo_point(content: &str, frame: &ScreenFrame) -> Result<Rect, Percepti
         return Err(invalid());
     }
     let project = |value: u64, extent: u32, origin: i32| -> Result<i32, PerceptionError> {
-        let offset = i32::try_from((2 * value + 1) * u64::from(extent) / 2000)
-            .map_err(|_| invalid())?;
+        let offset =
+            i32::try_from((2 * value + 1) * u64::from(extent) / 2000).map_err(|_| invalid())?;
         origin.checked_add(offset).ok_or_else(invalid)
     };
     Ok(Rect::new(
@@ -277,9 +277,8 @@ pub async fn locate_echo_vision_png_bytes(
     if bytes.len() > MAX_FILE_BYTES {
         return Err(PerceptionError::InvalidInput("PNG exceeds 16 MiB".into()));
     }
-    let reader = || {
-        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png)
-    };
+    let reader =
+        || image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
     let (width, height) = reader()
         .into_dimensions()
         .map_err(|_| PerceptionError::InvalidInput("invalid PNG".into()))?;
