@@ -43,6 +43,7 @@ struct AppState {
     last_cursor: Mutex<Option<serde_json::Value>>,
     last_question: Mutex<Option<serde_json::Value>>,
     minimal_mode: AtomicBool,
+    stop_hotkey_registered: AtomicBool,
     shutting_down: AtomicBool,
 }
 
@@ -77,6 +78,7 @@ struct AppSnapshot {
     version: String,
     hotkey_registered: bool,
     hotkey_error: Option<String>,
+    stop_hotkey_registered: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,7 +198,14 @@ fn toggle_overlay_window(app: &AppHandle) -> WindowMode {
     overlay_mode(app)
 }
 
+const GLOBAL_STOP_HOTKEY: &str = "Ctrl+Alt+Escape";
+
 fn register_hotkey(app: &AppHandle, hotkey: &str) -> (bool, Option<String>) {
+    if let (Ok(requested), Ok(stop)) = (hotkey.parse::<Shortcut>(), GLOBAL_STOP_HOTKEY.parse::<Shortcut>()) {
+        if requested.id() == stop.id() {
+            return (false, Some("Ctrl+Alt+Escape is reserved for emergency stop".into()));
+        }
+    }
     let state = app.state::<AppState>();
     let old = {
         state
@@ -411,6 +420,7 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         version: companion_runtime::VERSION.to_string(),
         hotkey_registered,
         hotkey_error,
+        stop_hotkey_registered: app.state::<AppState>().stop_hotkey_registered.load(Ordering::SeqCst),
     }
 }
 
@@ -1266,6 +1276,8 @@ async fn companion_enter(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn companion_resume(state: State<'_, AppState>) -> Result<(), String> {
     let language = state.companion.config().voice.language;
+    // The user explicitly clicked Start; a stopped session never resumes itself.
+    state.companion.clear_emergency();
     state.companion.voice_set_live_commands(true).await;
     if let Err(err) = state
         .companion
@@ -1510,8 +1522,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    if GLOBAL_STOP_HOTKEY.parse::<Shortcut>().is_ok_and(|stop| stop.id() == shortcut.id()) {
+                        if let Some(state) = app.try_state::<AppState>() {
+                            state.companion.emergency_stop();
+                        }
+                    } else {
                         let _ = toggle_overlay_window(app);
                     }
                 })
@@ -1539,10 +1558,18 @@ pub fn run() {
                 last_cursor: Mutex::new(None),
                 last_question: Mutex::new(None),
                 minimal_mode: AtomicBool::new(true),
+                stop_hotkey_registered: AtomicBool::new(false),
                 shutting_down: AtomicBool::new(false),
             };
             app.manage(state);
             let handle = app.handle().clone();
+            if let Ok(stop) = GLOBAL_STOP_HOTKEY.parse::<Shortcut>() {
+                let registered = handle.global_shortcut().register(stop).is_ok();
+                handle.state::<AppState>().stop_hotkey_registered.store(registered, Ordering::SeqCst);
+                if !registered {
+                    tracing::warn!("global emergency shortcut unavailable; tray and orb Stop remain available");
+                }
+            }
             let (registered, error) = register_hotkey(&handle, &initial_hotkey);
             {
                 let st = handle.state::<AppState>();
@@ -1864,6 +1891,13 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn global_stop_shortcut_is_distinct_from_the_overlay_default() {
+        let stop = super::GLOBAL_STOP_HOTKEY.parse::<tauri_plugin_global_shortcut::Shortcut>().unwrap();
+        let overlay = companion_runtime::DEFAULT_HOTKEY.parse::<tauri_plugin_global_shortcut::Shortcut>().unwrap();
+        assert_ne!(stop.id(), overlay.id());
+    }
+
     #[test]
     fn orb_is_centered_above_desktop_with_scaled_negative_monitor_origin() {
         assert_eq!(super::orb_position(0, 0, 1920, 1.0), (924, 6));

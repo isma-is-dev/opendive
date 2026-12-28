@@ -3161,12 +3161,14 @@ async function initOrb(): Promise<void> {
   document.body.classList.add("orb-body");
   let lang: "en" | "es" = "en";
   let muted = false;
+  let globalStop = false;
   try {
     const snap = await snapshotWithRetry();
     lang = snap.settings.execution.language === "es" ? "es" : "en";
     setLang(lang);
     document.documentElement.dataset.motion = snap.settings.execution.reduceMotion ? "reduce" : "full";
     muted = Boolean(snap.voice.muted);
+    globalStop = Boolean(snap.stopHotkeyRegistered);
   } catch { /* keep default */ }
   const labels = () => lang === "es"
     ? {
@@ -3202,7 +3204,7 @@ async function initOrb(): Promise<void> {
     orb.setAttribute("aria-pressed", String(engaged));
     const label = lastError && !engaged ? labels().error : engaged ? labels().pause : labels().start;
     const muteHint = muted ? (lang === "es" ? " · Voz silenciada" : " · Voice output muted") : "";
-    orb.title = label + muteHint + " · " + labels().exit;
+    orb.title = label + muteHint + " · " + labels().exit + (globalStop ? " · Ctrl+Alt+Esc" : "");
     orb.setAttribute("aria-label", label + muteHint);
     if (st !== "listening") orb.style.setProperty("--mic", "0");
     const badge = orb.querySelector(".orb-badge");

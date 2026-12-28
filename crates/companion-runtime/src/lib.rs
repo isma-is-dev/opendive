@@ -1800,6 +1800,10 @@ impl Companion {
                     this.broker.pending.lock().await.clear();
                     this.cancel_all_chat_generations().await;
                     this.cancel_speaking().await;
+                    this.voice_set_live_commands(false).await;
+                    let _ = this.voice_stop().await;
+                    let _ = this.dictation_cancel().await;
+                    let _ = this.stop_guide().await;
                     this.events.publish(CompanionEvent::EmergencyStop {
                         active: true,
                         reason,
