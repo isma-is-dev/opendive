@@ -3,6 +3,7 @@ name = "opendive-desktop"
 description = "OpenDive desktop app"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.89"
 license = "MIT"
 authors = ["Ismael Martín García and OpenDive contributors"]
 

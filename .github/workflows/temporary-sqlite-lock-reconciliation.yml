@@ -1,0 +1,33 @@
+name: Temporary SQLite lock reconciliation
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    if: github.event.pull_request.head.ref == 'fix/sqlite-security-platform-ci' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve patched SQLite and platform dependencies
+        run: |
+          cargo update --manifest-path Cargo.toml -p rusqlite --precise 0.41.0
+          cargo update --manifest-path apps/desktop/src-tauri/Cargo.toml -p rusqlite --precise 0.41.0
+          cargo tree --locked -i libsqlite3-sys
+          cargo tree --locked --manifest-path apps/desktop/src-tauri/Cargo.toml -i libsqlite3-sys
+      - name: Report only generated lockfile diffs
+        run: |
+          echo 'LOCK_DIFF_BEGIN'
+          git -c color.ui=never diff --no-ext-diff --no-color -- Cargo.lock apps/desktop/src-tauri/Cargo.lock
+          echo 'LOCK_DIFF_END'
+      - name: Report declared dependency Rust minima
+        run: |
+          for manifest in Cargo.toml apps/desktop/src-tauri/Cargo.toml; do
+            echo "Manifest: $manifest"
+            cargo metadata --format-version 1 --locked --manifest-path "$manifest" | python3 -c 'import json,sys; p=json.load(sys.stdin)["packages"]; versions=[(tuple(map(int,x["rust_version"].split("."))),x["name"]) for x in p if x.get("rust_version")]; print(sorted(versions,reverse=True)[:12])'
+          done
