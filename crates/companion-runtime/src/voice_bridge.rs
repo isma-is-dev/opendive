@@ -331,7 +331,8 @@ impl Companion {
 
     /// The orb enables Live routing only after this explicit activation succeeds.
     pub async fn voice_start_companion(&self, language: Option<String>) -> RuntimeResult<()> {
-        self.voice_start_inner(VoiceMode::HandsFree, language, true).await
+        self.voice_start_inner(VoiceMode::HandsFree, language, true)
+            .await
     }
 
     async fn voice_start_inner(
@@ -1239,14 +1240,17 @@ mod tests {
         let arrived = Arc::new(Notify::new());
         let host = {
             let arrived = arrived.clone();
-            Router::new().route("/", get(move || {
-                let arrived = arrived.clone();
-                async move {
-                    arrived.notify_one();
-                    std::future::pending::<()>().await;
-                    "ok"
-                }
-            }))
+            Router::new().route(
+                "/",
+                get(move || {
+                    let arrived = arrived.clone();
+                    async move {
+                        arrived.notify_one();
+                        std::future::pending::<()>().await;
+                        "ok"
+                    }
+                }),
+            )
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         {
