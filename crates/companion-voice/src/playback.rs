@@ -148,8 +148,11 @@ impl Playback for RodioPlayback {
                 let stream = rodio::DeviceSinkBuilder::open_default_sink()
                     .map_err(|e| VoiceError::Audio(format!("no output device: {e}")))?;
                 let sink = rodio::Player::connect_new(stream.mixer());
-                let source =
-                    rodio::buffer::SamplesBuffer::new(rodio::ChannelCount::MIN, sample_rate, clip.pcm);
+                let source = rodio::buffer::SamplesBuffer::new(
+                    rodio::ChannelCount::MIN,
+                    sample_rate,
+                    clip.pcm,
+                );
                 sink.append(source);
                 loop {
                     if cancel.is_cancelled() {
