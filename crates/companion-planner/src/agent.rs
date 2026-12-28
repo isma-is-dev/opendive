@@ -914,7 +914,12 @@ impl AgentPlanner {
             let request = ChatRequest {
                 model: self.model.clone(),
                 turns: request_turns,
-                tools: tool_specs(),
+                tools: tool_specs()
+                    .into_iter()
+                    .filter(|tool| {
+                        tool.name != "locate_visual" || self.executor.visual_locator_enabled()
+                    })
+                    .collect(),
                 temperature: self.config.temperature,
                 max_tokens: self.config.max_tokens,
                 stream: true,

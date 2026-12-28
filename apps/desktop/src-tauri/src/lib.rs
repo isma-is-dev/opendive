@@ -697,6 +697,23 @@ async fn locate_local_vision(
 }
 
 #[tauri::command]
+fn configure_local_visual_locator(
+    state: State<'_, AppState>,
+    port: Option<u16>,
+    model: String,
+) -> Result<bool, String> {
+    state
+        .companion
+        .configure_local_visual_locator(port, model)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+fn local_visual_locator_enabled(state: State<'_, AppState>) -> bool {
+    state.companion.local_visual_locator_enabled()
+}
+
+#[tauri::command]
 async fn stop_guide(state: State<'_, AppState>) -> Result<(), String> {
     state.companion.stop_guide().await.map_err(err_str)
 }
@@ -1786,6 +1803,8 @@ pub fn run() {
             cancel_live,
             start_guide,
             locate_local_vision,
+            configure_local_visual_locator,
+            local_visual_locator_enabled,
             stop_guide,
             advance_guide,
             hex_status,

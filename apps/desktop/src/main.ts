@@ -1462,6 +1462,23 @@ function renderLocalVisionPanel(): HTMLElement {
     image.removeAttribute("src");
     result.textContent = "";
   });
+  let liveEnabled = false;
+  const liveToggle = h("button", { class: "btn btn-sm", disabled: true, "aria-pressed": "false" }) as HTMLButtonElement;
+  const updateLiveToggle = () => {
+    liveToggle.textContent = liveEnabled ? local("Desactivar guía visual en vivo", "Disable live visual guidance") : local("Activar guía visual en vivo", "Enable live visual guidance");
+    liveToggle.setAttribute("aria-pressed", String(liveEnabled));
+    liveToggle.disabled = false;
+  };
+  void api.localVisualLocatorEnabled().then(value => { liveEnabled = value; updateLiveToggle(); }).catch(() => { liveToggle.textContent = local("No disponible", "Unavailable"); });
+  liveToggle.onclick = async () => {
+    const endpoint = Number(port.value);
+    const alias = model.value.trim();
+    if (!liveEnabled && (!alias || !Number.isInteger(endpoint) || endpoint < 1 || endpoint > 65535)) return;
+    liveToggle.disabled = true;
+    try { liveEnabled = await api.configureLocalVisualLocator(liveEnabled ? null : endpoint, alias); }
+    catch (err) { result.textContent = errorMessage(err); }
+    finally { updateLiveToggle(); }
+  };
   return h("div", { class: "panel" },
     h("div", { class: "panel-head" }, h("h3", {}, local("Visión local", "Local vision")), h("span", { class: "badge" }, "127.0.0.1")),
     h("p", { class: "hint" }, local(
@@ -1471,6 +1488,9 @@ function renderLocalVisionPanel(): HTMLElement {
     field(local("Elemento a localizar", "Element to locate"), target),
     h("div", { class: "form-grid" }, field(local("Puerto local", "Local port"), port), field(local("Alias del modelo", "Model alias"), model)),
     h("div", { class: "row" }, submit, result), preview,
+    h("hr", { class: "divider" }),
+    h("p", { class: "hint" }, local("Opcional. Durante esta sesión, permite al agente marcar un elemento visible si se lo pides. Captura solo al utilizar la herramienta y envía la imagen al servidor local; nunca hace clic a partir de esa predicción.", "Optional. For this session, lets the agent highlight a visible element when asked. Captures only when that tool runs and sends the image to the local server; never clicks from this prediction.")),
+    h("div", { class: "row" }, liveToggle),
   );
 }
 

@@ -92,6 +92,8 @@ export const api = {
   startGuide: (instruction: string) => call<GuideStartResult>("start_guide", { instruction }),
   locateLocalVision: (png: number[], port: number, model: string, instruction: string) =>
     call<{ label: string; rect: { x: number; y: number; width: number; height: number } }[]>("locate_local_vision", { png, port, model, instruction }),
+  configureLocalVisualLocator: (port: number | null, model: string) => call<boolean>("configure_local_visual_locator", { port, model }),
+  localVisualLocatorEnabled: () => call<boolean>("local_visual_locator_enabled"),
   stopGuide: () => call<void>("stop_guide"),
   advanceGuide: () => call<boolean>("advance_guide"),
   // Voice

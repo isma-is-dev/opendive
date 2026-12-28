@@ -144,6 +144,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         "Read text visible on the primary monitor, a monitor, a window or a region of the screen.",
         json!({ "type": "object", "properties": { "monitor": { "type": "integer" }, "window_id": { "type": "integer" }, "region": { "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "width": { "type": "integer" }, "height": { "type": "integer" } }, "required": ["x", "y", "width", "height"] } }, "additionalProperties": false }),
     );
+    add("locate_visual", "Highlight an estimated visual element for the user with an explicitly enabled local vision model. Use only if accessibility and OCR are insufficient; this is read-only guidance, never a click.", json!({ "type": "object", "properties": { "target": { "type": "string" } }, "required": ["target"], "additionalProperties": false }));
     add("click", "Click at physical screen pixel coordinates. Last resort: prefer semantic element tools. Only click coordinates taken from a fresh observation.", json!({ "type": "object", "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "button": { "type": "string", "enum": ["left", "right", "middle"] }, "count": { "type": "integer", "minimum": 1, "maximum": 3 } }, "required": ["x", "y"], "additionalProperties": false }));
     add(
         "move_pointer",
@@ -646,6 +647,9 @@ pub fn parse_tool_call(name: &str, args: &Value) -> ToolCallOutcome {
                 region,
             }))
         }
+        "locate_visual" => Ok(ToolCallOutcome::Action(Action::LocateVisual {
+            target: get_str(&object, "target")?.to_string(),
+        })),
         "click" => {
             let button = match opt_str(&object, "button").as_deref() {
                 None | Some("left") => MouseButton::Left,
