@@ -1253,8 +1253,8 @@ async fn ensure_orb_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 }
 
 async fn pause_companion(companion: &Arc<Companion>) {
-    companion.voice_set_live_commands(false).await;
     let _ = companion.voice_stop().await;
+    companion.voice_set_live_commands(false).await;
     let _ = companion.cancel_live().await;
     let _ = companion.stop_guide().await;
     let _ = companion.dictation_cancel().await;
@@ -1307,16 +1307,11 @@ async fn companion_resume(state: State<'_, AppState>) -> Result<(), String> {
     let language = state.companion.config().voice.language;
     // The user explicitly clicked Start; a stopped session never resumes itself.
     state.companion.clear_emergency();
-    state.companion.voice_set_live_commands(true).await;
-    if let Err(err) = state
+    state
         .companion
-        .voice_start(VoiceMode::HandsFree, Some(language))
+        .voice_start_companion(Some(language))
         .await
-    {
-        state.companion.voice_set_live_commands(false).await;
-        return Err(err_str(err));
-    }
-    Ok(())
+        .map_err(err_str)
 }
 
 #[tauri::command]

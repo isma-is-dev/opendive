@@ -62,6 +62,7 @@ pub(crate) struct VoiceRuntime {
     pub tts: Option<Arc<dyn TtsEngine>>,
     pub playback: Arc<dyn Playback>,
     pub capture: Option<CaptureHandle>,
+    start_gate: CancellationToken,
     pub cancel: Option<CancellationToken>,
     pub gate: Arc<AtomicBool>,
     pub speaking: bool,
@@ -86,6 +87,7 @@ impl Default for VoiceRuntime {
             tts: None,
             playback: Arc::new(companion_voice::RodioPlayback::new()),
             capture: None,
+            start_gate: CancellationToken::new(),
             cancel: None,
             gate: Arc::new(AtomicBool::new(false)),
             speaking: false,
@@ -324,10 +326,31 @@ impl Companion {
         mode: VoiceMode,
         language: Option<String>,
     ) -> RuntimeResult<()> {
+        self.voice_start_inner(mode, language, false).await
+    }
+
+    /// The orb enables Live routing only after this explicit activation succeeds.
+    pub async fn voice_start_companion(&self, language: Option<String>) -> RuntimeResult<()> {
+        self.voice_start_inner(VoiceMode::HandsFree, language, true).await
+    }
+
+    async fn voice_start_inner(
+        &self,
+        mode: VoiceMode,
+        language: Option<String>,
+        enable_live_commands: bool,
+    ) -> RuntimeResult<()> {
+        // Register the new generation before any provider discovery/probe awaits.
+        // Another Start replaces it; Stop cancels it, even with no microphone open.
+        let start = self.reset_voice_capture(true).await;
         let config = self.config();
         let offline = config.execution.profile == companion_protocol::ExecutionProfile::Offline;
         let mut voice_settings = config.voice.clone();
-        self.prepare_voice_asr(&mut voice_settings).await?;
+        tokio::select! {
+            biased;
+            _ = start.cancelled() => return Err("voice start cancelled".into()),
+            result = self.prepare_voice_asr(&mut voice_settings) => result?,
+        }
         let asr = match build_asr(&voice_settings, offline) {
             Ok(asr) => asr,
             Err(err) => {
@@ -341,21 +364,34 @@ impl Companion {
         } else {
             None
         };
-        self.voice_stop().await.ok();
+        let companion_arc = self.self_arc().ok_or_else(|| {
+            RuntimeError::Message("voice mode requires the runtime to be held in an Arc".into())
+        })?;
         let (tx, rx) = mpsc::channel::<Vec<f32>>(64);
         let cancel = CancellationToken::new();
-        let capture = start_capture(
-            CaptureConfig {
-                device_name: config.voice.microphone.clone(),
-                target_sample_rate: 16000,
-            },
-            tx,
-            cancel.clone(),
-        )
-        .map_err(|e| RuntimeError::Message(format!("microphone error: {e}")))?;
         let gate = Arc::new(AtomicBool::new(mode == VoiceMode::HandsFree));
         {
+            // Validate and install under the same lock used by Stop. No ASR
+            // stream is launched for a stale generation or an emergency.
             let mut v = self.voice.lock().await;
+            if start.is_cancelled() || self.emergency.is_triggered() {
+                return Err("voice start cancelled".into());
+            }
+            let capture = start_capture(
+                CaptureConfig {
+                    device_name: config.voice.microphone.clone(),
+                    target_sample_rate: 16000,
+                },
+                tx,
+                cancel.clone(),
+            )
+            .map_err(|e| RuntimeError::Message(format!("microphone error: {e}")))?;
+            if self.emergency.is_triggered() {
+                cancel.cancel();
+                drop(v);
+                let _ = tokio::task::spawn_blocking(move || capture.stop()).await;
+                return Err("voice start cancelled".into());
+            }
             v.asr = Some(asr);
             v.tts = tts;
             v.mode = Some(mode);
@@ -366,6 +402,13 @@ impl Companion {
             v.gate = gate.clone();
             v.wake = wake;
             v.partial.clear();
+            if enable_live_commands {
+                v.live_commands = true;
+            }
+            self.events.publish_voice(VoiceEvent::StateChanged {
+                state: VoiceState::Listening,
+                mode,
+            });
         }
         if let Some(lang) = language {
             if !lang.trim().is_empty() {
@@ -375,14 +418,6 @@ impl Companion {
                 let _ = cfg.save(&self.config_path);
             }
         }
-        self.events.publish_voice(VoiceEvent::StateChanged {
-            state: VoiceState::Listening,
-            mode,
-        });
-        // The capture loop calls back into the runtime on final transcripts.
-        let companion_arc = self.self_arc().ok_or_else(|| {
-            RuntimeError::Message("voice mode requires the runtime to be held in an Arc".into())
-        })?;
         let events = self.events.clone();
         let emergency = self.emergency.clone();
         tokio::spawn(async move {
@@ -401,9 +436,15 @@ impl Companion {
         Ok(())
     }
 
-    pub async fn voice_stop(&self) -> RuntimeResult<()> {
-        let (handle, mode) = {
+    /// Cancel any active or pending capture. A fresh explicit Start gets a
+    /// separate token; an older asynchronous provider response cannot revive it.
+    async fn reset_voice_capture(&self, start_new: bool) -> CancellationToken {
+        let (handle, start) = {
             let mut v = self.voice.lock().await;
+            v.start_gate.cancel();
+            if start_new {
+                v.start_gate = CancellationToken::new();
+            }
             v.active = false;
             if let Some(cancel) = v.cancel.take() {
                 cancel.cancel();
@@ -414,17 +455,22 @@ impl Companion {
             v.speaking = false;
             v.gate.store(false, Ordering::SeqCst);
             v.state = VoiceState::Idle;
-            let handle = v.capture.take();
-            let mode = v.mode.unwrap_or(VoiceMode::PushToTalk);
-            (handle, mode)
+            // Publish under the lock so an older asynchronous Stop cannot
+            // announce Idle after a newer Start has installed Listening.
+            self.events.publish_voice(VoiceEvent::StateChanged {
+                state: VoiceState::Idle,
+                mode: v.mode.unwrap_or(VoiceMode::PushToTalk),
+            });
+            (v.capture.take(), v.start_gate.clone())
         };
         if let Some(handle) = handle {
             let _ = tokio::task::spawn_blocking(move || handle.stop()).await;
         }
-        self.events.publish_voice(VoiceEvent::StateChanged {
-            state: VoiceState::Idle,
-            mode,
-        });
+        start
+    }
+
+    pub async fn voice_stop(&self) -> RuntimeResult<()> {
+        let _ = self.reset_voice_capture(false).await;
         Ok(())
     }
 
@@ -1177,6 +1223,58 @@ mod tests {
         companion.process_voice_transcript("unmute").await.unwrap();
         assert!(!companion.voice_output_muted().await);
         assert!(!companion.voice.lock().await.active);
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_pending_asr_probe_and_a_new_start_has_its_own_generation() {
+        use axum::{routing::get, Router};
+        use tokio::sync::Notify;
+
+        let dir = tempfile::tempdir().unwrap();
+        let companion = Companion::open_with_backend(
+            Some(dir.path().to_path_buf()),
+            Some(Arc::new(MockPlatform::new())),
+        )
+        .unwrap();
+        let arrived = Arc::new(Notify::new());
+        let host = {
+            let arrived = arrived.clone();
+            Router::new().route("/", get(move || {
+                let arrived = arrived.clone();
+                async move {
+                    arrived.notify_one();
+                    std::future::pending::<()>().await;
+                    "ok"
+                }
+            }))
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        {
+            let mut config = companion.config.write().unwrap();
+            config.voice.asr_engine = "echo_local".into();
+            config.voice.asr_base_url = Some(format!("http://{}", listener.local_addr().unwrap()));
+        }
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, host).await;
+        });
+        for _ in 0..2 {
+            let runtime = companion.clone();
+            let pending = tokio::spawn(async move { runtime.voice_start_companion(None).await });
+            tokio::time::timeout(Duration::from_secs(2), arrived.notified())
+                .await
+                .expect("fresh explicit start should reach the local ASR probe");
+            companion.voice_stop().await.unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(1), pending)
+                .await
+                .expect("Stop must not wait for the provider")
+                .unwrap();
+            assert!(result.unwrap_err().to_string().contains("cancelled"));
+            let voice = companion.voice.lock().await;
+            assert!(!voice.active);
+            assert!(voice.capture.is_none());
+            assert!(!voice.live_commands);
+        }
+        server.abort();
     }
 
     #[tokio::test]

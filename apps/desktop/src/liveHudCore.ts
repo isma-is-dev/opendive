@@ -459,7 +459,7 @@ export function isOrbVoiceActive(phase: string): boolean {
 export function deriveOrbState(listening: boolean, taskActive: boolean, error: boolean, phase = ""): OrbState {
   if (taskActive) return "working";
   if (!listening) return error ? "error" : "paused";
-  if (phase === "transcribing" || phase === "thinking") return "thinking";
+  if (phase === "connecting" || phase === "transcribing" || phase === "thinking") return "thinking";
   if (phase === "speaking") return "speaking";
   return "listening";
 }

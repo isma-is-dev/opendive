@@ -326,6 +326,7 @@ test("orb distinguishes recognition, reasoning and speaking without weakening St
     assert.equal(orbPrimaryAction(true, false), "stop");
     assert.equal(deriveOrbState(true, true, true, phase), "working");
   }
+  assert.equal(deriveOrbState(true, false, false, "connecting"), "thinking");
   assert.equal(deriveOrbState(true, false, false, "capturing"), "listening");
   assert.equal(deriveOrbState(true, false, false, "transcribing"), "thinking");
   assert.equal(deriveOrbState(true, false, false, "thinking"), "thinking");

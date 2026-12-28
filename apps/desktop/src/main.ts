@@ -2719,7 +2719,7 @@ async function initLiveHud(): Promise<void> {
   function clearTimers(): void {
     if (showTimer !== null) { window.clearTimeout(showTimer); showTimer = null; }
     if (rippleTimer !== null) { window.clearTimeout(rippleTimer); rippleTimer = null; }
-    canvas.querySelectorAll(".hud-ripple").forEach(el => el.remove());
+    canvas.querySelectorAll(".hud-ripple").forEach((el: Element) => el.remove());
     clearTrail();
   }
   function hideQuestion(): void {
@@ -3189,6 +3189,9 @@ async function initOrb(): Promise<void> {
     ? {
         start: "Companion: empezar a escuchar",
         pause: "Companion: pausar escucha y acciones",
+        starting: "Preparando escucha",
+        stopping: "Deteniendo",
+        stopError: "No se pudo confirmar la parada. Pulsa de nuevo o usa Ctrl+Alt+Esc.",
         listening: "Escuchando",
         thinking: "Pensando",
         speaking: "Hablando",
@@ -3199,6 +3202,9 @@ async function initOrb(): Promise<void> {
     : {
         start: "Companion: start listening",
         pause: "Companion: pause listening and actions",
+        starting: "Preparing to listen",
+        stopping: "Stopping",
+        stopError: "Could not confirm Stop. Click again or use Ctrl+Alt+Esc.",
         listening: "Listening",
         thinking: "Thinking",
         speaking: "Speaking",
@@ -3213,20 +3219,23 @@ async function initOrb(): Promise<void> {
   $("#app")!.replaceChildren(orb);
 
   let active = false;
-  let busy = false;
+  let starting = false;
+  let stopping = false;
+  let operation = 0;
+  let stopUncertain = false;
   let phase = "idle";
   let lastEngaged: boolean | null = null;
   let taskActive = false;
   let lastError = "";
   function render(): void {
-    const st = deriveOrbState(active, taskActive, Boolean(lastError), phase);
+    const st = deriveOrbState(active || starting || stopping, taskActive, Boolean(lastError), starting || stopping ? "connecting" : phase);
     orb.dataset.state = st;
-    const engaged = active || taskActive;
+    const engaged = active || taskActive || starting || stopping;
     orb.classList.toggle("paused", !engaged);
     orb.classList.toggle("error", Boolean(lastError));
     orb.setAttribute("aria-pressed", String(engaged));
     const L = labels();
-    const label = st === "error" ? L.error : st === "paused" ? L.start : L[st] + " · " + L.pause;
+    const label = stopUncertain ? L.stopError : stopping ? L.stopping : starting && !taskActive ? L.starting + " · " + L.pause : st === "error" ? L.error : st === "paused" ? L.start : L[st] + " · " + L.pause;
     const muteHint = muted ? (lang === "es" ? " · Voz silenciada" : " · Voice output muted") : "";
     orb.title = label + muteHint + " · " + labels().exit + (globalStop ? " · Ctrl+Alt+Esc" : "");
     orb.setAttribute("aria-label", label + muteHint);
@@ -3236,38 +3245,60 @@ async function initOrb(): Promise<void> {
     lastEngaged = engaged;
   }
   async function resume(): Promise<void> {
-    if (busy) return;
-    busy = true;
+    if (starting || stopping) return;
+    const attempt = ++operation;
+    starting = true;
+    stopUncertain = false;
+    lastError = "";
+    render();
     try {
       await api.companionResume();
+      if (attempt !== operation) return;
       active = true;
       if (!isOrbVoiceActive(phase)) phase = "listening";
       lastError = "";
     } catch (err) {
+      if (attempt !== operation) return;
       active = false;
       phase = "idle";
       lastError = errorMessage(err);
     } finally {
-      busy = false;
-      render();
+      if (attempt === operation) {
+        starting = false;
+        render();
+      }
     }
   }
   async function pause(): Promise<void> {
-    if (busy) return;
-    busy = true;
-    try { await api.companionPause(); } catch { /* ignore */ }
+    if (stopping) return;
+    const attempt = ++operation;
+    starting = false;
+    stopping = true;
+    stopUncertain = false;
     active = false;
     taskActive = false;
     phase = "idle";
-    busy = false;
     render();
+    try { await api.companionPause(); } catch {
+      if (attempt === operation) {
+        // Do not claim a paused microphone if IPC could not confirm Stop.
+        active = true;
+        stopUncertain = true;
+      }
+    }
+    finally {
+      if (attempt === operation) {
+        stopping = false;
+        render();
+      }
+    }
   }
-  orb.onclick = () => { if (orbPrimaryAction(active, taskActive) === "stop") void pause(); else void resume(); };
+  orb.onclick = () => { if (orbPrimaryAction(active || starting || stopping, taskActive) === "stop") void pause(); else void resume(); };
   const openSettings = () => void api.companionSettings().catch(() => {});
   orb.oncontextmenu = (ev: MouseEvent) => { ev.preventDefault(); openSettings(); };
   orb.onkeydown = (ev: KeyboardEvent) => {
     if (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10")) { ev.preventDefault(); openSettings(); }
-    if (ev.key === "Escape" && (active || taskActive)) { ev.preventDefault(); void pause(); }
+    if (ev.key === "Escape" && (active || taskActive || starting)) { ev.preventDefault(); void pause(); }
   };
   await onEvent((envelope) => {
     const ev = envelope.event as any;
@@ -3285,7 +3316,7 @@ async function initOrb(): Promise<void> {
       } else if (inner.type === "state_changed") {
         const vst = String(inner.state ?? "");
         phase = vst;
-        if (isOrbVoiceActive(vst)) {
+        if (isOrbVoiceActive(vst) && !stopping) {
           active = true;
           lastError = "";
         } else if (vst === "idle" || vst === "paused") {
@@ -3304,7 +3335,7 @@ async function initOrb(): Promise<void> {
     } else if (ev.type === "task_finished") {
       taskActive = false;
     } else if (ev.type === "emergency_stop") {
-      if (ev.active) { active = false; taskActive = false; phase = "idle"; lastError = ""; }
+      if (ev.active) { ++operation; starting = false; stopping = false; stopUncertain = false; active = false; taskActive = false; phase = "idle"; lastError = ""; }
     } else if (ev.type === "notice" && ev.level === "error") {
       lastError = String(ev.message || labels().error);
     }
