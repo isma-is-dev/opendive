@@ -738,8 +738,9 @@ async fn voice_stop(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn set_voice_output_muted(state: State<'_, AppState>, muted: bool) {
+async fn set_voice_output_muted(state: State<'_, AppState>, muted: bool) -> Result<(), String> {
     state.companion.set_voice_output_muted(muted).await;
+    Ok(())
 }
 
 #[tauri::command]

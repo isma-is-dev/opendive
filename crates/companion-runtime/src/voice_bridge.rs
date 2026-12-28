@@ -1148,7 +1148,10 @@ mod tests {
             Some(Arc::new(MockPlatform::new())),
         )
         .unwrap();
-        companion.process_voice_transcript("be quiet").await.unwrap();
+        companion
+            .process_voice_transcript("be quiet")
+            .await
+            .unwrap();
         assert!(companion.voice_output_muted().await);
         assert!(!companion.voice.lock().await.active);
         // No TTS engine is required and muted speech is a no-op.
