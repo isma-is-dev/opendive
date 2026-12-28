@@ -1800,19 +1800,19 @@ impl AccountsState {
             .route("/api/model", get(mock_accounts_models))
             .route("/api/integration/opencode", get(mock_integration_opencode))
             .route("/api/integration/opencode-go", get(mock_integration_go))
-            .route("/api/integration/:id/connect/key", post(mock_connect_key))
+            .route("/api/integration/{id}/connect/key", post(mock_connect_key))
             .route("/api/credential", get(mock_list_credentials))
             .route(
-                "/api/credential/:id/activate",
+                "/api/credential/{id}/activate",
                 post(mock_activate_credential),
             )
-            .route("/api/credential/:id", delete(mock_delete_credential))
+            .route("/api/credential/{id}", delete(mock_delete_credential))
             .route(
                 "/api/integration/opencode/connect/oauth",
                 post(mock_start_oauth),
             )
             .route(
-                "/api/integration/opencode/connect/oauth/:attempt",
+                "/api/integration/opencode/connect/oauth/{attempt}",
                 get(mock_oauth_status).delete(mock_cancel_oauth),
             )
             .with_state(state.clone());
