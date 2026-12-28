@@ -2657,6 +2657,7 @@ async function initLiveHud(): Promise<void> {
   try {
     const snap = await snapshotWithRetry();
     setLang(snap.settings.execution.language === "es" ? "es" : "en");
+    document.documentElement.dataset.motion = snap.settings.execution.reduceMotion ? "reduce" : "full";
   } catch { /* keep default */ }
 
   const toLocal = (x: number, y: number) => toLocalPoint(m, x, y);
@@ -2669,6 +2670,8 @@ async function initLiveHud(): Promise<void> {
   let questionHideTimer: number | null = null;
   let showTimer: number | null = null;
   let trailTimer: number | null = null;
+  let rippleTimer: number | null = null;
+  const reducedMotion = () => document.documentElement.dataset.motion === "reduce" || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   function place(p: { x: number; y: number }): void {
     pos = p;
@@ -2682,6 +2685,7 @@ async function initLiveHud(): Promise<void> {
   }
   function ripple(p: { x: number; y: number }, kind: "action" | "ok" | "fail" = "action"): void {
     const el = h("div", { class: `hud-ripple ${kind}` });
+    if (reducedMotion()) el.classList.add("static");
     el.style.left = `${p.x}px`;
     el.style.top = `${p.y}px`;
     canvas.append(el);
@@ -2695,6 +2699,12 @@ async function initLiveHud(): Promise<void> {
     trailLine.setAttribute("x1", String(a.x)); trailLine.setAttribute("y1", String(a.y));
     trailLine.setAttribute("x2", String(a.x)); trailLine.setAttribute("y2", String(a.y));
     trailLine.setAttribute("opacity", "0.8");
+    if (reducedMotion()) {
+      trailLine.setAttribute("x2", String(b.x));
+      trailLine.setAttribute("y2", String(b.y));
+      trailTimer = window.setTimeout(() => { trailLine.setAttribute("opacity", "0"); trailTimer = null; }, 700);
+      return;
+    }
     // Animate the line extending towards the drop point.
     const started = performance.now();
     const step = () => {
@@ -2708,6 +2718,8 @@ async function initLiveHud(): Promise<void> {
   }
   function clearTimers(): void {
     if (showTimer !== null) { window.clearTimeout(showTimer); showTimer = null; }
+    if (rippleTimer !== null) { window.clearTimeout(rippleTimer); rippleTimer = null; }
+    canvas.querySelectorAll(".hud-ripple").forEach(el => el.remove());
     clearTrail();
   }
   function hideQuestion(): void {
@@ -2752,7 +2764,7 @@ async function initLiveHud(): Promise<void> {
       const decision = resolveQuestionAnchor(
         m,
         ev,
-        Boolean(pos && onMonitor(pos)),
+        Boolean(typeof ev.x === "number" && typeof ev.y === "number" && pos && onMonitor(pos)),
         pos,
       );
       if (!decision) {
@@ -2801,19 +2813,19 @@ async function initLiveHud(): Promise<void> {
     hideQuestion();
     showCursor(false);
     currentActionId = null;
+    pos = null;
   }
   function renderCaption(kind: string, label: string, result?: { ok: boolean }): void {
     const kindText = normalizeHudKind(kind);
     const resultEl = h("span", { class: `hud-result${result ? (result.ok ? " ok" : " fail") : ""}` }, result ? (result.ok ? "✓" : "✗") : "");
     caption.replaceChildren(
       h("span", { class: "hud-live-dot" }),
-      h("span", { class: "hud-brand" }, "OpenDive"),
       h("span", { class: "hud-kind" }, kindText),
       h("span", { class: "hud-label" }, label || ""),
       resultEl,
-      h("span", { class: "hud-hint" }, "Live"),
     );
     caption.className = "hud-caption visible";
+    caption.setAttribute("aria-label", ["OpenDive", kindText, label, result ? (result.ok ? "✓" : "✗") : ""].filter(Boolean).join(" "));
   }
   let lastKind = "action";
   let lastLabel = "";
@@ -3010,16 +3022,17 @@ async function initLiveHud(): Promise<void> {
     if (!ev || !ev.active) { hideAll(); return; }
     const hasPoint = typeof ev.x === "number" && typeof ev.y === "number";
     const hasTarget = typeof ev.toX === "number" && typeof ev.toY === "number";
-    const from = hasPoint ? toLocal(ev.x, ev.y) : pos;
+    const from = hasPoint ? toLocal(ev.x, ev.y) : null;
     // Only the HUD on the monitor that owns the action shows the cursor and
-    // caption; actions without coordinates show on the monitor with the
-    // cursor or on the primary monitor.
-    if (!shouldHandleCursorEvent(m, hasPoint, from, Boolean(pos))) {
+    // caption. The native event forwarder carries a shared real anchor;
+    // a genuinely coordinate-less event falls back only to the primary.
+    if (!shouldHandleCursorEvent(m, hasPoint, from, false)) {
       if (activeQuestionId && !questionHideTimer) hideQuestion();
       clearTimers();
       caption.className = "hud-caption";
       showCursor(false);
       currentActionId = null;
+      pos = null;
       return;
     }
     if (questionHideTimer === null) hideQuestion();
@@ -3032,20 +3045,18 @@ async function initLiveHud(): Promise<void> {
     if (from && onMonitor(from)) {
       place(from);
       showCursor(true);
-    } else if (!pos) {
-      // Action without coordinates (typing, opening an app…): pin the cursor
-      // at the monitor centre so the caption still has a visible anchor.
-      place({ x: W / 2, y: H / 2 });
-      showCursor(true);
     } else {
-      showCursor(true);
+      pos = null;
+      // A coordinate-less action with no real anchor is activity, not a
+      // pointing gesture. Its caption suffices; do not invent a target.
+      showCursor(false);
     }
     if (lastKind === "drag" && from && to && onMonitor(to)) {
       ripple(from, "action");
       showTimer = window.setTimeout(() => {
         place(to);
         drawTrail(from, to);
-        window.setTimeout(() => ripple(to, "action"), 360);
+        rippleTimer = window.setTimeout(() => { ripple(to, "action"); rippleTimer = null; }, reducedMotion() ? 0 : 360);
         showTimer = null;
       }, 300);
     } else if (from && (lastKind === "click" || lastKind === "scroll" || lastKind === "move")) {
@@ -3079,7 +3090,8 @@ async function initLiveHud(): Promise<void> {
       // A new task starts with a clean overlay; previous drawings were transient.
       clearAnnotations();
     } else if (ev.type === "task_finished" || ev.type === "emergency_stop") {
-      if (ev.type === "emergency_stop" && ev.active) clearAnnotations();
+      if (ev.type === "emergency_stop" && !ev.active) return;
+      if (ev.type === "emergency_stop") clearAnnotations();
       hideAll();
     } else if (ev.type === "task_state_changed" && ["completed", "failed", "cancelled"].includes(ev.state)) {
       hideAll();

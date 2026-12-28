@@ -578,7 +578,7 @@ body.hud-body { background: transparent; overflow: hidden; }
 .hud-cursor svg { width: 26px; height: 26px; display: block; overflow: visible; }
 .hud-halo {
   position: absolute; left: 0; top: 0; width: 30px; height: 30px; margin: -2px 0 0 -2px; border-radius: 50%;
-  background: rgba(157, 190, 254, 0.16); border: 1px solid rgba(157, 190, 254, 0.45);
+  background: rgba(157, 190, 254, 0.09); border: 1px solid rgba(157, 190, 254, 0.58);
   transform: translate3d(-100px, -100px, 0); transition: transform 0.28s cubic-bezier(0.22, 0.8, 0.28, 1), opacity 0.18s ease;
   z-index: 2; opacity: 0;
 }
@@ -588,6 +588,7 @@ body.hud-body { background: transparent; overflow: hidden; }
   border: 2px solid #9dbefe; z-index: 1; pointer-events: none;
   animation: hud-ripple 0.62s ease-out forwards;
 }
+.hud-ripple.static { animation: none; opacity: 0.62; }
 .hud-ripple.ok { border-color: #6bd586; }
 .hud-ripple.fail { border-color: #f17471; }
 @keyframes hud-ripple {
@@ -598,9 +599,9 @@ body.hud-body { background: transparent; overflow: hidden; }
 .hud-trail line { stroke: #9dbefe; stroke-width: 1.5; stroke-dasharray: 5 5; opacity: 0.7; }
 .hud-caption {
   position: absolute; left: 50%; bottom: 30px; transform: translateX(-50%);
-  display: none; align-items: center; gap: 9px; max-width: min(680px, 88vw);
+  display: none; align-items: center; gap: 8px; max-width: min(680px, 88vw);
   background: rgba(18, 18, 18, 0.93); border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: var(--radius-xl); padding: 9px 13px; color: #ededed;
+  border-radius: var(--radius-xl); padding: 7px 11px; color: #ededed;
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.5); backdrop-filter: blur(8px);
   font-size: 12.5px; line-height: 1.35; z-index: 4;
 }
@@ -613,6 +614,8 @@ body.hud-body { background: transparent; overflow: hidden; }
 .hud-result.ok { color: #6bd586; }
 .hud-result.fail { color: #f17471; }
 .hud-hint { color: #9a9a9a; font-size: 0.78em; white-space: nowrap; border-left: 1px solid rgba(255, 255, 255, 0.12); padding-left: 9px; }
+:root[data-motion="reduce"] .hud-cursor, :root[data-motion="reduce"] .hud-halo { transition: none; }
+@media (prefers-reduced-motion: reduce) { .hud-cursor, .hud-halo { transition: none; } }
 
 /* Non-destructive screen annotations: shapes, arrows, ink, labels and bubbles */
 .hud-annotation-layer { position: absolute; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; }

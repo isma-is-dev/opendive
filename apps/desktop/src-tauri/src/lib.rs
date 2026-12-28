@@ -1094,6 +1094,35 @@ fn hud_event_flags(event: &CompanionEvent) -> HudEventFlags {
     }
 }
 
+/// A display-only anchor shared by all HUD windows. An event without a
+/// target keeps the last real point, rather than inventing a second pointer
+/// on the primary monitor. Never alters the runtime's actual action or target.
+fn retain_hud_anchor(event: &mut CompanionEvent, anchor: &mut Option<(i32, i32)>) {
+    if hud_event_flags(event).hide_cursor {
+        *anchor = None;
+        return;
+    }
+    match event {
+        CompanionEvent::AgentCursor {
+            active: true, x, y, ..
+        }
+        | CompanionEvent::AgentQuestion {
+            active: true, x, y, ..
+        } => {
+            if let (Some(px), Some(py)) = (*x, *y) {
+                *anchor = Some((px, py));
+            } else if let Some((px, py)) = *anchor {
+                *x = Some(px);
+                *y = Some(py);
+            } else {
+                *x = None;
+                *y = None;
+            }
+        }
+        _ => {}
+    }
+}
+
 /// URL of the transparent Live HUD overlay for a monitor. The HUD uses the
 /// same mapping as the guide overlay plus whether this monitor is primary
 /// (coordinate-less actions fall back to the primary monitor).
@@ -1704,9 +1733,11 @@ pub fn run() {
             let mut rx = bus.subscribe();
             let forward_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                let mut hud_anchor = None;
                 loop {
                     match rx.recv().await {
-                        Ok(envelope) => {
+                        Ok(mut envelope) => {
+                            retain_hud_anchor(&mut envelope.event, &mut hud_anchor);
                             let guide = match &envelope.event {
                                 CompanionEvent::GuideUpdated { guide } => Some(guide.clone()),
                                 _ => None,
@@ -1975,6 +2006,56 @@ mod tests {
             reason: String::new(),
         });
         assert!(!emergency_cleared.hide_cursor);
+    }
+
+    #[test]
+    fn hud_anchor_routes_coordinate_less_events_to_last_real_point_and_resets() {
+        let mut anchor = None;
+        let mut first = cursor(true);
+        retain_hud_anchor(&mut first, &mut anchor);
+        assert_eq!(anchor, Some((10, 20)));
+
+        let mut next = CompanionEvent::AgentCursor {
+            active: true,
+            kind: "type_text".into(),
+            label: "Typing".into(),
+            x: None,
+            y: None,
+            to_x: None,
+            to_y: None,
+            action_id: Some("act_2".into()),
+        };
+        retain_hud_anchor(&mut next, &mut anchor);
+        assert!(matches!(
+            next,
+            CompanionEvent::AgentCursor {
+                x: Some(10),
+                y: Some(20),
+                ..
+            }
+        ));
+
+        let mut q = question(true);
+        retain_hud_anchor(&mut q, &mut anchor);
+        assert!(matches!(
+            q,
+            CompanionEvent::AgentQuestion {
+                x: Some(10),
+                y: Some(20),
+                ..
+            }
+        ));
+
+        retain_hud_anchor(&mut cursor(false), &mut anchor);
+        assert_eq!(anchor, None);
+        let mut q = question(true);
+        retain_hud_anchor(&mut q, &mut anchor);
+        assert!(matches!(
+            q,
+            CompanionEvent::AgentQuestion {
+                x: None, y: None, ..
+            }
+        ));
     }
 
     #[test]
