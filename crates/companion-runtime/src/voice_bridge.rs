@@ -7,7 +7,7 @@ use companion_protocol::{
 };
 use companion_security::{match_emergency, normalize_utterance};
 use companion_voice::{
-    start_capture, AsrEngine, CaptureConfig, CaptureHandle, EnergyVad, EspeakTts, HexServiceAsr,
+    start_capture, AsrEngine, CaptureConfig, CaptureHandle, EchoLocalSpeech, EnergyVad, EspeakTts, HexServiceAsr,
     MacSayTts, OpenAiCompatibleAsr, OpenAiCompatibleTts, PiperTts, Playback, PlaybackOutcome,
     StreamingTranscriber, TtsEngine, TurnOutcome, VadConfig, VadEvent, VoiceController,
     WakeWordMatcher, WhisperCliAsr, WindowsSapiTts,
@@ -121,6 +121,10 @@ pub(crate) fn build_asr(
     offline: bool,
 ) -> RuntimeResult<Arc<dyn AsrEngine>> {
     match settings.asr_engine.as_str() {
+        "echo_local" => Ok(Arc::new(
+            EchoLocalSpeech::new(settings.asr_base_url.as_deref())
+                .map_err(|e| RuntimeError::Message(e.to_string()))?,
+        )),
         "openai_compatible" => {
             let base = settings.asr_base_url.clone().ok_or_else(|| {
                 RuntimeError::Message(
@@ -190,6 +194,10 @@ pub(crate) fn build_asr(
 
 pub(crate) fn build_tts(settings: &VoiceSettings) -> RuntimeResult<Arc<dyn TtsEngine>> {
     match settings.tts_engine.as_str() {
+        "echo_local" => Ok(Arc::new(
+            EchoLocalSpeech::new(settings.tts_base_url.as_deref())
+                .map_err(|e| RuntimeError::Message(e.to_string()))?,
+        )),
         "windows_sapi" => {
             if !WindowsSapiTts::available() {
                 return Err("Windows SAPI is not available on this system".into());
@@ -246,6 +254,14 @@ impl Companion {
     /// a configured Hex engine is actually running before starting capture.
     async fn prepare_voice_asr(&self, settings: &mut VoiceSettings) -> RuntimeResult<()> {
         let engine = settings.asr_engine.trim().to_ascii_lowercase();
+        if engine == "echo_local" {
+            let speech = EchoLocalSpeech::new(settings.asr_base_url.as_deref())
+                .map_err(|e| RuntimeError::Message(e.to_string()))?;
+            if !speech.probe().await {
+                return Err("The separately installed local Echo speech server is not reachable".into());
+            }
+            return Ok(());
+        }
         let custom_base = settings
             .asr_base_url
             .as_deref()

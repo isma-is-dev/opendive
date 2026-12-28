@@ -50,14 +50,14 @@ pub struct VoiceSettings {
     pub mode: VoiceMode,
     pub language: String,
     pub wake_word_enabled: bool,
-    /// "none" | "openai_compatible" | "whisper_cli" | "hex"
+    /// "none" | "openai_compatible" | "whisper_cli" | "hex" | "echo_local"
     pub asr_engine: String,
     pub asr_base_url: Option<String>,
     pub asr_model: Option<String>,
     pub asr_api_key_env: Option<String>,
     pub whisper_binary: Option<String>,
     pub whisper_model_path: Option<String>,
-    /// "none" | "windows_sapi" | "openai_compatible" | "say" | "espeak" | "piper"
+    /// "none" | "windows_sapi" | "openai_compatible" | "say" | "espeak" | "piper" | "echo_local"
     pub tts_engine: String,
     pub tts_base_url: Option<String>,
     pub tts_model: Option<String>,
@@ -374,7 +374,7 @@ impl CompanionConfig {
             if let Some(x) = p.asr_engine {
                 if !matches!(
                     x.as_str(),
-                    "none" | "openai_compatible" | "whisper_cli" | "hex"
+                    "none" | "openai_compatible" | "whisper_cli" | "hex" | "echo_local"
                 ) {
                     return Err(format!("unsupported ASR engine '{x}'"));
                 }
@@ -398,7 +398,7 @@ impl CompanionConfig {
             if let Some(x) = p.tts_engine {
                 if !matches!(
                     x.as_str(),
-                    "none" | "windows_sapi" | "openai_compatible" | "say" | "espeak" | "piper"
+                    "none" | "windows_sapi" | "openai_compatible" | "say" | "espeak" | "piper" | "echo_local"
                 ) {
                     return Err(format!("unsupported TTS engine '{x}'"));
                 }

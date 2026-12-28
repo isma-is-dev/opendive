@@ -2209,10 +2209,10 @@ function voiceOutputMuteLabel(muted: boolean): string {
 function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
   const modeSel = selectOf([["push_to_talk", t("pushToTalk")], ["hands_free", t("handsFree")]], voice.mode, () => undefined);
   const langInput = h("input", { class: "input", value: voice.language }) as HTMLInputElement;
-  const asrEngine = selectOf([["none", "None (disabled)"], ["openai_compatible", "OpenAI-compatible endpoint (whisper.cpp server, faster-whisper, speaches)"], ["whisper_cli", "whisper.cpp CLI"], ["hex", "Hex local service (experimental)"]], voice.asrEngine, () => undefined);
+  const asrEngine = selectOf([["none", "None (disabled)"], ["openai_compatible", "OpenAI-compatible endpoint (whisper.cpp server, faster-whisper, speaches)"], ["whisper_cli", "whisper.cpp CLI"], ["hex", "Hex local service (experimental)"], ["echo_local", "Echo local speech (Parakeet service)"]], voice.asrEngine, () => undefined);
   const asrUrl = h("input", { class: "input", value: voice.asrBaseUrl ?? "", placeholder: "http://127.0.0.1:8081/v1" }) as HTMLInputElement;
   const asrModel = h("input", { class: "input", value: voice.asrModel ?? "", placeholder: "whisper-1" }) as HTMLInputElement;
-  const ttsEngine = selectOf([["windows_sapi", "Windows SAPI (built-in)"], ["openai_compatible", "OpenAI-compatible endpoint (Kokoro/Piper server)"], ["say", "macOS say"], ["espeak", "espeak-ng"], ["piper", "Piper CLI"], ["none", "None (disabled)"]], voice.ttsEngine, () => undefined);
+  const ttsEngine = selectOf([["windows_sapi", "Windows SAPI (built-in)"], ["openai_compatible", "OpenAI-compatible endpoint (Kokoro/Piper server)"], ["say", "macOS say"], ["espeak", "espeak-ng"], ["piper", "Piper CLI"], ["echo_local", "Echo local speech (Kokoro/Piper service)"], ["none", "None (disabled)"]], voice.ttsEngine, () => undefined);
   const ttsUrl = h("input", { class: "input", value: voice.ttsBaseUrl ?? "", placeholder: "http://127.0.0.1:8880/v1" }) as HTMLInputElement;
   const ttsModel = h("input", { class: "input", value: voice.ttsModel ?? "", placeholder: "kokoro" }) as HTMLInputElement;
   const ttsVoice = h("input", { class: "input", value: voice.ttsVoice ?? "", placeholder: "af_heart / alloy" }) as HTMLInputElement;
@@ -2283,6 +2283,7 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
       checkboxRow(t("speakResponses"), speakChk.checked, () => undefined),
       checkboxRow("Wake word (\"hey opendive\")", wakeChk.checked, () => undefined),
       h("div", { class: "hint muted" }, t("voiceNote")),
+      h("p", { class: "hint" }, getLang() === "es" ? "Echo local requiere un servidor instalado por separado. Deja su URL vacía para el puerto 8793. El servidor selecciona voz e idioma; no se descargan modelos automáticamente." : "Echo local requires a separately installed speech server. Leave its URL blank for port 8793. The server chooses voice and language; no models are downloaded automatically."),
       h("div", { class: "row" }, save),
     ),
   ];
