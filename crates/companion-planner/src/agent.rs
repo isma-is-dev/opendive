@@ -129,6 +129,7 @@ pub struct PlannerConfig {
     pub max_tokens: Option<u32>,
     pub max_provider_retries: u32,
     pub retry_delay_ms: u64,
+    pub yield_on_pointer_movement: bool,
 }
 
 impl Default for PlannerConfig {
@@ -141,6 +142,7 @@ impl Default for PlannerConfig {
             max_tokens: None,
             max_provider_retries: 1,
             retry_delay_ms: 250,
+            yield_on_pointer_movement: true,
         }
     }
 }
@@ -356,7 +358,15 @@ impl AgentPlanner {
 
             // ---- Ask the model --------------------------------------------
             let trimmed = trim_history(&turns, self.config.max_history_turns);
-            let model_turn = match self.call_model(trimmed, &cancel).await {
+            let response = tokio::select! {
+                biased;
+                _ = pointer_takeover(self.executor.as_ref()), if self.config.yield_on_pointer_movement => {
+                    cancel.cancel();
+                    Err(ModelCallError::Cancelled("pointer moved while planning; control returned to the user".into()))
+                }
+                response = self.call_model(trimmed, &cancel) => response,
+            };
+            let model_turn = match response {
                 Ok(turn) => turn,
                 Err(ModelCallError::Cancelled(reason)) => {
                     let outcome = self.stop_outcome(&task, reason).await;
@@ -1227,6 +1237,68 @@ impl AgentPlanner {
                 summary,
             });
         }
+    }
+}
+
+/// Poll only while a model is planning, when this executor is not injecting
+/// input. Deliberate pointer movement cancels the task, without hooks or keys.
+/// The sampled points never leave this function or enter storage/logging.
+async fn pointer_takeover(executor: &Executor) {
+    let backend = executor.backend();
+    let Some(origin) = backend.pointer_position().await.ok().flatten() else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Some(point) = backend.pointer_position().await.ok().flatten() {
+            if pointer_moved(origin, point) {
+                return;
+            }
+        }
+    }
+}
+
+fn pointer_moved(origin: (i32, i32), point: (i32, i32)) -> bool {
+    const THRESHOLD: i64 = 20;
+    let dx = i64::from(point.0) - i64::from(origin.0);
+    let dy = i64::from(point.1) - i64::from(origin.1);
+    dx.abs() >= THRESHOLD || dy.abs() >= THRESHOLD || dx * dx + dy * dy >= THRESHOLD * THRESHOLD
+}
+
+#[cfg(test)]
+mod takeover_tests {
+    use super::*;
+    use companion_computer::testing::MockPlatform;
+
+    #[test]
+    fn small_pointer_jitter_is_not_takeover() {
+        assert!(!pointer_moved((100, 100), (106, 105)));
+        assert!(pointer_moved((100, 100), (120, 100)));
+        assert!(pointer_moved((-100, -100), (-85, -85)));
+        assert!(pointer_moved((i32::MIN, 0), (i32::MAX, 0)));
+    }
+
+    #[tokio::test]
+    async fn a_deliberate_pointer_move_ends_the_planning_wait() {
+        let backend = Arc::new(MockPlatform::new());
+        backend.set_user_pointer(Some((100, 100)));
+        let executor = Executor::new(
+            backend.clone(),
+            Arc::new(PermissionEngine::new(companion_security::PolicyConfig::default())),
+            EmergencyStop::new(),
+        );
+        let wait = pointer_takeover(&executor);
+        let move_pointer = async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            backend.set_user_pointer(Some((125, 100)));
+        };
+        let (result, _) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(1), wait),
+            move_pointer
+        );
+        assert!(result.is_ok());
+        assert!(backend.input_log().is_empty());
     }
 }
 

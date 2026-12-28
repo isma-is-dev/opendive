@@ -1813,6 +1813,8 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
       checkboxRow(t("ephemeralDefault"), exec.ephemeralByDefault, (v) => void saveExecution({ ephemeralByDefault: v }), t("ephemeralHint")),
       checkboxRow(t("memory"), exec.memoryEnabled, (v) => void saveExecution({ memoryEnabled: v }), t("memoryHint")),
       checkboxRow(t("autostart"), exec.autostart, (v) => void saveExecution({ autostart: v })),
+      checkboxRow(getLang() === "es" ? "Ceder control al mover el ratón" : "Yield control when the pointer moves", exec.yieldOnPointerMovement ?? true, (v) => void saveExecution({ yieldOnPointerMovement: v }),
+        getLang() === "es" ? "Experimental en Windows. Solo durante la planificación, no registra pulsaciones ni coordenadas." : "Experimental on Windows. During planning only; no keystrokes or coordinates are recorded."),
       h("div", { class: "row" }, save),
     ),
     h("div", { class: "panel" },

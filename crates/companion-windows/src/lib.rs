@@ -27,7 +27,7 @@ use std::sync::Once;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::{BSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, GlobalFree, BOOL, HANDLE, HGLOBAL, HWND, LPARAM, RECT,
+    CloseHandle, GetLastError, GlobalFree, BOOL, HANDLE, HGLOBAL, HWND, LPARAM, POINT, RECT,
     RPC_E_CHANGED_MODE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -81,7 +81,7 @@ use windows::Win32::UI::Shell::{
     FO_DELETE, SHFILEOPSTRUCTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
@@ -2260,6 +2260,15 @@ impl PlatformBackend for WindowsBackend {
     async fn capture_screen(&self, request: &CaptureRequest) -> PlatformResult<ScreenFrame> {
         let request = request.clone();
         run_blocking(move || capture_screen(&request)).await
+    }
+
+    async fn pointer_position(&self) -> PlatformResult<Option<(i32, i32)>> {
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) }.is_ok() {
+            Ok(Some((point.x, point.y)))
+        } else {
+            Ok(None)
+        }
     }
 
     async fn move_pointer(&self, x: i32, y: i32) -> PlatformResult<ActionResult> {

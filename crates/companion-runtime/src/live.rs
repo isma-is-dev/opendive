@@ -317,7 +317,10 @@ impl Companion {
             self.broker.clone(),
             Some(self.events.clone()),
             self.profile(),
-            PlannerConfig::default(),
+            PlannerConfig {
+                yield_on_pointer_movement: self.config().execution.yield_on_pointer_movement,
+                ..Default::default()
+            },
         );
         let task = self
             .tasks
