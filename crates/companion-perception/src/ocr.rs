@@ -398,6 +398,14 @@ impl OcrEngine for WindowsOcr {
         "windows-ocr"
     }
 
+    #[cfg(not(target_os = "windows"))]
+    async fn recognize(&self, _frame: &ScreenFrame) -> Result<OcrResult, PerceptionError> {
+        Err(PerceptionError::Unsupported(
+            "Windows.Media.Ocr is only available on Windows; use TesseractCliOcr".into(),
+        ))
+    }
+
+    #[cfg(target_os = "windows")]
     async fn recognize(&self, frame: &ScreenFrame) -> Result<OcrResult, PerceptionError> {
         #[cfg(not(target_os = "windows"))]
         {

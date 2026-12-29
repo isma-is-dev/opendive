@@ -644,6 +644,7 @@ dependencies = [
 name = "companion-voice"
 version = "0.1.0"
 dependencies = [
+ "alsa-sys",
  "async-trait",
  "axum",
  "companion-protocol",

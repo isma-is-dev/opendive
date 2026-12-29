@@ -287,41 +287,54 @@ impl IntentRouter {
             "campo anterior" | "ve al campo anterior" | "previous field" => {
                 Some((&["shift", "tab"], false))
             }
-            "nueva pestana" | "abre una pestana" | "abre una nueva pestana"
-            | "abre una pestana nueva" | "new tab" | "open a new tab" => Some((&["ctrl", "t"], true)),
-            "siguiente pestana" | "pestana siguiente" | "ve a la siguiente pestana"
-            | "next tab" | "switch to the next tab" => Some((&["ctrl", "tab"], true)),
-            "pestana anterior" | "ve a la pestana anterior" | "previous tab"
+            "nueva pestana"
+            | "abre una pestana"
+            | "abre una nueva pestana"
+            | "abre una pestana nueva"
+            | "new tab"
+            | "open a new tab" => Some((&["ctrl", "t"], true)),
+            "siguiente pestana"
+            | "pestana siguiente"
+            | "ve a la siguiente pestana"
+            | "next tab"
+            | "switch to the next tab" => Some((&["ctrl", "tab"], true)),
+            "pestana anterior"
+            | "ve a la pestana anterior"
+            | "previous tab"
             | "switch to the previous tab" => Some((&["ctrl", "shift", "tab"], true)),
-            "barra de direcciones" | "ve a la barra de direcciones" | "focus address bar"
+            "barra de direcciones"
+            | "ve a la barra de direcciones"
+            | "focus address bar"
             | "address bar" => Some((&["ctrl", "l"], true)),
-            "buscar en la pagina" | "busca en esta pagina" | "find on page"
-            | "find in page" => Some((&["ctrl", "f"], true)),
+            "buscar en la pagina" | "busca en esta pagina" | "find on page" | "find in page" => {
+                Some((&["ctrl", "f"], true))
+            }
             "vuelve atras" | "ir atras" | "ve atras" | "go back" | "go back a page" => {
                 Some((&["alt", "left"], true))
             }
             "ve adelante" | "ir adelante" | "go forward" => Some((&["alt", "right"], true)),
-            "recarga la pagina" | "actualiza la pagina" | "reload this page"
-            | "reload page" | "refresh the page" => Some((&["ctrl", "r"], true)),
-            "aumenta el zoom" | "amplia la pagina" | "zoom in" => {
-                Some((&["ctrl", "+"], true))
-            }
-            "reduce el zoom" | "aleja la pagina" | "zoom out" => {
-                Some((&["ctrl", "-"], true))
-            }
+            "recarga la pagina"
+            | "actualiza la pagina"
+            | "reload this page"
+            | "reload page"
+            | "refresh the page" => Some((&["ctrl", "r"], true)),
+            "aumenta el zoom" | "amplia la pagina" | "zoom in" => Some((&["ctrl", "+"], true)),
+            "reduce el zoom" | "aleja la pagina" | "zoom out" => Some((&["ctrl", "-"], true)),
             "restablece el zoom" | "restaura el zoom" | "reset zoom" => {
                 Some((&["ctrl", "0"], true))
             }
-            "baja una pagina" | "desplazate hacia abajo" | "scroll down"
-            | "page down" | "scroll down one page" => Some((&["pagedown"], true)),
-            "sube una pagina" | "desplazate hacia arriba" | "scroll up"
-            | "page up" | "scroll up one page" => Some((&["pageup"], true)),
-            "ve al principio de la pagina" | "scroll to the top" => {
-                Some((&["ctrl", "home"], true))
-            }
-            "ve al final de la pagina" | "scroll to the bottom" => {
-                Some((&["ctrl", "end"], true))
-            }
+            "baja una pagina"
+            | "desplazate hacia abajo"
+            | "scroll down"
+            | "page down"
+            | "scroll down one page" => Some((&["pagedown"], true)),
+            "sube una pagina"
+            | "desplazate hacia arriba"
+            | "scroll up"
+            | "page up"
+            | "scroll up one page" => Some((&["pageup"], true)),
+            "ve al principio de la pagina" | "scroll to the top" => Some((&["ctrl", "home"], true)),
+            "ve al final de la pagina" | "scroll to the bottom" => Some((&["ctrl", "end"], true)),
             _ => None,
         };
         navigation.map(|(keys, browser_only)| DirectIntent::Navigate {
@@ -368,18 +381,27 @@ impl IntentRouter {
         }
         let phrase = strip_politeness(&folded);
         for (prefix, role) in [
-            ("enfoca el campo ", "Edit"), ("ve al campo ", "Edit"),
-            ("enfoca el boton ", "Button"), ("ve al boton ", "Button"),
-            ("enfoca el enlace ", "Hyperlink"), ("ve al enlace ", "Hyperlink"),
-            ("focus field ", "Edit"), ("focus the field ", "Edit"),
-            ("focus button ", "Button"), ("focus the button ", "Button"),
-            ("focus link ", "Hyperlink"), ("focus the link ", "Hyperlink"),
+            ("enfoca el campo ", "Edit"),
+            ("ve al campo ", "Edit"),
+            ("enfoca el boton ", "Button"),
+            ("ve al boton ", "Button"),
+            ("enfoca el enlace ", "Hyperlink"),
+            ("ve al enlace ", "Hyperlink"),
+            ("focus field ", "Edit"),
+            ("focus the field ", "Edit"),
+            ("focus button ", "Button"),
+            ("focus the button ", "Button"),
+            ("focus link ", "Hyperlink"),
+            ("focus the link ", "Hyperlink"),
         ] {
             if let Some(label) = phrase.strip_prefix(prefix) {
                 if label.is_empty() || label.chars().count() > 100 {
                     return None;
                 }
-                return Some(DirectIntent::FocusControl { role, label: label.to_string() });
+                return Some(DirectIntent::FocusControl {
+                    role,
+                    label: label.to_string(),
+                });
             }
         }
         // A bare known website name or URL ("LinkedIn", "infojobs.net",
@@ -493,16 +515,22 @@ impl IntentRouter {
         }
 
         // --- Open folder -------------------------------------------------
-        if let Some(caps) = re_open_folder().captures(&clean) {
-            let rest = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-            if let Some(folder) = KnownFolder::from_alias(rest) {
-                return Some(DirectIntent::OpenKnownFolder { folder });
+        // clean_utterance has normalized whitespace. Do not initialize
+        // unrelated regexes on the first spoken command.
+        if clean.contains("carpeta ") {
+            if let Some(caps) = re_open_folder().captures(&clean) {
+                let rest = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+                if let Some(folder) = KnownFolder::from_alias(rest) {
+                    return Some(DirectIntent::OpenKnownFolder { folder });
+                }
             }
         }
-        if let Some(caps) = re_open_folder_en().captures(&clean) {
-            let rest = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-            if let Some(folder) = KnownFolder::from_alias(rest) {
-                return Some(DirectIntent::OpenKnownFolder { folder });
+        if clean.ends_with(" folder") {
+            if let Some(caps) = re_open_folder_en().captures(&clean) {
+                let rest = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+                if let Some(folder) = KnownFolder::from_alias(rest) {
+                    return Some(DirectIntent::OpenKnownFolder { folder });
+                }
             }
         }
 
@@ -765,6 +793,10 @@ fn re_move_pointer() -> &'static Regex {
 }
 
 fn parse_move_pointer(clean: &str) -> Option<DirectIntent> {
+    // A valid final i32 coordinate necessarily ends with an ASCII digit.
+    if !clean.as_bytes().last().is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
     let caps = re_move_pointer().captures(clean)?;
     let x: i32 = caps.get(1)?.as_str().parse().ok()?;
     let y: i32 = caps.get(2)?.as_str().parse().ok()?;
@@ -933,6 +965,29 @@ fn re_search_doc_es() -> &'static Regex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalized_folder_and_coordinate_commands_retain_their_routing() {
+        for text in [
+            "¡Abre la carpeta\u{00a0}de Descargas!",
+            "OPEN my downloads\tfolder.",
+        ] {
+            assert_eq!(
+                IntentRouter::parse(text),
+                Some(DirectIntent::OpenKnownFolder {
+                    folder: KnownFolder::Downloads,
+                })
+            );
+        }
+        assert_eq!(
+            IntentRouter::parse("Mueve el ratón a -20, 40."),
+            Some(DirectIntent::MovePointer { x: -20, y: 40 })
+        );
+        assert_eq!(
+            IntentRouter::parse("Mueve el ratón a -20, 40 y abre notas"),
+            None
+        );
+    }
 
     #[test]
     fn opens_apps_in_spanish_and_english() {

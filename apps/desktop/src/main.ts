@@ -6,13 +6,15 @@ import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
 import { localVisionMarker } from "./localVisionCore";
+import { suggestAutomaticModel } from "./modelChoice";
 import {
   ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
   clampQuestionPosition, cursorTransforms, deriveOrbState, deriveStatus,
   initialStatusTracker, isDoubleEscape, isOnMonitor, isOrbVoiceActive,
   isSendEnter, mergeDictation, monitorCssSize, normalizeHudKind, normalizeMicLevel,
   orbPrimaryAction, questionStatusFromDictation, reduceStatusEvent,
-  resolveQuestionAnchor, resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
+  resolveQuestionAnchor, resultMatchesAction, shouldHandleCursorEvent, statusFromSnapshot,
+  statusFromVoice, toLocalPoint,
 } from "./liveHudCore";
 import type { HudAnnotation } from "./liveHudCore";
 import type * as T from "./types";
@@ -113,6 +115,14 @@ interface LiveLogEntry { id: string; kind: "state" | "proposed" | "result" | "in
 interface CodeEntry { id: string; role: string; text: string; }
 interface DictationState { active: boolean; baseText: string; partial: string; busy: boolean; phase: "idle" | "starting" | "listening" | "stopping"; }
 interface ComposerCtl { get: () => string; set: (v: string) => void; focus: () => void; update: () => void; }
+interface LiveQuestion {
+  id: string;
+  text: string;
+  draft: string;
+  microphone: "ready" | "requested" | "listening" | "finished";
+  submitting: boolean;
+  error: string;
+}
 
 const state = {
   snapshot: null as T.AppSnapshot | null,
@@ -124,6 +134,7 @@ const state = {
   view: "chat" as ViewName,
   settingsTab: "general",
   confirmation: null as T.ConfirmationRequest | null,
+  liveQuestion: null as LiveQuestion | null,
   streaming: null as StreamDeltaState | null,
   pendingAttachments: [] as T.Attachment[],
   dictation: { active: false, baseText: "", partial: "", busy: false, phase: "idle" } as DictationState,
@@ -280,6 +291,7 @@ async function bootstrap(): Promise<void> {
     applyAppearance();
     await buildShell();
     await onEvent(handleEvent);
+    void restoreLiveQuestion();
     if (snapshot.session) {
       state.view = "chat";
     }
@@ -290,15 +302,23 @@ async function bootstrap(): Promise<void> {
     // Populate liveLog with any already-active task.
     const pending = snapshot.pendingConfirmations ?? [];
     if (pending.length) openConfirmation(pending[0]);
-    // Discover models from configured providers in the background (OpenCode
-    // free models, Ollama, etc.) without blocking the first paint.
-    void api.listModels(true).then((models) => {
-      state.models = models;
-      const sel = document.querySelector(".composer-model") as HTMLSelectElement | null;
-      if (sel) modelOptions(sel, sel.value || state.snapshot?.settings.execution.defaultModel || preferredModelRef());
-      const label = document.querySelector(".sidebar-foot .status-line .label");
-      if (label) label.textContent = modelLabelForFooter();
-    }).catch(() => {});
+    // Offline startup uses cached models. Discovery is explicit there,
+    // from Settings → Models.
+    if (snapshot.settings.execution.profile !== "offline") {
+      void api.listModels(true).then(async (models) => {
+        const providers = await api.listProviders();
+        state.models = models;
+        if (state.snapshot) state.snapshot.providers = providers;
+        const sel = document.querySelector(".composer-model") as HTMLSelectElement | null;
+        if (sel) modelOptions(sel, sel.value || state.snapshot?.settings.execution.defaultModel || preferredModelRef());
+        const label = document.querySelector(".sidebar-foot .status-line .label");
+        if (label) label.textContent = modelLabelForFooter();
+        if (state.view === "chat" && !state.snapshot?.session?.messages.length
+          && !$("#model-setup")?.contains(document.activeElement)) {
+          void renderMessages();
+        }
+      }).catch(() => {});
+    }
   } catch (err) {
     const root = $("#app")!;
     root.replaceChildren(h("div", { class: "center-note" }, h("h2", {}, t("appName")), h("p", {}, errorMessage(err))));
@@ -306,10 +326,11 @@ async function bootstrap(): Promise<void> {
 }
 
 let confirmKeyHandler: ((ev: KeyboardEvent) => void) | null = null;
-let modalReturnFocus: HTMLElement | null = null;
+let confirmationExpiry: number | null = null;
+let confirmationRevision = 0;
+let modalFocusReturn: { opener: HTMLElement | null } | null = null;
 
 function showModal(content: HTMLElement, wide = false): HTMLElement {
-  modalReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   let container: HTMLElement | null = $("#modal-root");
   if (!container) {
     const created = h("div", { id: "modal-root" }) as HTMLElement;
@@ -317,6 +338,13 @@ function showModal(content: HTMLElement, wide = false): HTMLElement {
     container = created;
   }
   const root = container;
+  const active = document.activeElement;
+  const opener = active instanceof HTMLElement && active !== document.body
+    && active !== document.documentElement && !root.contains(active) ? active : null;
+  // When one dialog replaces another, keep the opener outside the modal.
+  // If the user moved focus during a delayed queue read, remember that instead.
+  if (!modalFocusReturn || opener) modalFocusReturn = { opener };
+
   const backdrop = h("div", { class: "modal-backdrop" }, h("div", { class: `modal${wide ? " wide" : ""}`, role: "dialog", "aria-modal": "true" }, content));
   root.replaceChildren(backdrop);
   // Move keyboard focus into the dialog and make Escape close generic modals.
@@ -353,14 +381,190 @@ function showModal(content: HTMLElement, wide = false): HTMLElement {
   }, 20);
   return backdrop;
 }
-function closeModal(): void {
+function closeModal(keepFocusForQueue = false): void {
+  if (confirmationExpiry !== null) {
+    window.clearTimeout(confirmationExpiry);
+    confirmationExpiry = null;
+  }
   $("#modal-root")?.replaceChildren();
   const root = $("#modal-root");
   if (root) root.onkeydown = null;
   if (confirmKeyHandler) { document.removeEventListener("keydown", confirmKeyHandler); confirmKeyHandler = null; }
-  const target = modalReturnFocus;
-  modalReturnFocus = null;
-  if (target && document.contains(target)) target.focus();
+  if (!keepFocusForQueue) restoreModalFocus();
+}
+
+function restoreModalFocus(): void {
+  if (!modalFocusReturn || $("#modal-root")?.childElementCount) return;
+  const { opener } = modalFocusReturn;
+  modalFocusReturn = null;
+  const active = document.activeElement;
+  // Don't steal focus if the user moved on while the queue was loading.
+  if (active && active !== document.body && active !== document.documentElement) return;
+  const candidates = [
+    opener,
+    $(".composer textarea, .overlay-composer textarea"),
+    $('.settings-tabs [aria-selected="true"]'),
+    $(".new-chat-btn"),
+  ];
+  for (const target of candidates) {
+    if (!target?.isConnected || target.matches(":disabled") || target.closest("[hidden], [inert]")) continue;
+    target.focus({ preventScroll: true });
+    if (document.activeElement === target) return;
+  }
+}
+
+function dismissConfirmation(keepFocusForQueue = false): void {
+  if (!state.confirmation) return;
+  state.confirmation = null;
+  closeModal(keepFocusForQueue);
+}
+
+let questionRevision = 0;
+
+function renderLiveQuestion(host = $("#live-question-prompt")): void {
+  if (!host) return;
+  const question = state.liveQuestion;
+  const focused = host.contains(document.activeElement) ? (document.activeElement as HTMLElement)?.id : "";
+  if (!question || state.snapshot?.emergencyActive) {
+    host.hidden = true;
+    host.replaceChildren();
+    if (focused && !state.confirmation) state.composerCtl?.focus();
+    return;
+  }
+  const input = h("input", {
+    id: "live-question-answer", class: "input", type: "text", value: question.draft,
+    "aria-describedby": "live-question-content",
+    maxlength: 4000, autocomplete: "off", disabled: question.submitting,
+  }) as HTMLInputElement;
+  const reply = h("button", {
+    id: "live-question-reply", class: "btn btn-primary btn-sm", type: "submit",
+    disabled: question.submitting || !question.draft.trim(),
+  }, t("questionReply")) as HTMLButtonElement;
+  input.oninput = () => {
+    question.draft = input.value;
+    reply.disabled = !input.value.trim();
+  };
+  const microphone = h("button", {
+    id: "live-question-mic", class: "btn btn-sm", type: "button",
+    disabled: question.submitting || question.microphone !== "ready",
+    onclick: async () => {
+      if (state.liveQuestion !== question || state.snapshot?.emergencyActive || state.confirmation
+        || question.microphone !== "ready" || question.submitting) return;
+      question.microphone = "requested";
+      renderLiveQuestion();
+      try {
+        await api.startQuestionMicrophone(question.id);
+      } catch (error) {
+        if (state.liveQuestion !== question) return;
+        question.microphone = "finished";
+        question.error = errorMessage(error);
+        renderLiveQuestion();
+      }
+    },
+  }, t("questionSpeak"));
+  const status = question.error || (question.microphone === "listening" ? t("questionListening")
+    : question.microphone === "requested" ? t("questionMicOpening") : "");
+  host.replaceChildren(h("form", { class: "live-question-form", onsubmit: async (event: Event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text || state.liveQuestion !== question || state.snapshot?.emergencyActive || state.confirmation || question.submitting) return;
+    question.submitting = true;
+    renderLiveQuestion();
+    try {
+      await api.answerLiveQuestion(question.id, text);
+    } catch (error) {
+      if (state.liveQuestion !== question) return;
+      question.submitting = false;
+      question.error = errorMessage(error);
+      renderLiveQuestion();
+    }
+  } },
+  h("p", { id: "live-question-content", class: "live-question-text", role: "status" }, question.text),
+  h("label", { for: input.id }, t("questionAnswerLabel")),
+  h("div", { class: "row" }, input, reply, microphone),
+  h("span", { class: "muted live-question-status", role: "status" }, status)));
+  host.hidden = false;
+  if (focused && !state.confirmation) {
+    const target = document.getElementById(focused) as HTMLInputElement | HTMLButtonElement | null;
+    if (target && !target.disabled) target.focus();
+    else if (!input.disabled) input.focus();
+  }
+}
+
+function liveQuestionHost(): HTMLElement {
+  const host = h("div", { id: "live-question-prompt", class: "live-question", hidden: true });
+  renderLiveQuestion(host);
+  return host;
+}
+
+function applyLiveQuestion(event: Record<string, unknown>, revision = ++questionRevision): void {
+  if (revision !== questionRevision || typeof event.questionId !== "string") return;
+  if (event.active === true && !state.snapshot?.emergencyActive) {
+    if (state.liveQuestion?.id !== event.questionId) {
+      state.liveQuestion = {
+        id: event.questionId, text: String(event.question ?? ""), draft: "",
+        microphone: "ready", submitting: false, error: "",
+      };
+    }
+    if (event.error && state.liveQuestion) {
+      state.liveQuestion.microphone = "finished";
+      state.liveQuestion.error = String(event.error);
+    }
+    renderLiveQuestion();
+  } else if (state.liveQuestion?.id === event.questionId) {
+    state.liveQuestion = null;
+    renderLiveQuestion();
+  }
+}
+
+async function restoreLiveQuestion(): Promise<void> {
+  const revision = questionRevision;
+  try {
+    const last = await api.getLastAgentQuestion();
+    if (last?.active) applyLiveQuestion(last, revision);
+  } catch { /* the window still receives live question events */ }
+}
+
+// A cancellation may not emit confirmation_resolved. Invalidate in-flight
+// queue reads as well, so they cannot bring a stale dialog back.
+function handleWindowLifecycle(ev: any): void {
+  const request = state.confirmation;
+  if (ev.type === "agent_question") {
+    applyLiveQuestion(ev);
+  } else if (ev.type === "dictation" && ev.scope === "question" && state.liveQuestion) {
+    const next = ev.active ? "listening" : "finished";
+    if (next !== state.liveQuestion.microphone) {
+      state.liveQuestion.microphone = next;
+      renderLiveQuestion();
+    }
+  } else if (ev.type === "confirmation_resolved") {
+    confirmationRevision++;
+    if (request?.id === ev.id) dismissConfirmation(true);
+    if (!state.confirmation) void refreshConfirmations();
+  } else if (ev.type === "emergency_stop") {
+    if (state.snapshot) state.snapshot.emergencyActive = ev.active;
+    if (ev.active) {
+      confirmationRevision++;
+      questionRevision++;
+      state.liveQuestion = null;
+      renderLiveQuestion();
+      dismissConfirmation();
+      restoreModalFocus(); // also covers a cancelled in-flight queue read
+      discardDictation();
+      void handleVoiceEvent({ type: "state_changed", state: "idle" });
+    }
+    state.composerCtl?.update();
+  } else if (ev.type === "task_finished" ||
+    (ev.type === "task_state_changed" && ["completed", "failed", "cancelled"].includes(ev.state))) {
+    questionRevision++;
+    state.liveQuestion = null;
+    renderLiveQuestion();
+    confirmationRevision++;
+    if (ev.taskId && request?.taskId === ev.taskId) dismissConfirmation(true);
+    if (!state.confirmation && modalFocusReturn && !$("#modal-root")?.childElementCount) {
+      void refreshConfirmations();
+    }
+  }
 }
 
 function isVisualRequest(text: string): boolean {
@@ -376,67 +580,102 @@ async function releaseOverlayFocus(): Promise<void> {
 }
 
 function openConfirmation(request: T.ConfirmationRequest, returnFocus = false): void {
-  if (state.confirmation && state.confirmation.id !== request.id) {
-    // Queue handled by runtime; show the newest only when nothing else is open.
-  }
+  // Never replace a decision underneath a click or a keyboard shortcut.
+  // The runtime owns the queue and returns the oldest live request first.
+  if (state.confirmation || state.snapshot?.emergencyActive ||
+      !Number.isFinite(request.expiresAtUnixMs) || request.expiresAtUnixMs <= Date.now()) return;
   state.confirmation = request;
+  confirmationRevision++;
   const privileged = request.risk === "privileged";
-  const scopeName = `scope-${request.id}`;
-  const scopeRadio = (value: string, label: string, checked = false, disabled = false) =>
-    h("label", { class: "scope-option" }, h("input", { type: "radio", name: scopeName, value, checked, disabled }), label);
-  let backdrop: HTMLElement;
-  const actions = h("div", { class: "modal-actions" },
-    h("button", { class: "btn", onclick: () => { void respond(false); } }, t("deny")),
-    h("button", { class: "btn btn-primary", onclick: () => {
-      const scope = (document.querySelector(`input[name="${scopeName}"]:checked`) as HTMLInputElement | null)?.value ?? "once";
-      void respond(true, scope as "once" | "session" | "always");
-    } }, t("approveOnce")),
-  );
-  async function respond(approved: boolean, scope?: "once" | "session" | "always"): Promise<void> {
-    closeModal();
-    state.confirmation = null;
+  type Scope = "once" | "session" | "always";
+  const labels = { once: t("approveOnce"), session: t("approveSession"), always: t("approveAlways") };
+  let selected: Scope = "once";
+  let responding = false;
+  const deny = h("button", { class: "btn", type: "button", onclick: () => void respond(false) }, t("deny"));
+  const approve = h("button", {
+    class: "btn btn-primary", type: "button", onclick: () => void respond(true),
+  }, labels.once);
+  const scopeRadio = (scope: Scope) => h("label", { class: "scope-option" },
+    h("input", {
+      type: "radio", name: "confirmation-scope", value: scope,
+      checked: scope === "once", disabled: privileged && scope !== "once",
+      onchange: () => {
+        if (privileged || responding) return;
+        selected = scope;
+        approve.textContent = labels[scope];
+      },
+    }), labels[scope]);
+
+  async function respond(approved: boolean): Promise<void> {
+    if (responding || state.confirmation !== request) return;
+    if (Date.now() >= request.expiresAtUnixMs) {
+      dismissConfirmation(true);
+      void refreshConfirmations();
+      return;
+    }
+    responding = true;
+    deny.disabled = approve.disabled = true;
     try {
       if (approved && returnFocus) await releaseOverlayFocus();
-      await api.respondConfirmation(request.id, approved, scope);
+      await api.respondConfirmation(request.id, approved, approved ? (privileged ? "once" : selected) : undefined);
       if (approved) toast("Permission granted", "ok");
     } catch (err) {
       if (returnFocus) await getCurrentWindow().show().catch(() => {});
       toast(errorMessage(err), "error");
+    } finally {
+      // The resolution event can arrive before IPC returns and already have
+      // opened another request. Never close or approve that next dialog.
+      if (state.confirmation === request) {
+        dismissConfirmation(true);
+        void refreshConfirmations();
+      }
     }
-    void refreshConfirmations();
   }
   const content = h("div", {},
     h("div", { class: "modal-head" },
       h("span", { class: `risk risk_${request.risk}` }, riskLabel(request.risk)),
-      h("h2", {}, t("confirmTitle")),
+      h("h2", { id: "confirmation-title" }, t("confirmTitle")),
       h("span", { class: "spacer" }),
       h("span", { class: "eyebrow mono" }, request.category),
     ),
-    h("div", { class: "confirm-summary" }, request.summary),
-    h("div", { class: "confirm-consequences" }, request.consequences),
+    h("div", { class: "confirm-summary", id: "confirmation-summary" }, request.summary),
+    h("div", { class: "confirm-consequences", id: "confirmation-consequences" }, request.consequences),
     h("div", { class: "confirm-action mono" }, JSON.stringify(request.action, null, 2)),
-    h("div", { class: "scope-options" },
-      scopeRadio("once", t("approveOnce"), true),
-      scopeRadio("session", t("approveSession"), false, privileged),
-      scopeRadio("always", t("approveAlways"), false, privileged),
-    ),
-    privileged ? h("div", { class: "confirm-warning" }, "Privileged actions can only be approved for this single action.") : null,
-    actions,
+    h("div", { class: "scope-options", role: "radiogroup", "aria-label": t("permissionScope") },
+      scopeRadio("once"), scopeRadio("session"), scopeRadio("always")),
+    privileged ? h("div", { class: "confirm-warning" }, t("privilegedWarning")) : null,
+    h("div", { class: "modal-actions" }, deny, approve),
   );
-  backdrop = showModal(content);
-  backdrop.addEventListener("mousedown", (ev) => { if (ev.target === backdrop) { void respond(false); } });
+  const backdrop = showModal(content);
+  const dialog = backdrop.querySelector('[role="dialog"]')!;
+  dialog.setAttribute("aria-labelledby", "confirmation-title");
+  dialog.setAttribute("aria-describedby", "confirmation-summary confirmation-consequences");
+  backdrop.addEventListener("mousedown", (ev) => { if (ev.target === backdrop) void respond(false); });
   confirmKeyHandler = (ev: KeyboardEvent) => {
-    if (ev.key === "Escape") { ev.preventDefault(); void respond(false); }
+    if (ev.key === "Escape" && !ev.repeat && !ev.isComposing) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void respond(false);
+    }
   };
   document.addEventListener("keydown", confirmKeyHandler);
-  setTimeout(() => ($(".modal-actions .btn", content) as HTMLButtonElement | null)?.focus(), 20);
+  deny.focus();
+  confirmationExpiry = window.setTimeout(() => {
+    if (state.confirmation !== request) return;
+    dismissConfirmation(true);
+    void refreshConfirmations();
+  }, Math.max(0, request.expiresAtUnixMs - Date.now()));
 }
 
 async function refreshConfirmations(): Promise<void> {
+  const revision = ++confirmationRevision;
   try {
     const pending = await api.pendingConfirmations();
-    if (!state.confirmation && pending.length > 0) openConfirmation(pending[0]);
-  } catch { /* ignore */ }
+    if (confirmationRevision === revision && !state.confirmation && pending.length) openConfirmation(pending[0]);
+  } catch { /* No local grant or fallback on a failed queue read. */ }
+  finally {
+    if (confirmationRevision === revision && !state.confirmation) restoreModalFocus();
+  }
 }
 
 async function refreshSessions(): Promise<void> {
@@ -452,15 +691,25 @@ function resetDictation(): void {
 function currentComposerText(): string {
   return state.composerCtl?.get() ?? "";
 }
+function ownsDictationPreview(): boolean {
+  const d = state.dictation;
+  return currentComposerText() === mergeDictation(d.baseText, d.partial);
+}
+function discardDictation(): void {
+  applyFinalDictation("");
+}
 function applyFinalDictation(finalText: string): void {
   const d = state.dictation;
-  const base = d.baseText || currentComposerText();
+  if (!d.active) return;
+  // Only replace our own preview. The initial draft can legitimately be empty,
+  // and a manual edit made while waiting for Hex always takes precedence.
+  const replacePreview = ownsDictationPreview();
   resetDictation();
-  state.composerCtl?.set(mergeDictation(base, finalText));
+  if (replacePreview) state.composerCtl?.set(mergeDictation(d.baseText, finalText));
   state.composerCtl?.update();
 }
 function handleDictationEvent(ev: any): void {
-  if (!ev) return;
+  if (!ev || state.snapshot?.emergencyActive) return;
   const d = state.dictation;
   if (ev.active) {
     if (!d.active) {
@@ -470,8 +719,10 @@ function handleDictationEvent(ev: any): void {
     }
     if (d.phase === "stopping") return; // keep the last stable text until finish resolves
     if (d.phase === "starting") { d.phase = "listening"; d.busy = false; }
-    d.partial = ev.partial ?? "";
-    state.composerCtl?.set(mergeDictation(d.baseText, d.partial));
+    if (ownsDictationPreview()) {
+      d.partial = ev.partial ?? "";
+      state.composerCtl?.set(mergeDictation(d.baseText, d.partial));
+    }
     state.composerCtl?.update();
     return;
   }
@@ -482,17 +733,11 @@ function handleDictationEvent(ev: any): void {
     else state.composerCtl?.update();
     return;
   }
-  if (ev.error) {
-    toast(String(ev.error), "error");
-    const base = d.baseText;
-    resetDictation();
-    if (base !== currentComposerText()) state.composerCtl?.set(base);
-  }
-  resetDictation();
-  state.composerCtl?.update();
+  if (ev.error && d.active) toast(String(ev.error), "error");
+  discardDictation();
 }
 async function toggleHexDictation(): Promise<void> {
-  if (state.dictation.busy) return;
+  if (state.dictation.busy || state.confirmation || state.snapshot?.emergencyActive) return;
   const ctl = state.composerCtl;
   const d = state.dictation;
   if (d.active) {
@@ -501,34 +746,36 @@ async function toggleHexDictation(): Promise<void> {
     ctl?.update();
     try {
       const finalText = await api.dictationStop();
-      if (state.dictation.active) applyFinalDictation(finalText);
+      // A completion event may have settled this request, or the user may
+      // already have started another capture. Never change its contents.
+      if (state.dictation !== d) return;
+      if (finalText) applyFinalDictation(finalText);
+      else discardDictation();
     } catch (err) {
+      if (state.dictation !== d) return;
       toast(errorMessage(err), "error");
-      const base = state.dictation.baseText;
-      resetDictation();
-      if (base !== currentComposerText()) ctl?.set(base);
+      discardDictation();
     }
-    resetDictation();
-    ctl?.update();
-    ctl?.focus();
   } else {
     state.dictation = { active: true, baseText: currentComposerText(), partial: "", busy: true, phase: "starting" };
+    const current = state.dictation;
     ctl?.update();
     try {
       await api.dictationStart();
+      if (state.dictation !== current) return;
       if (state.dictation.phase === "starting") {
         state.dictation.phase = "listening";
-        // Starting is over: allow the next mic click to finish dictation.
         state.dictation.busy = false;
       }
       api.hexStatus().then((h) => { if (state.snapshot) state.snapshot.hex = h; }).catch(() => {});
     } catch (err) {
-      resetDictation();
+      if (state.dictation !== current) return;
+      discardDictation();
       toast(errorMessage(err), "error");
     }
     ctl?.update();
-    ctl?.focus();
   }
+  if (!state.confirmation) ctl?.focus();
 }
 
 function continuousVoiceActive(): boolean {
@@ -541,11 +788,32 @@ function updateVoiceButtons(): void {
   const label = active ? t("voiceAlwaysStop") : t("voiceAlwaysStart");
   document.querySelectorAll<HTMLButtonElement>(".voice-toggle").forEach((btn) => {
     btn.classList.toggle("active", active);
+    btn.disabled = Boolean(state.snapshot?.emergencyActive);
     btn.setAttribute("aria-pressed", String(active));
     btn.title = label + " (Ctrl+Shift+V)";
     btn.setAttribute("aria-keyshortcuts", "Control+Shift+V");
     btn.setAttribute("aria-label", label);
   });
+}
+function updateComposerVoiceControls(mic: HTMLButtonElement, status: HTMLElement): void {
+  updateVoiceButtons();
+  const d = state.dictation;
+  mic.classList.toggle("active", d.active);
+  mic.setAttribute("aria-pressed", String(d.active));
+  const label = d.active ? t("dictationStopTitle") : t("dictationTitle");
+  mic.title = label;
+  mic.setAttribute("aria-label", label);
+  mic.disabled = d.busy || Boolean(state.snapshot?.emergencyActive);
+  status.classList.toggle("hidden", !d.active);
+  // Don't re-announce a stable phase for every new word or typed character.
+  const text = !d.active ? "" : d.phase === "starting" ? t("dictationStarting")
+    : d.phase === "stopping" ? t("transcribing") : t("dictationListening");
+  if (status.textContent === text) return;
+  status.replaceChildren();
+  if (text) status.append(
+    h("span", { class: d.phase === "starting" ? "dot pulse" : "dot", "aria-hidden": "true" }),
+    h("span", {}, text),
+  );
 }
 function makeVoiceToggleButton(): HTMLButtonElement {
   return h("button", {
@@ -565,17 +833,21 @@ async function toggleContinuousVoice(): Promise<void> {
   }
 }
 async function changeContinuousVoice(): Promise<void> {
+  if (state.snapshot?.emergencyActive) return;
   if (continuousVoiceActive()) {
-    try { await api.voiceStop(); } catch (err) { toast(errorMessage(err), "error"); return; }
-    if (state.snapshot) { state.snapshot.voice.listening = false; state.snapshot.voice.state = "idle"; }
-    updateVoiceStrip();
-    updateVoiceButtons();
+    try { await api.voiceStop(); } catch (err) {
+      // Do not show the microphone as off before the runtime acknowledges it.
+      toast(errorMessage(err), "error");
+      return;
+    }
+    await handleVoiceEvent({ type: "state_changed", state: "idle" });
     return;
   }
   try {
     // The overlay can outlive a settings change in the main window.
     // Let the runtime read the latest language without persisting an override.
     await api.voiceStart({ mode: "hands_free" });
+    if (state.snapshot?.emergencyActive) return;
     if (state.snapshot) { state.snapshot.voice.listening = true; state.snapshot.voice.state = "listening"; }
     await refreshSnapshot();
     updateVoiceStrip();
@@ -589,6 +861,7 @@ async function changeContinuousVoice(): Promise<void> {
 
 async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
   const ev = envelope.event as any;
+  handleWindowLifecycle(ev);
   switch (ev.type) {
     case "session_created":
     case "session_updated":
@@ -656,11 +929,6 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
     }
     case "confirmation_requested": {
       openConfirmation(ev.request as T.ConfirmationRequest);
-      break;
-    }
-    case "confirmation_resolved": {
-      if (state.confirmation?.id === ev.id) { closeModal(); state.confirmation = null; }
-      void refreshConfirmations();
       break;
     }
     case "permissions_changed": {
@@ -735,7 +1003,6 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
       break;
     }
     case "emergency_stop": {
-      if (state.snapshot) state.snapshot.emergencyActive = ev.active;
       renderBanner();
       if (ev.active) { toast(`Stop: ${ev.reason}`, "error"); }
       break;
@@ -759,24 +1026,27 @@ function pushLiveLog(entry: LiveLogEntry): void {
 
 async function handleVoiceEvent(ev: any): Promise<void> {
   if (!state.snapshot) return;
+  if (state.snapshot.emergencyActive && !(ev.type === "state_changed" && ev.state === "idle")) return;
   if (ev.type === "audio_level") {
     updateVoiceStripLevel(Number(ev.rms || 0));
     return;
   }
-  state.snapshot.voice.state = ev.type === "state_changed" ? ev.state : state.snapshot.voice.state;
+  const voice = state.snapshot.voice;
   if (ev.type === "output_muted") {
-    state.snapshot.voice.muted = Boolean(ev.muted);
+    voice.muted = Boolean(ev.muted);
     toast(getLang() === "es" ? (ev.muted ? "Voz silenciada" : "Voz activada") : (ev.muted ? "Voice output muted" : "Voice output unmuted"), "info");
     const output = $("#voice-output-mute") as HTMLButtonElement | null;
     if (output) { output.setAttribute("aria-pressed", String(Boolean(ev.muted))); output.textContent = voiceOutputMuteLabel(Boolean(ev.muted)); }
   }
-  if (ev.type === "state_changed") state.snapshot.voice.listening = ev.state === "listening" || ev.state === "capturing";
-  if (ev.type === "partial_transcript") state.snapshot.voice.partial = ev.text;
-  if (ev.type === "final_transcript") { state.snapshot.voice.lastTranscript = ev.text; state.snapshot.voice.partial = ""; }
-  if (ev.type === "speech_started") state.snapshot.voice.partial = "";
+  const next = reduceStatusEvent(statusFromVoice(voice), { type: "voice", event: ev });
+  voice.state = next.voicePhase;
+  voice.speaking = next.voicePhase === "speaking";
+  voice.listening = next.voiceActive;
+  voice.partial = next.voiceDetail;
+  if (ev.type === "final_transcript" && next.voiceActive) voice.lastTranscript = next.voiceDetail;
   if (ev.type === "error") toast(ev.message, "error");
   if (ev.type === "emergency_command") toast(`Emergency command: ${ev.phrase}`, "error");
-  if (ev.type === "error" || ev.type === "state_changed") updateVoiceButtons();
+  updateVoiceButtons();
   updateVoiceStrip();
 }
 
@@ -858,12 +1128,8 @@ function profileLabel(p: string): string {
 }
 
 function preferredModelRef(): string {
-  // With no explicit default, suggest a free OpenCode model first (works out
-  // of the box when the local OpenCode service is running), then any free
-  // remote model, then a local one.
-  const preferred = state.models.find((m) => m.free === true && m.reference.provider === "opencode")
-    ?? state.models.find((m) => m.free === true && !m.local)
-    ?? state.models.find((m) => m.local);
+  const snap = state.snapshot;
+  const preferred = snap && suggestAutomaticModel(state.models, snap.providers, snap.settings.execution.profile);
   return preferred ? shortModel(preferred.reference) : "";
 }
 function modelLabelForFooter(): string {
@@ -911,19 +1177,30 @@ function renderSessionList(): void {
   }
 }
 
+function overlayShortcut(snap = state.snapshot): string {
+  return snap?.hotkeyRegistered ? (snap.settings.execution.hotkey ?? "") : "";
+}
+
+function composerShortcutHint(snap = state.snapshot): string {
+  const key = overlayShortcut(snap);
+  return t("enterHint") + (key ? ` · ${key} ${t("overlayLabel")}` : "");
+}
+
 function renderTopbar(): void {
   const bar = $("#topbar");
   if (!bar) return;
   const titles: Record<ViewName, string> = { chat: t("chat"), live: t("live"), guide: t("guide"), code: t("code"), settings: t("settingsTitle") };
   const snap = state.snapshot;
+  const key = overlayShortcut(snap);
+  const overlayTitle = t("overlayHint") + (key ? ` (${key})` : "");
   bar.replaceChildren(
     h("span", { class: "topbar-title" }, titles[state.view]),
     h("span", { class: "topbar-meta truncate" }, state.view === "chat" && snap?.session ? `· ${snap.session.title}` : ""),
     h("span", { class: "spacer" }),
     h("span", { class: "badge" + (snap?.settings.execution.profile === "offline" ? " badge-ok" : " badge-accent") }, profileLabel(snap?.settings.execution.profile ?? "free")),
     h("button", {
-      class: "btn btn-sm", title: t("overlayHint"), "aria-label": t("overlayHint"), onclick: async () => { try { await api.toggleOverlay(); } catch (err) { toast(errorMessage(err), "error"); } },
-    }, icon("window", "icon icon-sm"), h("span", {}, "Overlay")),
+      class: "btn btn-sm", title: overlayTitle, "aria-label": overlayTitle, onclick: async () => { try { await api.toggleOverlay(); } catch (err) { toast(errorMessage(err), "error"); } },
+    }, icon("window", "icon icon-sm"), h("span", {}, t("overlayLabel"))),
     h("button", {
       class: "btn btn-danger btn-sm",
       title: snap?.globalStopKey ? t("stopKeyActive", { key: snap.globalStopKey }) : t("emergency"),
@@ -1019,6 +1296,8 @@ async function refreshSnapshot(): Promise<void> {
     renderSidebar();
     renderTopbar();
     renderBanner();
+    const hint = $("#composer-keyhint");
+    if (hint) hint.textContent = composerShortcutHint(snap);
     updateVoiceStrip();
   } catch { /* ignore */ }
 }
@@ -1026,7 +1305,7 @@ async function refreshSnapshot(): Promise<void> {
 const voiceLevelHistory = [0, 0, 0, 0];
 function updateVoiceStripLevel(rms: number): void {
   const strip = $("#voice-strip");
-  if (!strip) return;
+  if (!strip?.classList.contains("listening")) return;
   voiceLevelHistory.shift();
   voiceLevelHistory.push(normalizeMicLevel(rms));
   strip.querySelectorAll<HTMLElement>(".voice-bars i").forEach((bar, i) => {
@@ -1036,17 +1315,21 @@ function updateVoiceStripLevel(rms: number): void {
 function updateVoiceStrip(): void {
   const strip = $("#voice-strip");
   if (!strip || !state.snapshot) return;
-  const v = state.snapshot.voice;
-  const show = v.listening || continuousVoiceActive() || Boolean(v.partial);
-  strip.classList.toggle("hidden", !show);
-  strip.className = "voice-strip" + (v.listening ? " listening" : "") + (show ? "" : " hidden");
+  const status = deriveStatus(statusFromVoice(state.snapshot.voice));
+  const metering = status.active && status.mode === "listening";
+  strip.classList.toggle("hidden", !status.active);
+  strip.classList.toggle("listening", metering);
+  if (!metering) voiceLevelHistory.fill(0);
+  if (!status.active) {
+    strip.replaceChildren();
+    return;
+  }
   strip.replaceChildren(
     h("span", { class: "voice-indicator" },
-      h("span", { class: "voice-bars", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i")),
-      v.listening ? t("listening") : t("notListening"),
+      metering ? h("span", { class: "voice-bars", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i")) : null,
+      t(status.mode),
     ),
-    h("span", { class: "truncate muted", style: "flex:1" }, v.partial || v.lastTranscript || ""),
-    h("span", { class: "eyebrow mono" }, v.state),
+    h("span", { class: "truncate muted", style: "flex:1", dir: "auto" }, status.detail),
   );
   strip.querySelectorAll<HTMLElement>(".voice-bars i").forEach((bar, i) => {
     bar.style.setProperty("--h", (voiceLevelHistory[i] ?? 0).toFixed(3));
@@ -1099,24 +1382,7 @@ function renderChatView(): HTMLElement {
   }
   function updateChrome(): void {
     if (!micBtn || !sendBtn) return;
-    updateVoiceButtons();
-    const d = state.dictation;
-    micBtn.classList.toggle("active", d.active);
-    micBtn.setAttribute("aria-pressed", String(d.active));
-    const micLabel = d.active ? t("dictationStopTitle") : t("dictationTitle");
-    micBtn.title = micLabel;
-    micBtn.setAttribute("aria-label", micLabel);
-    micBtn.disabled = d.phase === "starting";
-    if (d.phase === "starting") {
-      dictationEl.className = "dictation-status";
-      dictationEl.replaceChildren(h("span", { class: "dot pulse" }), h("span", {}, t("dictationStarting")));
-    } else if (d.active) {
-      dictationEl.className = "dictation-status";
-      dictationEl.replaceChildren(h("span", { class: "dot" }), h("span", {}, t("dictationListening")));
-    } else {
-      dictationEl.className = "dictation-status hidden";
-      dictationEl.replaceChildren();
-    }
+    updateComposerVoiceControls(micBtn, dictationEl);
     const streaming = streamingHere();
     const task = activeTaskForSession();
     const stopping = streaming || Boolean(task);
@@ -1168,8 +1434,8 @@ function renderChatView(): HTMLElement {
     ),
     fileInput,
   );
-  composerWrap.append(composer, h("div", { class: "composer-foot" },
-    h("span", {}, t("enterHint")),
+  composerWrap.append(liveQuestionHost(), composer, h("div", { class: "composer-foot" },
+    h("span", { id: "composer-keyhint" }, composerShortcutHint(snap)),
     h("span", { id: "composer-status" }, snap.session?.ephemeral ? t("ephemeralHint") : ""),
   ));
   view.append(strip, composerWrap);
@@ -1279,10 +1545,10 @@ function renderChatView(): HTMLElement {
     } finally {
       sending = false;
       updateChrome();
-      textarea.focus();
+      if (!state.confirmation) textarea.focus();
     }
   }
-  setTimeout(() => textarea.focus(), 30);
+  setTimeout(() => { if (!state.confirmation) textarea.focus(); }, 30);
   return view;
 }
 
@@ -1328,13 +1594,21 @@ async function renderMessages(): Promise<void> {
     const hints: [string, string][] = getLang() === "es"
       ? [["folder", "Busca mi currículum en Descargas"], ["window", "¿Qué ventanas tengo abiertas?"], ["live", "Abre Firefox y busca una receta de tortilla"], ["book", "Enséñame cómo guardar este archivo"]]
       : [["folder", "Find my CV in Downloads"], ["window", "What windows do I have open?"], ["live", "Open Firefox and search for a tortilla recipe"], ["book", "Show me how to save this file"]];
+    const needsModel = !session?.model && !snap.settings.execution.defaultModel?.trim() && !preferredModelRef();
     inner.append(h("div", { class: "welcome" },
       brandMarkSvg("welcome-mark"),
       h("h1", {}, t("emptyChatTitle")),
-      h("p", {}, t("emptyChatBody")),
+      h("p", {}, needsModel ? t("firstModelHint") : t("emptyChatBody")),
+      needsModel ? h("div", { id: "model-setup" },
+        h("button", { class: "btn btn-primary", type: "button", onclick: () => {
+          state.settingsTab = "models";
+          switchView("settings");
+          $("#settings-content .btn")?.focus();
+        } }, t("setUpModels")),
+      ) : null,
       h("button", { class: "launch-overlay", type: "button", onclick: () => void api.toggleOverlay().catch(err => toast(errorMessage(err), "error")) },
         icon("window"), t("tryOverlay"), snap.activeHotkey ? h("kbd", {}, snap.activeHotkey) : null),
-      h("div", { class: "hints" }, ...hints.map(([iconName, text]) => h("button", {
+      h("div", { class: "hints" }, ...(needsModel ? hints.slice(0, 2) : hints).map(([iconName, text]) => h("button", {
         class: "hint-card", type: "button",
         onclick: () => { state.composerCtl?.set(text); state.composerCtl?.focus(); state.composerCtl?.update(); },
       }, icon(iconName), h("span", {}, text)))),
@@ -1564,23 +1838,37 @@ function renderLocalVisionPanel(): HTMLElement {
 function renderGuidePanel(): HTMLElement {
   const page = h("div", { class: "page" });
   const inner = h("div", { class: "page-inner" });
-  const input = h("input", { class: "input", placeholder: t("guidePlaceholder"), "aria-label": t("guidePlaceholder") }) as HTMLInputElement;
-  const startBtn = h("button", { class: "btn btn-primary", onclick: async () => {
-    const text = input.value.trim();
-    if (!text) return;
-    startBtn.disabled = true;
-    try {
-      const res = await api.startGuide(text);
-      state.guide = res.guide;
-      input.value = "";
-      renderView();
-    } catch (err) { toast(errorMessage(err), "error"); }
-    finally { startBtn.disabled = false; }
-  } }, t("guideStart"));
+  const readiness = state.snapshot?.guideReadiness;
+  const blocked = readiness === "unavailable";
+  const hint = blocked ? t("guideUnavailable")
+    : readiness === "accessible_only" ? t("guideAccessibleOnly")
+    : readiness === "limited_capture" ? t("guideLimitedCapture")
+    : "";
+  const describedBy = hint ? "guide-readiness" : null;
+  const input = h("input", {
+    id: "guide-instruction", class: "input", placeholder: t("guidePlaceholder"),
+    "aria-label": t("guidePlaceholder"), "aria-describedby": describedBy, disabled: blocked,
+  }) as HTMLInputElement;
+  const startBtn = h("button", {
+    class: "btn btn-primary", disabled: blocked, "aria-describedby": describedBy,
+    onclick: async () => {
+      const text = input.value.trim();
+      if (blocked || !text) return;
+      startBtn.disabled = true;
+      try {
+        const res = await api.startGuide(text);
+        state.guide = res.guide;
+        input.value = "";
+        renderView();
+      } catch (err) { toast(errorMessage(err), "error"); }
+      finally { startBtn.disabled = false; }
+    },
+  }, t("guideStart"));
   input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") startBtn.click(); });
   inner.append(
     h("div", { class: "panel" },
       h("div", { class: "page-head" }, h("h2", {}, t("guideTitle")), h("p", {}, t("guideHint"))),
+      hint ? h("p", { id: "guide-readiness", class: "hint", role: "status" }, hint) : null,
       h("div", { class: "row" }, input, startBtn),
     ),
   );
@@ -1778,7 +2066,7 @@ function renderSettingsView(): HTMLElement {
     ["accessibility", t("tabAccessibility")], ["doctor", t("tabDoctor")],
   ];
   const tabBar = h("div", { class: "settings-tabs", role: "tablist", "aria-label": t("settingsTitle") }, ...tabs.map(([id, label]) =>
-    h("button", { class: `settings-tab${state.settingsTab === id ? " active" : ""}`, role: "tab", "aria-selected": state.settingsTab === id ? "true" : "false", onclick: () => { state.settingsTab = id; if (id === "voice") void loadDevices(); if (id === "models") void refreshModelsUI(); renderView(); } }, label),
+    h("button", { class: `settings-tab${state.settingsTab === id ? " active" : ""}`, role: "tab", "aria-selected": state.settingsTab === id ? "true" : "false", onclick: () => { state.settingsTab = id; renderView(); } }, label),
   ));
   const content = h("div", { class: "settings-content", id: "settings-content" });
   page.append(h("div", { class: "page-inner", style: "max-width:1080px" }, h("div", { class: "page-head" }, h("h2", {}, t("settingsTitle")), h("p", {}, t("validConfig"))), h("div", { class: "settings-layout" }, tabBar, content)));
@@ -1799,22 +2087,29 @@ function renderSettingsView(): HTMLElement {
   return page;
 }
 
-async function loadDevices(): Promise<void> {
-  try { state.devices = await api.voiceDevices(); } catch { state.devices = { inputs: [], outputs: [] }; }
-}
 async function refreshModelsUI(): Promise<void> {
   try { state.models = await api.listModels(true); state.snapshot = await api.snapshot(); renderSidebar(); (document.querySelector("#settings-content") && (window as any).__noop)?.(); if (state.view === "settings") renderView(); } catch (err) { toast(errorMessage(err), "error"); }
 }
 
 async function saveExecution(patch: Partial<T.ExecutionSettings>): Promise<boolean> {
+  const changesShortcut = patch.hotkey !== undefined && patch.hotkey !== state.snapshot?.settings.execution.hotkey;
   try {
     const result = await api.updateSettings({ execution: patch });
     state.snapshot!.settings = result.settings;
+    state.snapshot!.hotkeyRegistered = result.hotkeyRegistered;
+    state.snapshot!.hotkeyError = result.hotkeyError;
     applyAppearance();
     await refreshSnapshot();
+    if (changesShortcut && !result.hotkeyRegistered) {
+      toast(t("hotkeySaveFailed") + (result.hotkeyError ? ` ${result.hotkeyError}` : ""), "error");
+      return false;
+    }
     toast(t("saved"), "ok");
     return true;
-  } catch (err) { toast(errorMessage(err), "error"); return false; }
+  } catch (err) {
+    toast((changesShortcut ? t("hotkeySaveFailed") + " " : "") + errorMessage(err), "error");
+    return false;
+  }
 }
 async function saveVoice(patch: Partial<T.VoiceSettings>): Promise<boolean> {
   try {
@@ -1852,11 +2147,13 @@ function selectOf(options: [string, string][], value: string, onChange: (v: stri
 }
 
 function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
-  const hotkey = h("input", { class: "input", value: exec.hotkey }) as HTMLInputElement;
+  const hotkey = state.snapshot?.hotkeySupported === false
+    ? null
+    : h("input", { class: "input", value: exec.hotkey }) as HTMLInputElement;
   const defaultModelSel = h("select", { class: "select" }) as HTMLSelectElement;
   modelOptions(defaultModelSel, exec.defaultModel ?? "");
   const profileSel = selectOf([
-    ["offline", t("profileOffline") + " — no external connections"],
+    ["offline", t("profileOffline") + " — " + t("profileOfflineHint")],
     ["free", t("profileFree") + " — local + free models"],
     ["private_cloud", t("profilePrivate") + " — authorized providers"],
     ["hybrid", t("profileHybrid") + " — local perception, remote reasoning"],
@@ -1865,7 +2162,7 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
     const ok = await saveExecution({
       profile: profileSel.value as T.ExecutionSettings["profile"],
       defaultModel: defaultModelSel.value || "",
-      ...(hotkey.value.trim() === exec.hotkey ? {} : { hotkey: hotkey.value.trim() }),
+      ...(hotkey && hotkey.value.trim() !== exec.hotkey ? { hotkey: hotkey.value.trim() } : {}),
     });
     if (ok) renderView();
   } }, t("save"));
@@ -1875,9 +2172,12 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
       h("div", { class: "form-grid" },
         field(t("profile"), profileSel),
         field(t("defaultModel"), defaultModelSel),
-        field(t("hotkey"), hotkey, state.snapshot?.activeHotkey ? t("shortcutActive", { key: state.snapshot.activeHotkey }) : t("hotkeyHint")),
+        hotkey
+          ? field(t("hotkey"), hotkey, (state.snapshot?.activeHotkey ? t("shortcutActive", { key: state.snapshot.activeHotkey }) : t("hotkeyHint")) + (overlayShortcut() ? "" : " " + t("hotkeyUnavailable")))
+          : h("div", { class: "field", id: "shortcut-unavailable" },
+              h("strong", {}, t("hotkey")), h("span", { class: "hint" }, t("hotkeyUnsupported"))),
       ),
-      state.snapshot?.platform.platform.toLowerCase().startsWith("win")
+      state.snapshot?.platform?.platform?.toLowerCase().startsWith("win")
         ? h("p", { class: "hint muted" }, state.snapshot.globalStopKey
           ? t("stopKeyActive", { key: state.snapshot.globalStopKey }) : t("stopKeyBusy"))
         : null,
@@ -2052,7 +2352,7 @@ function renderOpenCodeAccountsInto(host: HTMLElement): void {
   }
   const accounts = state.opencodeAccounts;
   if (!accounts) {
-    host.append(h("div", { class: "hint muted" }, openCodeLang("Cargando cuentas de OpenCode…", "Loading OpenCode accounts…")));
+    host.append(h("div", { class: "hint muted" }, openCodeLang("Pulsa Actualizar para comprobar las cuentas de OpenCode.", "Click Refresh to check OpenCode accounts.")));
     return;
   }
   for (const integration of accounts.integrations) {
@@ -2172,7 +2472,8 @@ function settingsModels(): HTMLElement[] {
   const accountsHost = h("div", { id: "opencode-accounts-host", class: "panel" });
   out.push(accountsHost);
   renderOpenCodeAccountsInto(accountsHost);
-  void refreshOpenCodeAccountsPanel();
+  // Checking linked account metadata is an explicit action, not part of
+  // drawing the model setup screen.
   for (const p of snap.providers) {
     out.push(renderProviderCard(p, snap));
   }
@@ -2277,6 +2578,15 @@ function voiceOutputMuteLabel(muted: boolean): string {
   return getLang() === "es" ? (muted ? "Activar voz" : "Silenciar voz") : (muted ? "Unmute voice output" : "Mute voice output");
 }
 
+function microphoneStatus(status?: T.VoiceInputStatus): string {
+  switch (status) {
+    case "detected": return t("micDetected");
+    case "none_reported": return t("micNoneReported");
+    case "unavailable": return t("micCheckFailed");
+    default: return t("micNotChecked");
+  }
+}
+
 function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
   const modeSel = selectOf([["push_to_talk", t("pushToTalk")], ["hands_free", t("handsFree")]], voice.mode, () => undefined);
   const langInput = h("input", { class: "input", value: voice.language }) as HTMLInputElement;
@@ -2290,9 +2600,33 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
   const rate = h("input", { type: "range", min: "0.5", max: "2", step: "0.05", value: String(voice.speechRate) }) as HTMLInputElement;
   const rateOut = h("output", {}, `${voice.speechRate.toFixed(2)}×`);
   rate.oninput = () => { rateOut.textContent = `${Number(rate.value).toFixed(2)}×`; };
-  const micSel = h("select", { class: "select" }) as HTMLSelectElement;
-  micSel.append(h("option", { value: "" }, t("defaultMic")));
-  for (const d of state.devices?.inputs ?? []) micSel.append(h("option", { value: d.name, selected: d.name === voice.microphone }, d.name + (d.isDefault ? " (default)" : "")));
+  const micSel = h("select", { class: "select", "aria-describedby": "mic-probe-status" }) as HTMLSelectElement;
+  const refreshMicOptions = (selected: string) => {
+    const inputs = state.devices?.inputStatus === "detected" ? state.devices.inputs : [];
+    micSel.replaceChildren(h("option", { value: "" }, t("defaultMic")));
+    for (const d of inputs) {
+      micSel.append(h("option", { value: d.name }, d.name + (d.isDefault ? " (" + t("defaultMic") + ")" : "")));
+    }
+    if (selected && !inputs.some(d => d.name === selected)) {
+      micSel.append(h("option", { value: selected }, selected + " (" + t("savedMic") + ")"));
+    }
+    micSel.value = selected;
+  };
+  refreshMicOptions(voice.microphone ?? "");
+  const probeStatus = h("span", { class: "hint", id: "mic-probe-status", role: "status" }, microphoneStatus(state.devices?.inputStatus));
+  const checkMic = h("button", { class: "btn btn-sm", type: "button", "aria-controls": "mic-probe-status", onclick: async () => {
+    if (checkMic.getAttribute("aria-disabled") === "true") return;
+    checkMic.setAttribute("aria-disabled", "true");
+    probeStatus.textContent = t("checkingMicrophones");
+    try {
+      state.devices = await api.voiceDevices();
+    } catch {
+      state.devices = { inputs: [], outputs: [], inputStatus: "unavailable" };
+    }
+    refreshMicOptions(micSel.value);
+    probeStatus.textContent = microphoneStatus(state.devices.inputStatus);
+    checkMic.removeAttribute("aria-disabled");
+  } }, t("checkMicrophones")) as HTMLButtonElement;
   let speakResponses = voice.speakResponses;
   const pause = selectOf([
     ["600", t("pauseQuick")], ["1100", t("pauseNormal")], ["1800", t("pauseLong")],
@@ -2308,10 +2642,13 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
     if (ok) renderView();
   } }, t("save"));
   const hex = state.snapshot!.hex;
+  const hexStatusLabel = !hex ? t("hexNotChecked")
+    : hex.running ? "Hex"
+    : hex.installed ? t("hexNotRunning") : t("hexNotInstalled");
   const hexCard = h("div", { class: "panel" },
     h("div", { class: "panel-head" },
       h("span", { class: "eyebrow" }, t("hexTitle")),
-      h("span", { class: "badge" + (hex?.running ? " badge-ok" : "") }, hex?.running ? "Hex" : hex?.installed ? t("hexNotRunning") : t("hexNotInstalled")),
+      h("span", { class: "badge" + (hex?.running ? " badge-ok" : "") }, hexStatusLabel),
       h("span", { class: "spacer" }),
       h("button", { class: "btn btn-sm", onclick: async () => {
         try { if (state.snapshot) state.snapshot.hex = await api.hexStatus(); renderView(); } catch (err) { toast(errorMessage(err), "error"); }
@@ -2320,8 +2657,8 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
     h("div", { class: "hex-card" },
       h("span", { class: "dot " + (hex?.running ? "ok" : "off") }),
       h("div", { class: "col", style: "gap:1px; min-width:0; flex:1" },
-        h("strong", {}, hex?.running ? (hex.version ? `Hex ${hex.version}` : "Hex") : hex?.installed ? t("hexNotRunning") : t("hexNotInstalled")),
-        h("span", { class: "hint muted" }, hex?.detail ?? ""),
+        h("strong", {}, hex?.running && hex.version ? `Hex ${hex.version}` : hexStatusLabel),
+        h("span", { class: "hint muted" }, hex?.detail ?? t("hexCheckHint")),
       ),
     ),
     h("div", { class: "hint muted" }, t("hexNote")),
@@ -2333,7 +2670,7 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
       h("div", { class: "form-grid" },
         field(t("mode") || "Mode", modeSel),
         field(t("languageVoice"), langInput),
-        field(t("microphone"), micSel),
+        field(t("microphone"), h("div", { class: "col" }, micSel, checkMic, probeStatus)),
         field(t("pauseLabel"), pause, t("pauseHint")),
       ),
       h("hr", { class: "divider" }),
@@ -2471,7 +2808,7 @@ function settingsDoctor(): HTMLElement[] {
   const btn = h("button", { class: "btn btn-primary", onclick: async () => { btn.disabled = true; try { state.doctor = await api.doctor(); renderView(); } catch (err) { toast(errorMessage(err), "error"); } finally { btn.disabled = false; } } }, t("runDoctor"));
   out.push(h("div", { class: "panel" },
     h("div", { class: "panel-head" }, h("span", { class: "eyebrow" }, t("tabDoctor")), h("span", { class: "spacer" }), btn),
-    h("div", { class: "hint muted" }, "Checks platform capabilities, storage, providers, OCR, voice engines, OpenCode and plugins. No data leaves your computer."),
+    h("div", { class: "hint muted" }, t("doctorNote")),
   ));
   const dataDir = state.snapshot!.settings.dataDir.replace(/[\\/]+$/, "");
   const logPath = `${dataDir}\\opendive.log`;
@@ -2500,7 +2837,7 @@ function settingsDoctor(): HTMLElement[] {
         h("dt", {}, "Sessions"), h("dd", {}, String(report.dataCounts.sessions)),
         h("dt", {}, "Messages"), h("dd", {}, String(report.dataCounts.messages)),
         h("dt", {}, "Action log"), h("dd", {}, String(report.dataCounts.actions)),
-        h("dt", {}, "Voice inputs"), h("dd", {}, report.voice.inputs.join(", ") || "(none)"),
+        h("dt", {}, t("microphone")), h("dd", {}, report.voice.inputs.join(", ") || microphoneStatus(report.voice.inputStatus)),
         h("dt", {}, "OpenCode"), h("dd", {}, report.opencodeDetail),
       ),
     ));
@@ -2585,48 +2922,6 @@ async function initOverlay(): Promise<void> {
       updateOverlayChrome();
     },
   }, "/vision") as HTMLButtonElement;
-  // Keep the user's draft independent from a clarification. Sending a
-  // clarification must never submit a new objective or approve an action.
-  let questionId: string | null = null;
-  let questionRevision = 0;
-  const questionText = h("label", { for: "live-answer" });
-  const answer = h("input", {
-    id: "live-answer", type: "text", class: "input", autocomplete: "off",
-    placeholder: t("questionType"), maxlength: "1000",
-  }) as HTMLInputElement;
-  const answerBtn = h("button", { class: "btn btn-primary", type: "submit" }, t("questionReply")) as HTMLButtonElement;
-  const answerForm = h("form", { class: "live-answer hidden" },
-    questionText, h("div", { class: "row" }, answer, answerBtn));
-  function displayQuestion(ev: Record<string, unknown>): void {
-    const id = String(ev.questionId ?? "");
-    if (!id || (!ev.active && questionId !== id)) return;
-    questionRevision++;
-    if (ev.active && id === questionId) return;
-    questionId = ev.active ? id : null;
-    answer.value = "";
-    answerBtn.disabled = false;
-    questionText.textContent = questionId ? String(ev.question ?? "") : "";
-    answerForm.classList.toggle("hidden", !questionId);
-    shell.querySelector(".overlay-composer")?.classList.toggle("hidden", Boolean(questionId));
-    if (document.hasFocus() && !state.confirmation) (questionId ? answer : textarea).focus();
-  }
-  answerForm.addEventListener("submit", async (ev: SubmitEvent) => {
-    ev.preventDefault();
-    const id = questionId;
-    const value = answer.value.trim();
-    if (!id || !value || answerBtn.disabled || state.confirmation) return;
-    answerBtn.disabled = true;
-    try {
-      await releaseOverlayFocus();
-      if (id === questionId) await api.answerLiveQuestion(id, value);
-    } catch (err) {
-      if (questionId === id) {
-        answerBtn.disabled = false;
-        await reveal().catch(() => {});
-        toast(errorMessage(err), "error");
-      }
-    }
-  });
   const stopBanner = h("div", { class: "emergency-banner hidden", role: "alert" },
     h("span", { class: "spacer" }, t("emergencyActive")),
     h("button", {
@@ -2646,14 +2941,14 @@ async function initOverlay(): Promise<void> {
     stopBanner,
     messages,
     activity,
-    answerForm,
     h("div", { class: "overlay-composer" },
+      liveQuestionHost(),
       textarea,
       h("div", { class: "row" },
         micBtn, listenBtn, modelSel, dictationEl,
         h("span", { class: "spacer" }),
         sendBtn),
-      h("div", { class: "overlay-hint" }, visionHint, previewHint, visionBtn),
+      h("div", { class: "overlay-hint" }, visionHint, previewHint, visionBtn, h("span", { id: "composer-keyhint" }, composerShortcutHint(snap)), h("span", {}, snap.settings.execution.profile)),
     ),
   );
   $("#app")!.replaceChildren(shell, h("div", { id: "toast-stack", class: "toast-stack", "aria-live": "polite" }));
@@ -2665,30 +2960,19 @@ async function initOverlay(): Promise<void> {
     await win.setFocus();
   };
   window.addEventListener("focus", () => {
-    if (!state.confirmation) (questionId ? answer : textarea).focus();
+    if (state.confirmation) return;
+    const answerInput = state.liveQuestion ? $("#live-question-answer") as HTMLInputElement | null : null;
+    (answerInput ?? textarea).focus();
   });
   updateVoiceStrip();
   renderOverlayMessages();
 
   function updateOverlayChrome(): void {
-    updateVoiceButtons();
+    updateComposerVoiceControls(micBtn, dictationEl);
+    const keyhint = $("#composer-keyhint");
+    if (keyhint) keyhint.textContent = composerShortcutHint(snap);
     const d = state.dictation;
-    micBtn.classList.toggle("active", d.active);
-    micBtn.setAttribute("aria-pressed", String(d.active));
     const micLabel = d.active ? t("dictationStopTitle") : t("dictationTitle");
-    micBtn.title = micLabel;
-    micBtn.setAttribute("aria-label", micLabel);
-    micBtn.disabled = d.phase === "starting";
-    if (d.phase === "starting") {
-      dictationEl.className = "dictation-status";
-      dictationEl.replaceChildren(h("span", { class: "dot pulse" }), h("span", {}, t("dictationStarting")));
-    } else if (d.active) {
-      dictationEl.className = "dictation-status";
-      dictationEl.replaceChildren(h("span", { class: "dot" }), h("span", {}, t("dictationListening")));
-    } else {
-      dictationEl.className = "dictation-status hidden";
-      dictationEl.replaceChildren();
-    }
     const stopping = Boolean(state.overlay.streaming || running);
     const blocked = Boolean(state.snapshot?.emergencyActive);
     stopBanner.classList.toggle("hidden", !blocked);
@@ -2709,9 +2993,9 @@ async function initOverlay(): Promise<void> {
     modelSel.hidden = d.active || visual;
     visionBtn.disabled = busy || d.active;
     visionBtn.setAttribute("aria-pressed", String(visual));
-    const windowsTyping = hexChecked && snap.platform.platform.toLowerCase().startsWith("win")
-      && !snap.hex.installed && !snap.hex.available;
-    previewDraftCommand(busy || d.active || visual || questionId ? "" : textarea.value.trim());
+    const windowsTyping = hexChecked && snap.platform?.platform?.toLowerCase().startsWith("win")
+      && !snap.hex?.installed && !snap.hex?.available;
+    previewDraftCommand(busy || d.active || visual || state.liveQuestion ? "" : textarea.value.trim());
     visionHint.textContent = t(visual ? "visionHint" : windowsTyping ? "windowsVoiceKeys" : "overlayKeys");
     const status = cancelling ? t("stoppingTask") : starting ? t("startingTask") : running ? route + " · " + (stepNote || stateLabel(running.state)) : "";
     activity.classList.toggle("hidden", !status);
@@ -2748,7 +3032,7 @@ async function initOverlay(): Promise<void> {
 
   async function submit(command?: string, background = false): Promise<void> {
     const text = command ?? textarea.value.trim();
-    if (!text || state.snapshot?.emergencyActive || questionId || starting || running || cancelling || state.overlay.streaming || state.dictation.active || state.confirmation) return;
+    if (!text || state.snapshot?.emergencyActive || state.liveQuestion || starting || running || cancelling || state.overlay.streaming || state.dictation.active || state.confirmation) return;
     starting = true;
     early = [];
     const draft = textarea.value;
@@ -2805,7 +3089,7 @@ async function initOverlay(): Promise<void> {
   });
   document.addEventListener("keydown", (ev) => {
     if (state.confirmation || ev.defaultPrevented || ev.isComposing) return;
-    if (questionId && ev.key !== "Escape") return;
+    if (state.liveQuestion && ev.key !== "Escape") return;
     if (ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "m") {
       ev.preventDefault();
       if (!ev.repeat && !micBtn.disabled) void toggleHexDictation();
@@ -2820,10 +3104,6 @@ async function initOverlay(): Promise<void> {
   });
   updateOverlayChrome();
   await onEvent(receive);
-  const initialRevision = questionRevision;
-  void api.getLastAgentQuestion().then(q => {
-    if (q?.active && questionRevision === initialRevision) displayQuestion(q);
-  }).catch(() => {});
   void api.hexStatus().then((status) => {
     snap.hex = status;
     hexChecked = true;
@@ -2831,6 +3111,7 @@ async function initOverlay(): Promise<void> {
   }).catch(() => {});
   function receive(envelope: T.CompanionEventEnvelope): void {
     const ev = envelope.event as any;
+    handleWindowLifecycle(ev);
     if (ev.type === "settings_changed") {
       void api.snapshot().then(({ settings }) => {
         snap.settings = settings;
@@ -2879,9 +3160,9 @@ async function initOverlay(): Promise<void> {
       updateOverlayChrome();
       renderOverlayMessages();
     } else if (ev.type === "dictation") {
-      if (ev.scope === "overlay") handleDictationEvent(ev);
-    } else if (ev.type === "agent_question") {
-      displayQuestion(ev);
+      if (!ev.scope || ev.scope === "overlay") handleDictationEvent(ev);
+    } else if (ev.type === "agent_question" || ev.type === "agent_cursor") {
+      // agent_question is handled by handleWindowLifecycle above
     } else if (ev.type === "confirmation_requested") {
       const restore = sentInBackground && (starting || running?.id === ev.request.taskId);
       if (restore) void reveal().catch(() => {});
@@ -2910,7 +3191,6 @@ async function initOverlay(): Promise<void> {
       void handleVoiceEvent(ev.event);
     } else if (ev.type === "emergency_stop") {
       if (state.snapshot) state.snapshot.emergencyActive = ev.active;
-      if (ev.active && questionId) displayQuestion({ active: false, questionId });
       updateVoiceStrip();
       updateOverlayChrome();
     }
@@ -2927,7 +3207,7 @@ async function initOverlay(): Promise<void> {
           h("button", {
             type: "button", class: "shortcut-sample",
             onclick: () => {
-              if (textarea.value.trim() || starting || running || state.dictation.active || questionId) return;
+              if (textarea.value.trim() || starting || running || state.dictation.active || state.liveQuestion) return;
               textarea.value = t("shortcutSample");
               updateOverlayChrome();
               textarea.focus();
@@ -2955,7 +3235,9 @@ async function initOverlay(): Promise<void> {
     }
     if (follow) messages.scrollTop = messages.scrollHeight;
   }
-  setTimeout(() => { (questionId ? answer : textarea).focus(); updateOverlayChrome(); }, 60);
+  void restoreLiveQuestion();
+  if (snap.pendingConfirmations.length) openConfirmation(snap.pendingConfirmations[0]);
+  setTimeout(() => { if (!state.confirmation) textarea.focus(); updateOverlayChrome(); }, 60);
 }
 
 // ---------------------------------------------------------------------------
@@ -2984,7 +3266,7 @@ async function initLiveHud(): Promise<void> {
   const pointer = h("img", { src: pointerUrl, alt: "", draggable: "false" }) as HTMLImageElement;
   cursor.append(pointer);
   const caption = h("div", { class: "hud-caption", role: "status", "aria-live": "polite" });
-  const questionEl = h("div", { class: "hud-question", role: "alertdialog", "aria-live": "assertive" });
+  const questionEl = h("div", { class: "hud-question", role: "status", "aria-live": "assertive" });
   const annotationLayer = h("div", { class: "hud-annotation-layer", "aria-hidden": "true" });
   canvas.append(trailSvg, annotationLayer, halo, cursor, caption, questionEl);
   $("#app")!.replaceChildren(canvas);
@@ -3124,7 +3406,7 @@ async function initLiveHud(): Promise<void> {
       questionPos = anchor;
       caption.className = "hud-caption";
       showCursor(true);
-      renderQuestion(activeQuestionText, t(ev.error ? "questionType" : "questionListening"), ev.error ? "typing" : "listening");
+      renderQuestion(activeQuestionText, String(ev.error ?? t("questionWaiting")), ev.error ? "error" : "waiting");
     } else if (ev.questionId === activeQuestionId) {
       if (ev.answer) {
         updateQuestionStatus(t("questionYou") + ": " + ev.answer, "answer");
@@ -3422,15 +3704,17 @@ async function initLiveHud(): Promise<void> {
   }
 
   if (isTauri()) {
-    await getCurrentWindow().listen<{
-      id: number; bounds: { x: number; y: number; width: number; height: number };
-      scaleFactor: number; isPrimary: boolean;
-    }>("opendive://hud-monitor", ({ payload }) => {
-      if (payload.id !== m.id) return;
-      Object.assign(m, payload.bounds, { scale: payload.scaleFactor, primary: payload.isPrimary });
-      ({ width: W, height: H } = monitorCssSize(m));
-      trailSvg.setAttribute("viewBox", "0 0 " + W + " " + H);
-    });
+    try {
+      await getCurrentWindow().listen<{
+        id: number; bounds: { x: number; y: number; width: number; height: number };
+        scaleFactor: number; isPrimary: boolean;
+      }>("opendive://hud-monitor", ({ payload }) => {
+        if (payload.id !== m.id) return;
+        Object.assign(m, payload.bounds, { scale: payload.scaleFactor, primary: payload.isPrimary });
+        ({ width: W, height: H } = monitorCssSize(m));
+        trailSvg.setAttribute("viewBox", "0 0 " + W + " " + H);
+      });
+    } catch { /* keep the initial geometry if this window cannot subscribe */ }
   }
   await onEvent((envelope) => {
     const ev = envelope.event as any;
@@ -3552,6 +3836,10 @@ async function initOrb(): Promise<void> {
   let lang: "en" | "es" = "en";
   let muted = false;
   let globalStop = false;
+  let active = false;
+  let taskActive = false;
+  let emergency = false;
+  let phase = "idle";
   try {
     const snap = await snapshotWithRetry();
     lang = snap.settings.execution.language === "es" ? "es" : "en";
@@ -3559,131 +3847,129 @@ async function initOrb(): Promise<void> {
     document.documentElement.dataset.motion = snap.settings.execution.reduceMotion ? "reduce" : "full";
     muted = Boolean(snap.voice.muted);
     globalStop = Boolean(snap.stopHotkeyRegistered);
-  } catch { /* keep default */ }
-  const labels = () => lang === "es"
+    emergency = snap.emergencyActive;
+    active = !emergency && snap.voice.listening;
+    taskActive = !emergency && Boolean(snap.activeTask);
+  } catch { /* the orb remains paused if its state is unknown */ }
+  const labels = lang === "es"
     ? {
         start: "Companion: empezar a escuchar",
         pause: "Companion: pausar escucha y acciones",
-        starting: "Preparando escucha",
-        stopping: "Deteniendo",
-        stopError: "No se pudo confirmar la parada. Pulsa de nuevo o usa Ctrl+Alt+Esc.",
-        listening: "Escuchando",
-        thinking: "Pensando",
-        speaking: "Hablando",
-        working: "Trabajando",
         error: "No se pudo iniciar la voz continua. Configura un motor ASR en Ajustes → Voz, o pulsa para reintentar.",
-        exit: "Clic derecho o Mayús+F10: abrir ajustes",
+        pauseError: "No se pudo confirmar la pausa. Vuelve a pulsar para reintentar.",
+        exitError: "No se pudo restaurar la ventana. Pulsa Esc para reintentar.",
+        exit: "Esc o clic derecho para volver a la ventana principal.",
+        stopped: "Parada activa. El micrófono no se reanudará solo.",
       }
     : {
         start: "Companion: start listening",
         pause: "Companion: pause listening and actions",
-        starting: "Preparing to listen",
-        stopping: "Stopping",
-        stopError: "Could not confirm Stop. Click again or use Ctrl+Alt+Esc.",
-        listening: "Listening",
-        thinking: "Thinking",
-        speaking: "Speaking",
-        working: "Working",
-        error: "Could not start continuous voice. Configure an ASR engine in Settings → Voice, or click to retry.",
-        exit: "Right-click or Shift+F10: open settings",
+        error: "Could not start continuous voice. Configure speech recognition in Settings → Voice, or click to retry.",
+        pauseError: "Could not confirm pause. Activate the button again to retry.",
+        exitError: "Could not restore the main window. Press Escape to retry.",
+        exit: "Escape or right-click to return to the main window.",
+        stopped: "Emergency stop is active. The microphone will not resume on its own.",
       };
   const orb = h("button", {
-    class: "orb", id: "orb", type: "button",
-    title: labels().start, "aria-label": labels().start, "aria-pressed": "false",
+    class: "orb", id: "orb", type: "button", "aria-describedby": "orb-announcement",
+    "aria-label": labels.start, "aria-pressed": "false",
   }, cursorMarkSvg("orb-mark cursor-mark"), h("span", { class: "orb-ring", "aria-hidden": "true" }), h("span", { class: "orb-badge", "aria-hidden": "true" })) as HTMLButtonElement;
-  $("#app")!.replaceChildren(orb);
-
-  let active = false;
-  let starting = false;
-  let stopping = false;
-  let operation = 0;
-  let stopUncertain = false;
-  let phase = "idle";
-  let lastEngaged: boolean | null = null;
-  let taskActive = false;
+  const announcement = h("span", { id: "orb-announcement", class: "orb-announcement", role: "status", "aria-live": "polite" });
+  $("#app")!.replaceChildren(orb, announcement);
+  let pending: "resume" | "pause" | "exit" | null = null;
+  let revision = 0;
   let lastError = "";
   function render(): void {
-    const st = deriveOrbState(active || starting || stopping, taskActive, Boolean(lastError), starting || stopping ? "connecting" : phase);
+    const st = lastError ? "error" : taskActive || pending ? "working" : active ? deriveOrbState(true, false, false, phase) : "paused";
     orb.dataset.state = st;
-    const engaged = active || taskActive || starting || stopping;
-    orb.classList.toggle("paused", !engaged);
+    orb.classList.toggle("paused", !active);
     orb.classList.toggle("error", Boolean(lastError));
-    orb.setAttribute("aria-pressed", String(engaged));
-    const L = labels();
-    const label = stopUncertain ? L.stopError : stopping ? L.stopping : starting && !taskActive ? L.starting + " · " + L.pause : st === "error" ? L.error : st === "paused" ? L.start : L[st] + " · " + L.pause;
+    orb.setAttribute("aria-pressed", String(active));
+    orb.setAttribute("aria-busy", String(Boolean(pending)));
+    const label = active ? labels.pause : labels.start;
     const muteHint = muted ? (lang === "es" ? " · Voz silenciada" : " · Voice output muted") : "";
-    orb.title = label + muteHint + " · " + labels().exit + (globalStop ? " · Ctrl+Alt+Esc" : "");
+    const message = (emergency ? labels.stopped + " " : lastError ? lastError + " " : "") + labels.exit;
+    orb.title = label + muteHint + " · " + message + (globalStop ? " · Ctrl+Alt+Esc" : "");
     orb.setAttribute("aria-label", label + muteHint);
+    if (announcement.textContent !== message) announcement.textContent = message;
     if (st !== "listening") orb.style.setProperty("--mic", "0");
     const badge = orb.querySelector(".orb-badge");
-    if (badge && engaged !== lastEngaged) badge.replaceChildren(h("span", { class: engaged ? "orb-stop-square" : "orb-play" }));
-    lastEngaged = engaged;
+    if (badge) badge.replaceChildren(h("span", { class: active ? "orb-stop-square" : "orb-play" }));
   }
   async function resume(): Promise<void> {
-    if (starting || stopping) return;
-    const attempt = ++operation;
-    starting = true;
-    stopUncertain = false;
+    if (pending || emergency) return;
+    const request = ++revision;
+    pending = "resume";
     lastError = "";
     render();
     try {
       await api.companionResume();
-      if (attempt !== operation) return;
-      active = true;
-      if (!isOrbVoiceActive(phase)) phase = "listening";
-      lastError = "";
-    } catch (err) {
-      if (attempt !== operation) return;
-      active = false;
-      phase = "idle";
-      lastError = errorMessage(err);
-    } finally {
-      if (attempt === operation) {
-        starting = false;
-        render();
+      if (request === revision && !emergency) {
+        active = true;
+        phase = "listening";
       }
+    } catch (err) {
+      if (request === revision) lastError = labels.error + " " + errorMessage(err);
+    } finally {
+      if (request === revision) { pending = null; render(); }
     }
   }
   async function pause(): Promise<void> {
-    if (stopping) return;
-    const attempt = ++operation;
-    starting = false;
-    stopping = true;
-    stopUncertain = false;
-    active = false;
-    taskActive = false;
-    phase = "idle";
+    if (pending) return;
+    const request = ++revision;
+    pending = "pause";
+    lastError = "";
     render();
-    try { await api.companionPause(); } catch {
-      if (attempt === operation) {
-        // Do not claim a paused microphone if IPC could not confirm Stop.
-        active = true;
-        stopUncertain = true;
-      }
-    }
-    finally {
-      if (attempt === operation) {
-        stopping = false;
-        render();
-      }
+    try {
+      await api.companionPause();
+      if (request === revision) { active = false; taskActive = false; phase = "idle"; }
+    } catch (err) {
+      // Keep the last known capture state. A failed IPC reply is not proof
+      // the microphone or a pending task has stopped.
+      if (request === revision) lastError = labels.pauseError + " " + errorMessage(err);
+    } finally {
+      if (request === revision) { pending = null; render(); }
     }
   }
-  orb.onclick = () => { if (orbPrimaryAction(active || starting || stopping, taskActive) === "stop") void pause(); else void resume(); };
-  const openSettings = () => void api.companionSettings().catch(() => {});
-  orb.oncontextmenu = (ev: MouseEvent) => { ev.preventDefault(); openSettings(); };
-  orb.onkeydown = (ev: KeyboardEvent) => {
-    if (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10")) { ev.preventDefault(); openSettings(); }
-    if (ev.key === "Escape" && (active || taskActive || starting)) { ev.preventDefault(); void pause(); }
-  };
+  async function leave(): Promise<void> {
+    if (pending === "exit") return;
+    ++revision;
+    pending = "exit";
+    lastError = "";
+    render();
+    try {
+      await api.companionExit();
+      active = false;
+      taskActive = false;
+      phase = "idle";
+    } catch (err) {
+      lastError = labels.exitError + " " + errorMessage(err);
+    } finally {
+      pending = null;
+      render();
+    }
+  }
+  orb.onclick = () => { if (active || taskActive) void pause(); else void resume(); };
+  orb.oncontextmenu = (ev: MouseEvent) => { ev.preventDefault(); void leave(); };
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !ev.repeat) { ev.preventDefault(); void leave(); }
+  });
   await onEvent((envelope) => {
     const ev = envelope.event as any;
     if (!ev) return;
-    if (ev.type === "voice") {
+    if (ev.type === "emergency_stop") {
+      emergency = Boolean(ev.active);
+      if (emergency) {
+        active = false;
+        taskActive = false;
+        phase = "idle";
+        if (pending !== "exit") { ++revision; pending = null; }
+      }
+    } else if (ev.type === "voice") {
+      if (emergency || pending === "exit") return;
       const inner = ev.event ?? {};
       if (inner.type === "audio_level") {
-        if (orb.dataset.state === "listening") {
-          orb.style.setProperty("--mic", normalizeMicLevel(Number(inner.rms || 0)).toFixed(3));
-        }
+        if (active) orb.style.setProperty("--mic", normalizeMicLevel(Number(inner.rms || 0)).toFixed(3));
         return;
       }
       if (inner.type === "output_muted") {
@@ -3691,33 +3977,29 @@ async function initOrb(): Promise<void> {
       } else if (inner.type === "state_changed") {
         const vst = String(inner.state ?? "");
         phase = vst;
-        if (isOrbVoiceActive(vst) && !stopping) {
-          active = true;
-          lastError = "";
-        } else if (vst === "idle" || vst === "paused") {
+        if (vst === "idle") {
           active = false;
+        } else if (active || pending === "resume") {
+          active = isOrbVoiceActive(vst);
         }
       } else if (inner.type === "error") {
         active = false;
         phase = "idle";
-        lastError = String(inner.message || labels().error);
+        lastError = String(inner.message || labels.error);
       }
     } else if (ev.type === "task_created" || ev.type === "task_progress" || ev.type === "task_action_proposed" || ev.type === "agent_cursor") {
-      if (ev.type !== "agent_cursor" || ev.active) taskActive = true;
+      if (!emergency && (ev.type !== "agent_cursor" || ev.active)) taskActive = true;
     } else if (ev.type === "task_state_changed") {
-      if (["completed", "failed", "cancelled"].includes(String(ev.state))) taskActive = false;
-      else taskActive = true;
+      taskActive = !emergency && !["completed", "failed", "cancelled"].includes(String(ev.state));
     } else if (ev.type === "task_finished") {
       taskActive = false;
-    } else if (ev.type === "emergency_stop") {
-      if (ev.active) { ++operation; starting = false; stopping = false; stopUncertain = false; active = false; taskActive = false; phase = "idle"; lastError = ""; }
     } else if (ev.type === "notice" && ev.level === "error") {
-      lastError = String(ev.message || labels().error);
+      lastError = String(ev.message || labels.error);
     }
     render();
   });
+  // Entering the presentation mode alone does not request microphone access.
   render();
-  // A fresh launch stays paused. The first click explicitly starts capture.
 }
 
 // ---------------------------------------------------------------------------
@@ -3737,71 +4019,102 @@ async function initStatusBar(): Promise<void> {
     micHistory.push(normalizeMicLevel(rms));
     vizBars.forEach((bar, i) => bar.style.setProperty("--h", micHistory[i].toFixed(3)));
   };
-  const labelEl = h("span", { class: "status-label" });
-  const detailEl = h("span", { class: "status-detail" });
+  // Announce phase changes, not each token, microphone sample or button label.
+  const labelEl = h("span", { class: "status-label", role: "status", "aria-live": "polite", "aria-atomic": "true" });
+  const detailEl = h("span", { class: "status-detail", dir: "auto" });
+  const reviewBtn = h("button", {
+    class: "status-review hidden", type: "button", onclick: () => void reviewRequest(),
+  }) as HTMLButtonElement;
   const stopBtn = h("button", {
-    class: "status-stop", type: "button", title: "Stop", "aria-label": "Stop",
+    class: "status-stop", type: "button", title: "Stop", "aria-label": "Stop", "aria-keyshortcuts": "Escape",
     onclick: () => void stopFromStatusBar(),
   }, h("span", { class: "status-stop-square", "aria-hidden": "true" })) as HTMLButtonElement;
-  const pill = h("div", { class: "status-pill", role: "status", "aria-live": "polite" }, mark, dot, vizEl, labelEl, detailEl, stopBtn);
+  const pill = h("div", { class: "status-pill" }, mark, dot, vizEl, labelEl, detailEl, reviewBtn, stopBtn);
   $("#app")!.replaceChildren(pill);
-
-  let lang: "en" | "es" = "en";
-  try {
-    const snap = await snapshotWithRetry();
-    lang = snap.settings.execution.language === "es" ? "es" : "en";
-    setLang(lang);
-  } catch { /* keep default */ }
-  const labels = () => ({
-    listening: lang === "es" ? "Escuchando" : "Listening",
-    thinking: lang === "es" ? "Pensando" : "Thinking",
-    working: lang === "es" ? "Trabajando" : "Working",
-    stop: lang === "es" ? "Detener" : "Stop",
-  });
-  stopBtn.title = labels().stop;
-  stopBtn.setAttribute("aria-label", labels().stop);
 
   let tracker = initialStatusTracker();
   let visible = false;
-  let hideTimer: number | null = null;
+  let stopping = false;
+  let duringStop: ReturnType<typeof initialStatusTracker> | null = null;
+  let failure: "stopFailed" | "reviewFailed" | null = null;
+  let visibility = Promise.resolve();
   function render(): void {
     const snap = deriveStatus(tracker);
-    if (snap.active) {
-      if (hideTimer !== null) { window.clearTimeout(hideTimer); hideTimer = null; }
-      pill.dataset.mode = snap.mode;
-      const L = labels();
-      labelEl.textContent = snap.mode === "listening" ? L.listening : snap.mode === "thinking" ? L.thinking : L.working;
-      detailEl.textContent = snap.detail;
-      detailEl.style.display = snap.detail ? "" : "none";
-      if (snap.mode !== "listening") {
-        micHistory.fill(0);
-        vizBars.forEach((bar) => bar.style.setProperty("--h", "0"));
-      }
-      pill.classList.add("visible");
-      if (!visible) {
-        visible = true;
-        void api.statusBarVisible(true).catch(() => { visible = false; });
-      }
-    } else {
-      if (hideTimer !== null) { window.clearTimeout(hideTimer); hideTimer = null; }
-      pill.classList.remove("visible");
-      if (visible) {
-        visible = false;
-        void api.statusBarVisible(false).catch(() => { visible = true; });
-      }
+    const show = snap.active || stopping || !!failure;
+    const review = snap.mode === "review" && !stopping;
+    const mode = failure ?? (stopping ? "stopping" : snap.mode);
+    pill.dataset.mode = mode;
+    const label = show ? t(mode) : "";
+    if (labelEl.textContent !== label) labelEl.textContent = label;
+    const detail = stopping || failure ? "" : snap.detail;
+    if (detailEl.textContent !== detail) detailEl.textContent = detail;
+    detailEl.classList.toggle("hidden", !detail);
+    reviewBtn.classList.toggle("hidden", !review);
+    stopBtn.setAttribute("aria-disabled", String(stopping));
+    if (mode !== "listening") {
+      micHistory.fill(0);
+      vizBars.forEach((bar) => bar.style.setProperty("--h", "0"));
+    }
+    pill.classList.toggle("visible", show);
+    if (visible !== show) {
+      visible = show;
+      // Preserve ordering when short tasks finish before the first IPC returns.
+      visibility = visibility.then(() => api.statusBarVisible(show)).catch(() => {
+        if (visible === show) visible = !show;
+      });
     }
   }
-  async function stopFromStatusBar(): Promise<void> {
-    // Optimistically clear the pill; the backend cancellations emit events too.
-    tracker = reduceStatusEvent(tracker, { type: "emergency_stop", active: true });
+
+  async function reviewRequest(): Promise<void> {
+    if (stopping || !tracker.pending.length) return;
+    failure = null;
     render();
-    try { await api.statusStop(); } catch { /* ignore */ }
+    try {
+      // Navigation only. Decisions belong exclusively to the main dialog.
+      await api.expandOverlay();
+    } catch {
+      if (tracker.pending.length) failure = "reviewFailed";
+      render();
+    }
   }
-  await onEvent((envelope) => {
-    const ev = envelope.event as any;
+
+  async function stopFromStatusBar(): Promise<void> {
+    if (stopping || !visible) return;
+    stopping = true;
+    duringStop = initialStatusTracker(tracker.emergencyActive);
+    failure = null;
+    render();
+    try {
+      await api.statusStop();
+      // An acknowledgement must not erase a newer task or permission.
+      tracker = duringStop;
+    } catch {
+      // Keep Stop reachable when cancellation cannot be confirmed.
+      failure = "stopFailed";
+    } finally {
+      stopping = false;
+      duringStop = null;
+      render();
+    }
+  }
+  window.addEventListener("keydown", (ev) => {
+    if (!visible || ev.key !== "Escape" || ev.repeat || ev.isComposing || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
+    ev.preventDefault();
+    void stopFromStatusBar();
+  });
+
+  // Attach before awaiting the (potentially slow) startup snapshot. Replay
+  // events received meanwhile, excluding high-frequency meter samples.
+  let startup: T.CompanionEventEnvelope["event"][] | null = [];
+  await onEvent(({ event: ev }) => {
     if (!ev) return;
-    if (ev.type === "voice" && ev.event?.type === "audio_level") {
-      applyMicLevel(Number(ev.event.rms || 0));
+    if (ev.type === "voice" && (ev.event as any)?.type === "audio_level") {
+      if (pill.dataset.mode === "listening") applyMicLevel(Number((ev.event as any).rms || 0));
+      return;
+    }
+    if (startup) {
+      startup.push(ev);
+      if (startup.length > 256) startup.shift();
       return;
     }
     // Keep raw paths, URL parameters and UI Automation IDs out of the
@@ -3810,15 +4123,22 @@ async function initStatusBar(): Promise<void> {
       ? { ...ev, label: t("hud_" + ev.kind) }
       : ev.type === "task_action_proposed" ? { ...ev, summary: "" } : ev;
     tracker = reduceStatusEvent(tracker, statusEvent);
+    if (duringStop) duringStop = reduceStatusEvent(duringStop, statusEvent);
+    if (!tracker.pending.length && failure === "reviewFailed") failure = null;
+    if (ev.type === "emergency_stop" && ev.active) failure = null;
     render();
   });
-  // Exposed for automated UI smoke checks (CDP) and debugging.
-  (window as any).__opendiveStatus = {
-    tracker: () => tracker,
-    snapshot: () => deriveStatus(tracker),
-    lastVisible: () => visible,
-    setLevel: (rms: number) => applyMicLevel(rms),
-  };
+  try {
+    const snap = await snapshotWithRetry();
+    setLang(snap.settings.execution.language === "es" ? "es" : "en");
+    document.documentElement.dataset.motion = snap.settings.execution.reduceMotion ? "reduce" : "full";
+    tracker = statusFromSnapshot(snap);
+  } catch { /* an unavailable startup snapshot must not disable live controls */ }
+  for (const ev of startup) tracker = reduceStatusEvent(tracker, ev);
+  startup = null;
+  stopBtn.title = t("stop");
+  stopBtn.setAttribute("aria-label", t("stop"));
+  reviewBtn.textContent = t("reviewRequest");
   render();
 }
 
@@ -3940,6 +4260,7 @@ window.addEventListener("keydown", (ev) => {
     }
   }
   if (WINDOW_VIEW !== "main" || !state.snapshot) return;
+  if (state.confirmation && !((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "e")) return;
   if (ev.key === "Escape" && !state.confirmation) {
     const modalRoot = $("#modal-root");
     if (modalRoot && modalRoot.childElementCount > 0) {

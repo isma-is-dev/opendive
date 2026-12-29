@@ -163,9 +163,9 @@ test("light theme syntax highlighting stays readable on the light code backgroun
 });
 
 test("modals manage focus, trap Tab, close on Escape and restore focus", () => {
-  assert.ok(mainTs.includes("modalReturnFocus"), "showModal remembers the trigger element to restore focus");
+  // End-to-end focus restoration and queued dialogs are covered by smoke:voice.
   assert.ok(mainTs.includes("ev.key === \"Tab\""), "open dialogs keep Tab focus inside the modal");
   assert.ok(mainTs.includes("first?.focus()"), "opening a dialog moves focus into it");
-  assert.ok(mainTs.includes("target.focus()"), "closing a dialog restores focus to the trigger");
+  assert.ok(mainTs.includes("restoreModalFocus()"), "modals have an explicit return-focus path");
   assert.ok(mainTs.includes('ev.key === "Escape" && !state.confirmation') && mainTs.includes("modalRoot.childElementCount > 0"), "Escape closes an open modal before switching views");
 });

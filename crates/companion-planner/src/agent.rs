@@ -330,12 +330,22 @@ impl AgentPlanner {
                     Ok((bundle, image)) => (bundle, Some(image)),
                     Err(err) => {
                         return self
-                            .fail_task(&task, &task_id, err, steps, actions_executed, actions_failed)
+                            .fail_task(
+                                &task,
+                                &task_id,
+                                err,
+                                steps,
+                                actions_executed,
+                                actions_failed,
+                            )
                             .await;
                     }
                 }
             } else {
-                let bundle = self.observations.observe(&task_id, generation, false).await
+                let bundle = self
+                    .observations
+                    .observe(&task_id, generation, false)
+                    .await
                     .unwrap_or_else(|err| {
                         debug!(error = %err, "observation provider failed");
                         ObservationBundle::default()
@@ -494,8 +504,8 @@ impl AgentPlanner {
                         });
                     }
                     ToolCallOutcome::AskUser { question } => {
-                        // Ask a short spoken question through the HUD and wait
-                        // for the user's reply, then keep the same task going.
+                        // Display a short question and wait for the user's
+                        // reply, without requesting microphone access.
                         let content = match self
                             .confirmations
                             .ask_user(question.clone(), cancel.clone())
@@ -566,7 +576,8 @@ impl AgentPlanner {
                                     actions_executed += 1;
                                     let _ = task.record_action().await;
                                 }
-                                if let ExecutionStatus::ContextChanged { reason } = &outcome.status {
+                                if let ExecutionStatus::ContextChanged { reason } = &outcome.status
+                                {
                                     // A user takeover ends the whole batch. Never let a
                                     // later tool call or model retry reclaim the desktop.
                                     finished = Some(self.stop_outcome(&task, reason.clone()).await);
@@ -1067,12 +1078,18 @@ impl AgentPlanner {
             // A well-formed prefix of a cancelled or truncated plan is
             // still an incomplete instruction. Do not run that prefix.
             if finish_reason == Some(FinishReason::Cancelled) {
-                return Err(ModelCallError::Cancelled("provider cancelled the response".into()));
+                return Err(ModelCallError::Cancelled(
+                    "provider cancelled the response".into(),
+                ));
             }
-            if matches!(finish_reason, Some(FinishReason::Length | FinishReason::ContentFilter))
-                && (!partial_calls.is_empty() || !completed_calls.is_empty())
+            if matches!(
+                finish_reason,
+                Some(FinishReason::Length | FinishReason::ContentFilter)
+            ) && (!partial_calls.is_empty() || !completed_calls.is_empty())
             {
-                return Err(ModelCallError::Provider("Incomplete tool response. No actions sent.".into()));
+                return Err(ModelCallError::Provider(
+                    "Incomplete tool response. No actions sent.".into(),
+                ));
             }
 
             // Reconstruct any tool call that only arrived as deltas.
@@ -1084,19 +1101,25 @@ impl AgentPlanner {
                     serde_json::json!({})
                 } else {
                     serde_json::from_str(&args).map_err(|_| {
-                        ModelCallError::Provider("Incomplete tool arguments. No actions sent.".into())
+                        ModelCallError::Provider(
+                            "Incomplete tool arguments. No actions sent.".into(),
+                        )
                     })?
                 };
                 if let Some(existing) = completed_calls.iter().find(|c| {
                     c.id == id && (!id.is_empty() || (c.name == name && c.arguments == arguments))
                 }) {
                     if existing.name != name || existing.arguments != arguments {
-                        return Err(ModelCallError::Provider("Conflicting streamed tool arguments".into()));
+                        return Err(ModelCallError::Provider(
+                            "Conflicting streamed tool arguments".into(),
+                        ));
                     }
                     continue;
                 }
                 if finish_reason.is_none() {
-                    return Err(ModelCallError::Provider("Tool stream ended unexpectedly".into()));
+                    return Err(ModelCallError::Provider(
+                        "Tool stream ended unexpectedly".into(),
+                    ));
                 }
                 let call_id = if id.is_empty() {
                     format!("call_{index}")

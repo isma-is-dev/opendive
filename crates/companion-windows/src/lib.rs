@@ -69,23 +69,24 @@ use windows::Win32::UI::HiDpi::{
     MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetLastInputInfo, LASTINPUTINFO, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_CONTROL, VK_RETURN,
-    VK_SHIFT, VK_TAB,
+    GetLastInputInfo, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, LASTINPUTINFO,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
+    VK_CONTROL, VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::Shell::{
     SHFileOperationW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
     FO_DELETE, SHFILEOPSTRUCTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetPhysicalCursorPos, GetSystemMetrics, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE,
+    EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetPhysicalCursorPos,
+    GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE,
 };
 
 // `SafeArrayDestroy` is not bound by the windows crate 0.58; declare it directly.
@@ -984,7 +985,7 @@ fn search_files(query: &str, directory: Option<&str>, limit: u32) -> PlatformRes
         if visited > 20_000 {
             break;
         }
-        if visited % 256 == 0 && Instant::now() > deadline {
+        if visited.is_multiple_of(256) && Instant::now() > deadline {
             break;
         }
         let entry = match entry {
@@ -1313,11 +1314,19 @@ fn focus_labels(window_id: u64, role: &str) -> PlatformResult<Vec<(String, Strin
         if started.elapsed() > Duration::from_secs(2) {
             return Err(backend_err("focus label lookup timed out"));
         }
-        let control_type = unsafe { element.CurrentControlType() }.map(|c| c.0).unwrap_or(0);
+        let control_type = unsafe { element.CurrentControlType() }
+            .map(|c| c.0)
+            .unwrap_or(0);
         if role_name_from_control_type(control_type) == role
-            && unsafe { element.CurrentIsEnabled() }.map(bool_ok).unwrap_or(false)
-            && !unsafe { element.CurrentIsOffscreen() }.map(bool_ok).unwrap_or(true)
-            && !unsafe { element.CurrentIsPassword() }.map(bool_ok).unwrap_or(true)
+            && unsafe { element.CurrentIsEnabled() }
+                .map(bool_ok)
+                .unwrap_or(false)
+            && !unsafe { element.CurrentIsOffscreen() }
+                .map(bool_ok)
+                .unwrap_or(true)
+            && !unsafe { element.CurrentIsPassword() }
+                .map(bool_ok)
+                .unwrap_or(true)
             && element_bounds_of(&element).is_some()
         {
             if let Ok(name) = unsafe { element.CurrentName() } {
@@ -1483,7 +1492,10 @@ fn focus_element(window_id: u64, runtime_id: &str) -> PlatformResult<ActionResul
     unsafe { element.SetFocus() }.map_err(|e| backend_err(format!("SetFocus failed: {e}")))?;
     // SetFocus returning success does not guarantee keyboard focus moved.
     for attempt in 0..3 {
-        if unsafe { element.CurrentHasKeyboardFocus() }.map(bool_ok).unwrap_or(false) {
+        if unsafe { element.CurrentHasKeyboardFocus() }
+            .map(bool_ok)
+            .unwrap_or(false)
+        {
             return Ok(ok_result("element focused"));
         }
         if attempt < 2 {
@@ -1794,7 +1806,7 @@ fn capture_screen(request: &CaptureRequest) -> PlatformResult<ScreenFrame> {
     // BGRA -> RGBA (alpha forced opaque; GDI leaves it undefined).
     // Reuse the GDI buffer instead of allocating another full desktop frame.
     let mut rgba = bgra;
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         pixel[3] = 255;
     }
@@ -1902,7 +1914,9 @@ fn physical_pointer() -> PlatformResult<(i32, i32)> {
 
 fn require_pointer(x: i32, y: i32) -> PlatformResult<()> {
     if physical_pointer()? != (x, y) {
-        return Err(PlatformError::Stale("Pointer moved off target. Give a new command.".into()));
+        return Err(PlatformError::Stale(
+            "Pointer moved off target. Give a new command.".into(),
+        ));
     }
     Ok(())
 }
@@ -1978,7 +1992,9 @@ fn type_text_sync(text: &str) -> PlatformResult<ActionResult> {
     let mut sent_total: usize = 0;
     for chunk in inputs.chunks(20) {
         if target.0.is_null() || unsafe { GetForegroundWindow() } != target {
-            return Err(PlatformError::Stale("Window changed during typing. Check the text before retrying.".into()));
+            return Err(PlatformError::Stale(
+                "Window changed during typing. Check the text before retrying.".into(),
+            ));
         }
         let sent = send_inputs(chunk) as usize;
         sent_total += sent;
@@ -2142,9 +2158,8 @@ fn drag_sync(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> PlatformResult<A
         let mut previous = (from_x, from_y);
         for i in 1..=12_i64 {
             require_pointer(previous.0, previous.1)?;
-            let interpolate = |a: i32, b: i32| {
-                (i64::from(a) + (i64::from(b) - i64::from(a)) * i / 12) as i32
-            };
+            let interpolate =
+                |a: i32, b: i32| (i64::from(a) + (i64::from(b) - i64::from(a)) * i / 12) as i32;
             let next = (interpolate(from_x, to_x), interpolate(from_y, to_y));
             if !move_pointer_sync(next.0, next.1)?.ok {
                 return Err(PlatformError::Stale("Drag interrupted".into()));
@@ -2156,10 +2171,14 @@ fn drag_sync(from_x: i32, from_y: i32, to_x: i32, to_y: i32) -> PlatformResult<A
     })();
     // Never leave the button down when an intermediate check fails.
     if send_inputs(&[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP)]) != 1 {
-        return Err(PlatformError::Stale("Could not release the mouse. Check the drag.".into()));
+        return Err(PlatformError::Stale(
+            "Could not release the mouse. Check the drag.".into(),
+        ));
     }
     movement?;
-    Ok(ok_result(format!("dragged {from_x},{from_y} -> {to_x},{to_y}")))
+    Ok(ok_result(format!(
+        "dragged {from_x},{from_y} -> {to_x},{to_y}"
+    )))
 }
 
 #[async_trait]

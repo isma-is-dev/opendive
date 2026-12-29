@@ -36,8 +36,9 @@ maintainers.
   a transparent click-through **HUD** draws a visible agent cursor, an action
   caption with the outcome, click ripples and drag trails on the right monitor.
   When the planner needs a clarification it shows a **floating question next
-  to the cursor**. Reply in the overlay or with the active speech recognizer
-  to continue the same task.
+  to the cursor**. Reply by keyboard in the app or overlay, or choose **Use
+  microphone** for that question to answer with Hex. Asking a question does
+  not activate the microphone.
   Every action goes through policy, specific confirmations and freshness
   checks; stale clicks are rejected and semantically-unchanged screens are
   re-observed right before execution so slow models still work.
@@ -63,7 +64,7 @@ maintainers.
 The app reports a live capability matrix in Settings → Doctor so you always
 see what your platform/backend can actually do.
 
-## Quick start (Windows)
+## Quick start
 
 Open [GitHub Releases](https://github.com/isma-is-dev/opendive/releases)
 and look for a Windows x64 preview. Under **Assets**, download the file
@@ -80,6 +81,9 @@ if ((Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash -
 
 The checksum checks file integrity. The installer is unsigned and Windows
 may show a SmartScreen warning. Only install a build whose source you trust.
+When no preview is published yet, follow
+[the source setup and platform-specific build guide](docs/user-guide/GETTING_STARTED.md).
+Windows 11 x64 is the primary target; Linux and macOS are experimental.
 
 Open OpenDive, press **Alt+Space** and select **List open windows**. This
 command requires no account, model download or API key. The welcome screen
@@ -118,8 +122,17 @@ The new shortcuts, cursor, web searches, voice changes and installer packaging a
    Build an installer with `npm run tauri build` (NSIS/MSI requires the Tauri
    bundler tools; unsigned builds are produced by CI).
 
-No account, subscription or API key is required to start: configure a local
-model or pick a free model provider.
+After installing native prerequisites, open a terminal in the repo:
+
+```sh
+cd apps/desktop
+npm install --no-audit --no-fund --legacy-peer-deps
+npm run tauri dev
+```
+
+No account, subscription or API key is required to launch. To check native
+capabilities without the GUI, run `cargo run -p opendive-cli -- doctor` from the
+repository root. Choose a local model or a provider separately.
 
 ## Using free and local models
 
@@ -165,8 +178,10 @@ cargo run -p opendive-cli -- chat -m ollama/qwen2.5vl:7b "Hello, local world"
   is installed, OpenDive discovers its local API automatically
   (`local-api.json`, no endpoint to configure) and starts Hex if it is closed.
   The composer microphone runs a Hex dictation session with live partials;
-  Live Mode can reuse hands-free recognition, use a short Hex capture or
-  accept an answer typed in the overlay. The answer goes to the planner.
+  Live Mode's `ask_user` tool shows a question next to the agent cursor.
+  Reply by keyboard in the app or overlay, or choose **Use microphone** so
+  OpenDive captures up to six seconds with Hex and passes the recognized
+  answer to the same task. OpenDive does not store raw audio.
 - Raw audio is never stored; emergency voice phrases cancel locally before any
   model is consulted.
 
@@ -223,10 +238,13 @@ See [SECURITY.md](SECURITY.md), [PRIVACY.md](PRIVACY.md) and
   the installed OCR language packs and no per-word confidence is reported.
   Visual grounding for custom-drawn UIs still needs a vision-capable model.
 - Voice Mode uses local speech detection and a final ASR request per turn.
-  Auto-discovered Hex can preview speech while recording. A separate Hex
-  question capture can run for up to ten seconds. The new voice and
-  foreground-navigation changes await Windows verification.
-- Releases are currently **unsigned**; no auto-update is enabled. Do not
+  Auto-discovered Hex can preview speech while recording. Hex's capture API
+  has no end-of-turn detection of its own, so the Live `ask_user` spoken
+  window uses a fixed short 6 s window after **Use microphone** (partials can
+  end it earlier) and Hex partials are optional depending on GPU streaming.
+  The new voice and foreground-navigation changes await Windows verification.
+- Development artifacts are **unsigned**; no auto-update is enabled.
+  Checksums detect corruption, not authenticity or notarisation. Do not
   assume notarisation or code-signing that has not been performed.
 - Benchmarks measure this app's own operations; they are not a claim of
   parity with any proprietary product.
@@ -261,6 +279,37 @@ npm test        # HUD/composer unit tests (Node 24 built-in TypeScript test runn
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
+
+### Test the voice UI without a microphone
+
+From `apps/desktop`, use Node 24 and install the development dependencies.
+Install a test browser once with `npx playwright install chromium --only-shell`,
+or set `OPENDIVE_CHROMIUM` to an existing Chromium executable. Run
+`npm run smoke:voice`. It compiles the production frontend, then opens the
+capsule, main window and overlay in isolated, offline browser contexts.
+The test supplies synthetic Tauri events and records mock responses. It
+checks voice phases, keyboard controls, denial, permission scope, edits during
+dictation, out-of-order replies and recovery after a failed stop. No service,
+model, account or real desktop action is used. It also runs the vendored
+axe rules on the visible capsule in both languages and on the two composers
+and permission dialogs. These focused checks are not a full accessibility
+audit or a substitute for testing with a screen reader.
+
+For the matching runtime tests, run these from the repository root:
+
+```bash
+cargo test -p companion-runtime --lib voice_bridge
+cargo test -p companion-runtime --test runtime emergency
+cargo test -p companion-runtime --test runtime hex_dictation_streams
+```
+
+These use fake capture and playback, synthetic audio, and local HTTP test
+doubles. They interrupt delayed recognition, replace an in-flight reply, clear
+an emergency immediately and reject a late decision for the cancelled request.
+
+This is a UI regression test, not evidence that hardware capture, recognition,
+native window focus or a signed installer works. The [usage guide](docs/user-guide/USAGE_SUMMARY.md#2b-voice-and-activity-capsule)
+describes the controls and the distinction between Stop and emergency stop.
 
 ## Extensions
 

@@ -181,7 +181,9 @@ impl PerceptionEngine {
     ///
     /// No events are emitted here; use [`Self::run`] for the event loop.
     pub async fn observe_now(&self) -> Result<PerceptionSnapshot, PerceptionError> {
-        self.observe_with_frame(None).await.map(|(snapshot, _)| snapshot)
+        self.observe_with_frame(None)
+            .await
+            .map(|(snapshot, _)| snapshot)
     }
 
     /// Return the exact source frame alongside the tile-diff snapshot.

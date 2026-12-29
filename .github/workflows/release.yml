@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.windows_preview && '[{"os":"windows-latest","target":"windows"}]' || '[{"os":"windows-latest","target":"windows"},{"os":"ubuntu-22.04","target":"linux"},{"os":"macos-latest","target":"macos"}]') }}
+        include: ${{ fromJSON(inputs.windows_preview && '[{"os":"windows-latest","target":"windows","bundle":"nsis"}]' || '[{"os":"windows-latest","target":"windows","bundle":"nsis"},{"os":"ubuntu-22.04","target":"linux","bundle":"deb"},{"os":"macos-latest","target":"macos","bundle":"dmg"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -39,12 +39,14 @@ jobs:
         run: npm install --no-audit --no-fund --legacy-peer-deps
       # NOTE: unsigned builds. Signing/notarisation is the maintainer's
       # responsibility and is NOT claimed by this workflow.
-      - name: Build Tauri app (bundles installer where supported)
+      - name: Test unsigned artifact staging
+        run: node --test scripts/unsigned-artifacts.test.mjs
+      - name: Build platform installer
         working-directory: apps/desktop
         shell: bash
         run: |
           set -o pipefail
-          npm run tauri build 2>&1 | tee "$RUNNER_TEMP/desktop-build.log" || {
+          npm run tauri build -- --bundles ${{ matrix.bundle }} 2>&1 | tee "$RUNNER_TEMP/desktop-build.log" || {
             grep -EA 6 'error(\[E[0-9]+\]|:| TS[0-9]+)' "$RUNNER_TEMP/desktop-build.log" | head -80 | sed 's/^/::error::/' || true
             exit 1
           }
@@ -80,22 +82,13 @@ jobs:
       - name: Build CLI
         if: ${{ !inputs.windows_preview }}
         run: cargo build --release -p opendive-cli
-      - name: Upload bundles
+      - name: Stage and verify the CLI, installer and SHA256SUMS
         if: ${{ !inputs.windows_preview }}
-        uses: actions/upload-artifact@v7
+        run: node scripts/unsigned-artifacts.mjs stage ${{ matrix.target }}
+      - name: Upload unsigned development artifacts
+        if: ${{ !inputs.windows_preview }}
+        uses: actions/upload-artifact@v4
         with:
-          name: companion-${{ matrix.target }}
-          path: |
-            target/release/opendive
-            target/release/opendive.exe
-            apps/desktop/src-tauri/target/release/bundle/**
-      - name: Checksums
-        if: ${{ !inputs.windows_preview }}
-        shell: bash
-        run: |
-          find target/release apps/desktop/src-tauri/target/release/bundle -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.deb' \) -print0 2>/dev/null | xargs -0 -r sha256sum > SHA256SUMS-${{ matrix.target }}.txt || true
-      - uses: actions/upload-artifact@v7
-        if: ${{ !inputs.windows_preview }}
-        with:
-          name: checksums-${{ matrix.target }}
-          path: SHA256SUMS-${{ matrix.target }}.txt
+          name: opendive-${{ matrix.target }}-unsigned
+          path: target/unsigned/${{ matrix.target }}/
+          if-no-files-found: error

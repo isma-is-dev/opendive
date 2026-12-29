@@ -1,12 +1,62 @@
 # Status
 
-Last updated: 2026-12-15. This file reflects what is **actually verified** in
+Last updated: 2026-12-16. This file reflects what is **actually verified** in
 this repository versus experimental, pending or blocked. Nothing here is a
 claim of parity with any commercial product.
 
 Project renamed from "OpenCode Companion" to **OpenDive** on 2026-12-15 to
 avoid implying affiliation with OpenCode. OpenCode remains an optional
 integration for Code Mode.
+
+## Development branch evidence (2026-12-16)
+
+- **Debian 13 x86-64, headless:** `npm run tauri build -- --debug --bundles deb`
+  completed from `apps/desktop`. Package inspection found the native
+  `opendive-desktop` binary, its desktop launcher and ALSA, GTK, WebKitGTK and
+  tray dependencies. Native `opendive --json doctor` reported Linux headless,
+  Offline, no configured providers, no microphone devices and no actions.
+- **Companion orb:** opening the mode does not start capture on this branch.
+  The simulated browser exercised start/pause, an unacknowledged pause,
+  emergency stop while Start is pending, and returning with Escape.
+- **Trayless and Wayland fallback:** Rust tests cover the close policy and
+  when to skip the X11 shortcut plugin. Isolated EN/ES browser fixtures
+  exercised the keyboard Overlay button and saving settings without replacing
+  a shortcut on an unsupported session. These are not native desktop results.
+  See the [manual desktop checks](docs/development/TESTING.md#manual-trayless-linux-check).
+- **Microphone discovery without recording:** the CLI and Offline Doctor
+  distinguish a valid empty ALSA configuration from a missing or malformed
+  configuration. The simulated desktop can retry a probe without starting
+  a capture or discarding a selected microphone. A reported input is not
+  proof of recording or permission.
+- **Debian metadata:** the Debug bundle built on Debian 13 x86-64 reported
+  `open-dive`, `0.1.0` and `amd64`, with the expected dependencies and
+  launcher. The staging and verification commands accepted the native bundle
+  and rejected a synthetic older package renamed to match. No signing,
+  installation or publication was performed.
+- **Offline desktop startup:** Rust tests verify that snapshot generation
+  never polls the OpenCode and Hex status probes in Offline. A keyboard
+  walkthrough of the compiled interface verified no automatic model
+  discovery or audio capture, continued use of cached local models and
+  explicit model discovery and Hex refresh. The UI walkthrough used a
+  simulated bridge, not a native desktop.
+- **Explicit OpenCode check in Offline:** CLI tests distinguish blocked
+  configuration from a stopped local service. A disposable loopback HTTP
+  fixture verified direct status checks and refusal to follow redirects.
+  No external endpoint was contacted.
+- **Confirmation keyboard focus:** isolated Chromium exercised queued
+  confirmations from Chat and Overlay, including an out-of-order reply and a
+  disappearing opener. Focus stays on Deny when the next request opens and
+  returns to the preceding control or composer after the queue clears.
+  Native focus switching and screen readers were not tested.
+- **Guide preflight:** native Linux CLI rejected Guide in a headless session
+  before looking for a model. Mock-runtime tests confirmed the accessibility-only
+  path skips frames, and isolated Chromium showed EN/ES capability warnings
+  without invoking capture or asking for permission. No native desktop,
+  compositor-specific capture or permission dialog was exercised.
+- **Not tested here:** installing the package, opening its GUI on a user's
+  desktop, Linux X11/Wayland actions, Windows/macOS packaging on this branch,
+  and physical microphone input. The test environment could not open the
+  Unix socket needed by its virtual X server. No installer was published.
 
 ## Verified in this milestone (automated tests pass on Windows 11)
 

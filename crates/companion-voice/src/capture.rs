@@ -82,8 +82,11 @@ impl Drop for CaptureHandle {
 
 /// Enumerate input devices: names from the platform host, deduplicated,
 /// with the default device flagged. Returns an empty list when the host
-/// reports no inputs at all.
+/// reports no inputs. A successful list is not proof of recording or of
+/// microphone permissions. CPAL can omit devices it cannot enumerate.
 pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, VoiceError> {
+    #[cfg(target_os = "linux")]
+    validate_alsa_config()?;
     let host = cpal::default_host();
     let default_name = host.default_input_device().and_then(|d| d.name().ok());
     let devices = host
@@ -107,6 +110,37 @@ pub fn list_input_devices() -> Result<Vec<AudioDeviceInfo>, VoiceError> {
         });
     }
     Ok(out)
+}
+
+#[cfg(target_os = "linux")]
+fn validate_alsa_config() -> Result<(), VoiceError> {
+    // A missing file can be skipped by ALSA without returning an error.
+    // Check an explicit single absolute path. Leave lists, relative paths
+    // and ALSA's own path expansion to the backend.
+    if let Some(path) = std::env::var_os("ALSA_CONFIG_PATH") {
+        let single_path = !path
+            .as_encoded_bytes()
+            .iter()
+            .any(|b| matches!(b, b' ' | b':'));
+        let path = std::path::Path::new(&path);
+        if single_path && path.is_absolute() && !path.is_file() {
+            return Err(VoiceError::Audio(
+                "ALSA configuration file is unavailable".into(),
+            ));
+        }
+    }
+
+    // ALSA/CPAL may also return zero hints after a configuration parse error.
+    // This configuration check neither builds nor starts an audio stream.
+    // SAFETY: snd_config_update takes no pointers and locks the shared
+    // configuration internally. This code retains no ALSA handles.
+    let result = unsafe { alsa_sys::snd_config_update() };
+    if result < 0 {
+        return Err(VoiceError::Audio(
+            "could not load ALSA configuration".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Send one frame without blocking; count and report drops.

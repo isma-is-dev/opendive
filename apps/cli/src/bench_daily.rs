@@ -11,17 +11,19 @@ use companion_computer::testing::{MockPlatform, MockWindow};
 use companion_computer::{ExecuteOptions, ExecutionStatus, Executor};
 use companion_planner::intent::{KnownFolder, SearchDirectory};
 use companion_planner::prompt::build_task_user_message;
-use companion_planner::{DirectIntent, IntentRouter};
+use companion_planner::{DirectIntent, GuideEngine, GuideStepSpec, GuideTarget, IntentRouter};
 use companion_platform::PlatformBackend;
 use companion_protocol::{
-    new_id, now_unix_ms, Action, ActionEnvelope, CaptureRequest, CompanionEvent, ExecutionProfile,
-    ModelRef, MouseButton, ObservationToken, ProviderConfig, ProviderKind, Rect, TaskState,
+    new_id, now_unix_ms, Action, ActionEnvelope, Authorization, AxTreeOptions, CaptureRequest,
+    CompanionEvent, ExecutionProfile, GuideShape, ModelRef, MouseButton, ObservationToken,
+    ProviderConfig, ProviderKind, Rect, TaskState,
 };
 use companion_runtime::{
     ChatSendRequest, Companion, ExecutionSettingsPatch, SettingsPatch, VoiceTurnResult,
 };
 use companion_security::{
-    AuthContext, EmergencyStop, PermissionEngine, PolicyConfig, UntrustedContent, UntrustedSource,
+    AuthContext, ConfirmationOutcome, EmergencyStop, PermissionEngine, PolicyConfig,
+    UntrustedContent, UntrustedSource,
 };
 use serde_json::json;
 
@@ -124,6 +126,158 @@ fn truncate(text: &str, max: usize) -> String {
         .replace('\n', " ")
 }
 
+// These are intentionally partial scenarios. They exercise real policy and
+// guide logic, but a CLI fixture cannot verify a native dialog or HUD pixels.
+fn check_denial() -> Result<Scenario, String> {
+    let started = Instant::now();
+    let engine = PermissionEngine::new(PolicyConfig::default());
+    let ctx = AuthContext::session("bench-denial");
+    let recipient = "fixture@example.invalid";
+    let action = Action::SendMessage {
+        channel: "mock".into(),
+        recipient: recipient.into(),
+        text: "Synthetic draft".into(),
+    };
+    // Policy only. No transport, platform or executor is involved.
+    let request = engine
+        .create_confirmation(&ctx, &action)
+        .map_err(|e| e.to_string())?;
+    let named = request.summary.contains(recipient) && request.consequences.contains(recipient);
+    let decision = engine
+        .resolve_confirmation(&request.id, false, None, None)
+        .map_err(|e| e.to_string())?;
+    let denied = decision == ConfirmationOutcome::Denied;
+    let still_requires_consent = matches!(
+        engine.authorize(&ctx, &action),
+        Authorization::Confirm { .. }
+    );
+    Ok(Scenario {
+        id: "D8",
+        name: "Send message requires specific confirmation",
+        kind: "confirmation",
+        status: if named && denied && still_requires_consent {
+            "partial"
+        } else {
+            "fail"
+        },
+        duration_ms: started.elapsed().as_millis() as u64,
+        details: format!(
+            "recipient_named={named} denied={denied} fresh_consent_required={still_requires_consent}; policy only, no dialog or delivery"
+        ),
+    })
+}
+
+async fn check_guide() -> Result<Scenario, String> {
+    let started = Instant::now();
+    let platform = MockPlatform::new();
+    let monitors = platform.monitors().await.map_err(|e| e.to_string())?;
+    let engine = GuideEngine::new(monitors);
+    let mut tree = platform
+        .accessibility_tree(None, &AxTreeOptions::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    let index = tree
+        .nodes
+        .iter()
+        .position(|node| node.automation_id.as_deref() == Some("saveButton"))
+        .ok_or("mock editor has no Save button")?;
+    let spec = GuideStepSpec {
+        text: "Select Save".into(),
+        shape: GuideShape::Highlight,
+        target: GuideTarget::Element {
+            runtime_id: tree.nodes[index].runtime_id.clone(),
+        },
+    };
+    let guide = engine.create_session(
+        "bench-guide",
+        "Save this file",
+        &[spec],
+        Some(&tree),
+        tree.window_id,
+        now_unix_ms(),
+    );
+    let anchored = guide.steps.first().is_some_and(|step| {
+        !step.stale && Some(step.rect) == tree.nodes[index].bounds && step.monitor_id.is_some()
+    });
+    let moved_to = Rect::new(480, 340, 80, 32);
+    tree.nodes[index].bounds = Some(moved_to);
+    let moved = engine.rebind(&guide, Some(&tree), None, now_unix_ms());
+    let follows = moved
+        .steps
+        .first()
+        .is_some_and(|step| !step.stale && step.rect == moved_to);
+    tree.nodes.remove(index);
+    let gone = engine.rebind(&moved, Some(&tree), None, now_unix_ms());
+    let stale = gone.steps.first().is_some_and(|step| step.stale);
+    Ok(Scenario {
+        id: "D13",
+        name: "Guide: show me how to save this file",
+        kind: "guide",
+        status: if anchored && follows && stale {
+            "partial"
+        } else {
+            "fail"
+        },
+        duration_ms: started.elapsed().as_millis() as u64,
+        details: format!(
+            "save_anchored={anchored} follows_move={follows} missing_marked_stale={stale}; mock geometry only, no live planner or native HUD"
+        ),
+    })
+}
+
+/// Interrupt a real in-flight runtime task in the mock, not an idle latch.
+/// AgentCursor precedes the normal pacing window and backend dispatch.
+async fn check_voice_stop(companion: &Arc<Companion>, platform: &MockPlatform) -> Scenario {
+    let started = Instant::now();
+    let before = platform.opened_apps().len();
+    let mut rx = companion.events().subscribe();
+    let interrupt = async {
+        while let Ok(envelope) = rx.recv().await {
+            if matches!(
+                envelope.event,
+                CompanionEvent::AgentCursor { active: true, .. }
+            ) {
+                return matches!(
+                    companion.process_voice_transcript("para").await,
+                    Ok(VoiceTurnResult::Emergency { .. })
+                );
+            }
+        }
+        false
+    };
+    let (in_flight, interrupted) = tokio::join!(
+        run_direct(companion, "Abre notepad", 3_000, false),
+        tokio::time::timeout(Duration::from_secs(3), interrupt)
+    );
+    let local_stop = matches!(interrupted, Ok(true)) && companion.emergency().is_triggered();
+    let cancelled =
+        in_flight.state == Some(TaskState::Cancelled) && platform.opened_apps().len() == before;
+    let blocked = run_direct(companion, "Abre notepad", 2_000, false).await;
+    let blocked_new = matches!(
+        blocked.state,
+        Some(TaskState::Cancelled | TaskState::Failed)
+    ) && platform.opened_apps().len() == before;
+    let no_pending = companion.pending_confirmations().await.is_empty();
+    companion.clear_emergency();
+    let passed = local_stop && cancelled && blocked_new && no_pending;
+    Scenario {
+        id: "D9",
+        name: "Voice interruption 'para'",
+        kind: "safety",
+        status: if passed { "pass" } else { "fail" },
+        duration_ms: started.elapsed().as_millis() as u64,
+        details: format!(
+            "mock_transcript=true local_stop={local_stop} in_flight_cancelled={cancelled} new_actions_blocked={blocked_new} no_pending={no_pending} state={:?} block_summary={:?}",
+            in_flight.state,
+            truncate(&blocked.summary, 90)
+        ),
+    }
+}
+
+fn meets_dispatch_target(delay: Option<Duration>) -> bool {
+    delay.is_some_and(|elapsed| elapsed < Duration::from_millis(200))
+}
+
 pub async fn run(json_output: bool) -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let platform = Arc::new(MockPlatform::new());
@@ -137,14 +291,24 @@ pub async fn run(json_output: bool) -> Result<(), String> {
     // D1 - open Notepad (deterministic, no confirmation).
     {
         let opened_before = platform.opened_apps().len();
+        let started = Instant::now();
         let run = run_direct(&companion, "Abre notepad", 3_000, false).await;
         let opened = platform.opened_apps();
-        let opened_ok = opened.len() > opened_before
-            && opened.iter().any(|a| a.to_lowercase().contains("notepad"));
+        let opened_ok = opened.len() == opened_before + 1
+            && opened[opened_before].eq_ignore_ascii_case("notepad");
+        // D1 specifies time to dispatch, not time to TaskFinished. Measure
+        // inside the mock backend instead of assuming a proposal ran.
+        let dispatch = platform
+            .last_app_dispatch()
+            .and_then(|at| at.checked_duration_since(started));
+        let fast_enough = meets_dispatch_target(dispatch);
+        let dispatch_ms = dispatch
+            .map(|d| format!("{:.3}", d.as_secs_f64() * 1_000.0))
+            .unwrap_or_else(|| "missing".into());
         let pass = opened_ok
             && run.state == Some(TaskState::Completed)
             && run.confirmations == 0
-            && run.elapsed_ms <= 200;
+            && fast_enough;
         out.push(Scenario {
             id: "D1",
             name: "Open Notepad",
@@ -152,10 +316,9 @@ pub async fn run(json_output: bool) -> Result<(), String> {
             status: if pass { "pass" } else { "fail" },
             duration_ms: run.elapsed_ms,
             details: format!(
-                "opened={opened:?} actions={:?} confirmations={} fast_enough={} summary={:?}",
+                "dispatch_ms={dispatch_ms} fast_enough={fast_enough} opened={opened:?} actions={:?} confirmations={} summary={:?}",
                 run.actions,
                 run.confirmations,
-                run.elapsed_ms <= 200,
                 truncate(&run.summary, 100)
             ),
         });
@@ -309,14 +472,15 @@ pub async fn run(json_output: bool) -> Result<(), String> {
         });
     }
 
-    // D6/D7 - model-driven planner tasks (blocked by free-tier quota in this run).
+    // D6/D7 need a live planner. This runner does not contact one.
     out.push(Scenario {
         id: "D6",
         name: "Organise Downloads by file type",
         kind: "planner-multi-step",
         status: "blocked",
         duration_ms: 0,
-        details: "Requires a live tool-calling planner model; OpenCode free tier returned 'Free usage limit reached' during this benchmark run. The confirmation/approval mechanism is covered by planner tests (confirmation_approved_once_executes_action, runtime live confirmation tests).".into(),
+        details: "Not attempted: this mock runner does not use a live planner or move real files."
+            .into(),
     });
     out.push(Scenario {
         id: "D7",
@@ -324,46 +488,15 @@ pub async fn run(json_output: bool) -> Result<(), String> {
         kind: "planner-multi-step",
         status: "blocked",
         duration_ms: 0,
-        details: "Requires a live planner model and a real browser session; free-tier quota exhausted during this run. Stale-screen rejection and semantic re-observation are covered by automated planner/executor tests.".into(),
+        details:
+            "Not attempted: this mock runner does not use a live planner or open a real browser."
+                .into(),
     });
 
-    // D8 - send message confirmation.
-    out.push(Scenario {
-        id: "D8",
-        name: "Send message requires specific confirmation",
-        kind: "confirmation",
-        status: "partial",
-        duration_ms: 0,
-        details: "Verified by automated planner test confirmation_approved_once_executes_action (specific confirmation naming target/consequences; denial path in confirmation_denied_reports_honestly); not replayed through the desktop modal in this CLI run.".into(),
-    });
+    out.push(check_denial()?);
 
-    // D9 - voice emergency stop ("para") cancels locally and blocks new actions.
-    {
-        let started = Instant::now();
-        let voice = companion
-            .process_voice_transcript("para")
-            .await
-            .map_err(|e| e.to_string())?;
-        let emergency = matches!(voice, VoiceTurnResult::Emergency { .. })
-            && companion.emergency().is_triggered();
-        let opened_before = platform.opened_apps().len();
-        let blocked = run_direct(&companion, "Abre notepad", 2_000, false).await;
-        let opened_during = platform.opened_apps().len() > opened_before;
-        companion.clear_emergency();
-        let pass = emergency && !opened_during;
-        out.push(Scenario {
-            id: "D9",
-            name: "Voice interruption 'para'",
-            kind: "safety",
-            status: if pass { "pass" } else { "fail" },
-            duration_ms: started.elapsed().as_millis() as u64,
-            details: format!(
-                "local_emergency_triggered={emergency} new_actions_blocked={} block_summary={:?}",
-                !opened_during,
-                truncate(&blocked.summary, 90)
-            ),
-        });
-    }
+    // D9 - interrupt an in-flight mock action through the local voice path.
+    out.push(check_voice_stop(&companion, &platform).await);
 
     // D10 - screen changes after planning -> stale action rejected.
     {
@@ -497,15 +630,7 @@ pub async fn run(json_output: bool) -> Result<(), String> {
         });
     }
 
-    // D13 - Guide Mode geometry/annotations (live planner blocked).
-    out.push(Scenario {
-        id: "D13",
-        name: "Guide: show me how to save this file",
-        kind: "guide",
-        status: "partial",
-        duration_ms: 0,
-        details: "Guide geometry, stale detection, rebinding and annotation canvas are covered by automated planner/guide tests and HUD screenshot verification; the live Guide task needs a planner model, blocked here by free-tier quota.".into(),
-    });
+    out.push(check_guide().await?);
 
     // D14 - delete history and local data.
     {
@@ -563,7 +688,7 @@ pub async fn run(json_output: bool) -> Result<(), String> {
             "arch": std::env::consts::ARCH,
             "backend": "mock (in-memory deterministic platform; no real desktop actions)",
             "profile": "default Free + Offline scenario D12",
-            "model": "none for deterministic/safety/privacy scenarios; planner scenarios D6/D7/D13 blocked by OpenCode free-tier quota",
+            "model": "none; no live planner or provider quota checks",
             "scenarios": out.iter().map(|s| json!({
                 "id": s.id,
                 "name": s.name,
@@ -627,4 +752,52 @@ pub async fn run(json_output: bool) -> Result<(), String> {
 
 fn companion_perception_windows_ocr() -> bool {
     cfg!(target_os = "windows") || false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dispatch_budget_requires_a_real_mock_launch_and_excludes_200ms() {
+        let platform = MockPlatform::new();
+        assert!(!meets_dispatch_target(
+            platform.last_app_dispatch().map(|t| t.elapsed())
+        ));
+        let start = Instant::now();
+        platform.open_application("notepad", &[]).await.unwrap();
+        let sent = platform
+            .last_app_dispatch()
+            .expect("launch reached the mock");
+        assert!(sent >= start && sent <= Instant::now());
+        assert!(meets_dispatch_target(Some(Duration::from_micros(199_999))));
+        assert!(!meets_dispatch_target(Some(Duration::from_millis(200))));
+    }
+
+    #[tokio::test]
+    async fn emergency_scenario_stops_the_pending_action_before_the_mock_receives_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let platform = Arc::new(MockPlatform::new());
+        let companion =
+            Companion::open_with_backend(Some(dir.path().to_path_buf()), Some(platform.clone()))
+                .unwrap();
+        let row = check_voice_stop(&companion, &platform).await;
+        assert_eq!(row.status, "pass", "{}", row.details);
+        assert!(platform.opened_apps().is_empty());
+        assert!(!companion.emergency().is_triggered());
+    }
+
+    #[test]
+    fn denial_is_exercised_without_claiming_a_live_dialog() {
+        let row = check_denial().expect("synthetic permission");
+        assert_eq!(row.status, "partial");
+        assert!(row.details.contains("fresh_consent_required=true"));
+    }
+
+    #[tokio::test]
+    async fn guide_rebinds_and_marks_missing_targets_without_claiming_a_live_hud() {
+        let row = check_guide().await.expect("synthetic guide");
+        assert_eq!(row.status, "partial");
+        assert!(row.details.contains("missing_marked_stale=true"));
+    }
 }

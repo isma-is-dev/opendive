@@ -733,10 +733,14 @@ impl Executor {
         }
         // Resolving a UIA target can outlive a cancellation. A late cursor
         // would otherwise bring the HUD back after the user pressed Stop.
-        if self.emergency.is_triggered() || options.cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+        if self.emergency.is_triggered()
+            || options.cancel.as_ref().is_some_and(|c| c.is_cancelled())
+        {
             let reason = "cancelled before cursor placement".to_string();
             return finish(
-                ExecutionStatus::Cancelled { reason: reason.clone() },
+                ExecutionStatus::Cancelled {
+                    reason: reason.clone(),
+                },
                 false,
                 reason,
                 serde_json::Value::Null,
@@ -801,7 +805,9 @@ impl Executor {
                 if active.map(|w| w.id) != Some(expected) {
                     let reason = "foreground changed before input".to_string();
                     return finish(
-                        ExecutionStatus::ContextChanged { reason: reason.clone() },
+                        ExecutionStatus::ContextChanged {
+                            reason: reason.clone(),
+                        },
                         false,
                         reason,
                         serde_json::Value::Null,
@@ -824,7 +830,8 @@ impl Executor {
                     let dx = f64::from(now.pointer.0) - f64::from(before.pointer.0);
                     let dy = f64::from(now.pointer.1) - f64::from(before.pointer.1);
                     dx.hypot(dy) > 12.0
-                        || (envelope.observation.is_some() && now.last_input_tick != before.last_input_tick)
+                        || (envelope.observation.is_some()
+                            && now.last_input_tick != before.last_input_tick)
                 }
                 _ => true,
             },
@@ -832,7 +839,9 @@ impl Executor {
         if interrupted {
             let reason = "Desktop input changed before the action. Give a new command.".to_string();
             return finish(
-                ExecutionStatus::ContextChanged { reason: reason.clone() },
+                ExecutionStatus::ContextChanged {
+                    reason: reason.clone(),
+                },
                 false,
                 reason,
                 serde_json::Value::Null,
@@ -908,7 +917,9 @@ impl Executor {
                 // A pointer move or part of a drag/text insertion may have
                 // already happened. Never retry this action automatically.
                 return finish(
-                    ExecutionStatus::ContextChanged { reason: reason.clone() },
+                    ExecutionStatus::ContextChanged {
+                        reason: reason.clone(),
+                    },
                     false,
                     reason,
                     serde_json::Value::Null,

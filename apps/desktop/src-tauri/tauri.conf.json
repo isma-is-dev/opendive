@@ -40,16 +40,17 @@
     ],
     "security": {
       "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost"
-    },
-    "trayIcon": {
-      "iconPath": "icons/icon.png",
-      "iconAsTemplate": false
     }
   },
   "bundle": {
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico", "icons/icon.png"],
+    "linux": {
+      "deb": {
+        "depends": ["libasound2t64 | libasound2"]
+      }
+    },
     "category": "Productivity",
     "shortDescription": "Any model. Any desktop. Your voice. Your rules.",
     "longDescription": "OpenDive is an open source, local-first desktop assistant with a global overlay, model-agnostic chat, voice mode, semantic and visual computer use, guide mode and OpenCode integration."

@@ -18,6 +18,8 @@ use crate::{Companion, RuntimeError, RuntimeResult};
 #[serde(rename_all = "camelCase")]
 pub struct OpenCodeStatus {
     pub available: bool,
+    #[serde(default)]
+    pub blocked_by_offline: bool,
     pub base_url: Option<String>,
     pub detail: String,
     pub cli_version: Option<String>,
@@ -76,9 +78,35 @@ fn map_err(err: OpenCodeError) -> RuntimeError {
 }
 
 impl Companion {
+    fn restrict_opencode_transport(
+        &self,
+        client: OpenCodeClient,
+    ) -> Result<OpenCodeClient, OpenCodeError> {
+        if self.profile().forbids_remote_inference() {
+            client.into_local_only()
+        } else {
+            Ok(client)
+        }
+    }
+
     pub async fn opencode_status(&self) -> OpenCodeStatus {
         let current = { self.opencode.lock().await.client.clone() };
-        if let Some(client) = current {
+        let connected = current.is_some();
+        let candidate = current.unwrap_or_else(OpenCodeClient::from_env_with_auth);
+        let candidate = match self.restrict_opencode_transport(candidate) {
+            Ok(client) => client,
+            Err(error) => {
+                return OpenCodeStatus {
+                    available: false,
+                    blocked_by_offline: matches!(error, OpenCodeError::OfflineEndpoint),
+                    base_url: None,
+                    detail: error.to_string(),
+                    cli_version: None,
+                };
+            }
+        };
+        if connected {
+            let client = &candidate;
             match tokio::time::timeout(Duration::from_secs(3), client.health()).await {
                 Ok(Ok(health)) if health.healthy => {
                     let detail = format!(
@@ -91,6 +119,7 @@ impl Companion {
                     state.detail = detail.clone();
                     return OpenCodeStatus {
                         available: true,
+                        blocked_by_offline: false,
                         base_url: Some(client.base_url().to_string()),
                         detail,
                         cli_version: state.cli_version.clone(),
@@ -102,6 +131,7 @@ impl Companion {
                     state.detail = "OpenCode server is not responding".into();
                     return OpenCodeStatus {
                         available: false,
+                        blocked_by_offline: false,
                         base_url: Some(client.base_url().to_string()),
                         detail: state.detail.clone(),
                         cli_version: state.cli_version.clone(),
@@ -109,7 +139,6 @@ impl Companion {
                 }
             }
         }
-        let candidate = OpenCodeClient::from_env_with_auth();
         match tokio::time::timeout(Duration::from_secs(2), candidate.health()).await {
             Ok(Ok(health)) if health.healthy => {
                 let detail = format!(
@@ -122,6 +151,7 @@ impl Companion {
                     .map(|c| c.version.unwrap_or_default());
                 OpenCodeStatus {
                     available: true,
+                    blocked_by_offline: false,
                     base_url: Some(candidate.base_url().to_string()),
                     detail,
                     cli_version: cli,
@@ -151,6 +181,7 @@ impl Companion {
                 };
                 OpenCodeStatus {
                     available: false,
+                    blocked_by_offline: false,
                     base_url: None,
                     detail,
                     cli_version,
@@ -182,6 +213,7 @@ impl Companion {
         {
             client = client.with_directory(directory);
         }
+        let client = self.restrict_opencode_transport(client).map_err(map_err)?;
         let health = tokio::time::timeout(Duration::from_secs(5), client.health())
             .await
             .map_err(|_| {
@@ -263,6 +295,7 @@ impl Companion {
         });
         Ok(OpenCodeStatus {
             available: true,
+            blocked_by_offline: false,
             base_url: Some(base_url),
             detail,
             cli_version,
@@ -272,7 +305,7 @@ impl Companion {
     async fn opencode_client(&self) -> RuntimeResult<OpenCodeClient> {
         let existing = { self.opencode.lock().await.client.clone() };
         if let Some(client) = existing {
-            return Ok(client);
+            return self.restrict_opencode_transport(client).map_err(map_err);
         }
         self.opencode_connect(OpenCodeConnectRequest::default())
             .await?;

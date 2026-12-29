@@ -16,16 +16,18 @@ mod voice_bridge;
 pub use companion_perception::grounding::{locate_echo_vision_png, locate_echo_vision_png_bytes};
 pub use companion_storage::{ActionLogEntry, MemoryEntry};
 pub use config::{
-    resolve_base_dir, CompanionConfig, CursorSpeed, ExecutionSettings, ExecutionSettingsPatch, SettingsPatch,
-    VoiceSettings, VoiceSettingsPatch, DEFAULT_HOTKEY, VERSION,
+    resolve_base_dir, CompanionConfig, CursorSpeed, ExecutionSettings, ExecutionSettingsPatch,
+    SettingsPatch, VoiceSettings, VoiceSettingsPatch, DEFAULT_HOTKEY, VERSION,
 };
 pub use hex::HexStatus;
-pub use live::{CommandPreview, DoctorCheck, DoctorReport, DoctorVoiceStatus, LiveStartInfo};
+pub use live::{
+    CommandPreview, DoctorCheck, DoctorReport, DoctorVoiceStatus, GuideReadiness, LiveStartInfo,
+};
 pub use opencode_bridge::{
     OpenCodeAccounts, OpenCodeConnectRequest, OpenCodeOAuthAttempt, OpenCodeOAuthStatus,
     OpenCodePromptInput, OpenCodeStatus,
 };
-pub use voice_bridge::{VoiceDevice, VoiceDevices, VoiceTurnResult};
+pub use voice_bridge::{VoiceDevice, VoiceDevices, VoiceInputStatus, VoiceTurnResult};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -159,12 +161,18 @@ pub(crate) struct PendingConfirmation {
     pub sender: oneshot::Sender<PlannerDecision>,
 }
 
+pub(crate) struct PendingQuestion {
+    pub id: String,
+    pub answer: oneshot::Sender<String>,
+    pub microphone: Option<oneshot::Sender<()>>,
+}
+
 /// Bridges the planner/direct runner to the UI/CLI confirmation flow.
 #[derive(Default)]
 pub(crate) struct RuntimeBroker {
     pub pending: Mutex<HashMap<ConfirmationId, PendingConfirmation>>,
-    /// Active Live ask_user question waiting for a typed answer.
-    pub question_answer: StdMutex<Option<(String, oneshot::Sender<String>)>>,
+    /// The displayed question and its one-use permission to open Hex.
+    pub question_answer: StdMutex<Option<PendingQuestion>>,
     /// Weak handle to the owning runtime, used for voice questions.
     pub owner: StdMutex<Weak<Companion>>,
 }
@@ -219,7 +227,7 @@ impl ConfirmationBroker for RuntimeBroker {
             return Err("runtime is not available for interactive questions".into());
         };
         companion
-            .ask_user_voice(question, cancel)
+            .ask_user_question(question, cancel)
             .await
             .map_err(|e| e.to_string())
     }
@@ -314,6 +322,7 @@ pub struct Companion {
     pub(crate) events: EventBus,
     pub(crate) permissions: Arc<PermissionEngine>,
     pub(crate) emergency: EmergencyStop,
+    stopped_through: tokio::sync::watch::Sender<u64>,
     pub(crate) tasks: Arc<TaskRegistry>,
     pub(crate) backend: Arc<dyn PlatformBackend>,
     pub(crate) executor: Arc<Executor>,
@@ -399,9 +408,6 @@ fn build_opencode_client(cfg: &ProviderConfig, offline: bool) -> Result<OpenCode
                 .unwrap_or_else(|| "http://127.0.0.1:4096".into()),
         },
     };
-    if offline && !companion_models::url_is_local(&url) {
-        return Err("the Offline profile only allows a local (loopback) OpenCode server".into());
-    }
     let password = cfg
         .api_key
         .clone()
@@ -430,7 +436,11 @@ fn build_opencode_client(cfg: &ProviderConfig, offline: bool) -> Result<OpenCode
     if let Some(pw) = password {
         client = client.with_password(pw);
     }
-    Ok(client)
+    if offline {
+        client.into_local_only().map_err(|err| err.to_string())
+    } else {
+        Ok(client)
+    }
 }
 
 pub(crate) fn build_provider_runtime(config: &CompanionConfig) -> ProviderRuntime {
@@ -527,6 +537,7 @@ impl Companion {
             events,
             permissions,
             emergency,
+            stopped_through: tokio::sync::watch::channel(0).0,
             tasks,
             backend,
             executor,
@@ -1779,6 +1790,34 @@ impl Companion {
     // Emergency & data
     // ------------------------------------------------------------------
 
+    pub(crate) fn require_audio_enabled(&self) -> RuntimeResult<()> {
+        if self.emergency.is_triggered() {
+            return Err("emergency stop is active; clear it before starting audio".into());
+        }
+        Ok(())
+    }
+
+    /// Only a new request made after an explicit clear may wait for teardown.
+    /// If another stop arrives in the meantime, discard this request too.
+    pub(crate) async fn await_audio_ready(&self) -> RuntimeResult<()> {
+        self.require_audio_enabled()?;
+        let activation = self.emergency.activation();
+        if *self.stopped_through.borrow() != activation {
+            let mut completed = self.stopped_through.subscribe();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                completed.wait_for(|value| *value >= activation),
+            )
+            .await
+            .map_err(|_| "previous emergency stop has not finished")?
+            .map_err(|_| "emergency watcher unavailable")?;
+        }
+        if self.emergency.activation() != activation {
+            return Err("audio request was cancelled by an emergency stop".into());
+        }
+        self.require_audio_enabled()
+    }
+
     pub fn emergency_stop(&self) {
         self.emergency.trigger("manual emergency stop");
     }
@@ -1790,13 +1829,18 @@ impl Companion {
     fn spawn_emergency_watcher(self: &Arc<Self>) {
         let this = self.clone();
         let mut rx = self.emergency.subscribe();
+        let mut handled = self.emergency.activation();
         tokio::spawn(async move {
             loop {
                 if rx.changed().await.is_err() {
                     break;
                 }
-                let active = *rx.borrow();
-                if active {
+                let active = *rx.borrow_and_update();
+                let activation = this.emergency.activation();
+                // A fast clear can overwrite the watch value before the
+                // watcher runs. Still revoke every previous capture first.
+                if active || activation != handled {
+                    handled = activation;
                     let reason = this
                         .emergency
                         .reason()
@@ -1812,18 +1856,20 @@ impl Companion {
                     this.cancel_all_chat_generations().await;
                     this.cancel_speaking().await;
                     this.voice_set_live_commands(false).await;
-                    let _ = this.voice_stop().await;
-                    let _ = this.dictation_cancel().await;
-                    let _ = this.stop_guide().await;
+                    // The latch must stop capture as well as playback even
+                    // when it was set by a shortcut outside the main window.
+                    let _ = tokio::join!(
+                        this.voice_stop(),
+                        this.dictation_cancel(),
+                        this.stop_guide()
+                    );
                     this.events.publish(CompanionEvent::EmergencyStop {
                         active: true,
                         reason,
                     });
-                    // Tray, voice, keyboard and UI stops share one cleanup path.
-                    // Close the voice gate and stop dictation even when the
-                    // foreground application is outside OpenDive.
-                    let _ = tokio::join!(this.voice_stop(), this.dictation_cancel(), this.stop_guide());
-                } else {
+                    this.stopped_through.send_replace(activation);
+                }
+                if !active && !this.emergency.is_triggered() {
                     this.events.publish(CompanionEvent::EmergencyStop {
                         active: false,
                         reason: String::new(),
