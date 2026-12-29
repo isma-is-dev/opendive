@@ -131,6 +131,12 @@ pub trait PlatformBackend: Send + Sync {
 
     // Visual (level 2)
     async fn capture_screen(&self, request: &CaptureRequest) -> PlatformResult<ScreenFrame>;
+    /// Best-effort live cursor position. Only queried during a user-authorized
+    /// agent planning interval for takeover detection; no key monitoring.
+    async fn pointer_position(&self) -> PlatformResult<Option<(i32, i32)>> {
+        Ok(None)
+    }
+
     async fn move_pointer(&self, x: i32, y: i32) -> PlatformResult<ActionResult>;
     async fn click(
         &self,

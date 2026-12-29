@@ -117,6 +117,16 @@ enum Command {
     },
     /// Guide Mode: generate visual guidance steps for an instruction
     Guide { instruction: Vec<String> },
+    /// Locate an element in an explicitly selected PNG with a local Echo Vision server
+    GroundImage {
+        #[arg(long)]
+        image: PathBuf,
+        #[arg(long, default_value_t = 8081)]
+        port: u16,
+        #[arg(long, default_value = "echo-vision-1")]
+        model: String,
+        instruction: Vec<String>,
+    },
     /// Run reproducible local latency benchmarks
     Bench {
         #[command(subcommand)]
@@ -339,6 +349,35 @@ async fn run(cli: &Cli) -> Result<(), String> {
         Command::Config { command } => cmd_config(cli, command),
         Command::Data { command } => cmd_data(cli, command),
         Command::Guide { instruction } => cmd_guide(cli, instruction.join(" ")).await,
+        Command::GroundImage {
+            image,
+            port,
+            model,
+            instruction,
+        } => {
+            let boxes = companion_runtime::locate_echo_vision_png(
+                image,
+                *port,
+                model.clone(),
+                &instruction.join(" "),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&boxes).map_err(|e| e.to_string())?
+                );
+            } else {
+                for item in boxes {
+                    println!(
+                        "{}: predicted point ({}, {})",
+                        item.label, item.rect.x, item.rect.y
+                    );
+                }
+            }
+            Ok(())
+        }
         Command::Bench { command } => match command {
             BenchCommand::Latency { iterations } => cmd_bench_latency(cli, *iterations).await,
             BenchCommand::Daily => bench_daily::run(cli.json).await,

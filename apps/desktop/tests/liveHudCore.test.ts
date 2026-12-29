@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import {
   clampQuestionPosition,
   cursorTransforms,
+  deriveOrbState,
+  isOrbVoiceActive,
+  orbPrimaryAction,
   clampStatusDetail,
   deriveStatus,
   initialStatusTracker,
@@ -282,4 +285,53 @@ test("annotations render on the monitor that contains them, or primary when unpa
   assert.equal(annotationVisibleOnMonitor(secondary, packed), false);
   const large = { id: "c", shape: "box", points: [{ x: -20, y: 100 }, { x: 2010, y: 300 }] };
   assert.equal(annotationVisibleOnMonitor(primary, large), true);
+});
+
+test("adjacent monitors never both own a cursor or question at their seam", () => {
+  for (const x of [1919, 1920, 1921]) {
+    const point = { x, y: 200 };
+    const owners = [primary, secondaryScaled].filter(monitor =>
+      shouldHandleCursorEvent(monitor, true, toLocalPoint(monitor, x, 200), false),
+    );
+    assert.equal(owners.length, 1);
+    assert.equal(owners[0].id, x < 1920 ? primary.id : secondaryScaled.id);
+    const questionOwners = [primary, secondaryScaled].filter(monitor =>
+      resolveQuestionAnchor(monitor, point, false, null) !== null,
+    );
+    assert.deepEqual(questionOwners.map(monitor => monitor.id), owners.map(monitor => monitor.id));
+  }
+});
+
+test("HUD ownership rejects points off-screen and handles negative monitor origins", () => {
+  const left = { ...secondaryScaled, x: -2560 };
+  assert.equal(shouldHandleCursorEvent(left, true, toLocalPoint(left, -1, 200), false), true);
+  assert.equal(shouldHandleCursorEvent(left, true, toLocalPoint(left, 0, 200), false), false);
+  assert.equal(isOnMonitor(primary, { x: 20, y: 1080 }), false);
+  assert.equal(isOnMonitor(primary, { x: NaN, y: 20 }), false);
+});
+
+test("a fresh companion orb is paused until activated; an active task always offers stop", () => {
+  assert.equal(deriveOrbState(false, false, false), "paused");
+  assert.equal(orbPrimaryAction(false, false), "start");
+  assert.equal(deriveOrbState(true, false, false), "listening");
+  assert.equal(orbPrimaryAction(true, false), "stop");
+  assert.equal(deriveOrbState(false, true, true), "working");
+  assert.equal(orbPrimaryAction(false, true), "stop");
+  assert.equal(deriveOrbState(false, false, true), "error");
+});
+
+test("orb distinguishes recognition, reasoning and speaking without weakening Stop", () => {
+  for (const phase of ["listening", "capturing", "transcribing", "thinking", "speaking"]) {
+    assert.equal(isOrbVoiceActive(phase), true);
+    assert.equal(orbPrimaryAction(true, false), "stop");
+    assert.equal(deriveOrbState(true, true, true, phase), "working");
+  }
+  assert.equal(deriveOrbState(true, false, false, "connecting"), "thinking");
+  assert.equal(deriveOrbState(true, false, false, "capturing"), "listening");
+  assert.equal(deriveOrbState(true, false, false, "transcribing"), "thinking");
+  assert.equal(deriveOrbState(true, false, false, "thinking"), "thinking");
+  assert.equal(deriveOrbState(true, false, false, "speaking"), "speaking");
+  assert.equal(deriveOrbState(false, false, false, "speaking"), "paused");
+  assert.equal(deriveOrbState(false, false, true, "thinking"), "error");
+  for (const phase of ["idle", "paused", "", "unexpected"]) assert.equal(isOrbVoiceActive(phase), false);
 });

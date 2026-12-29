@@ -278,6 +278,10 @@ pub enum Action {
         window_id: Option<u64>,
         region: Option<Rect>,
     },
+    /// Read-only visual highlight, using a user-enabled local grounder.
+    LocateVisual {
+        target: String,
+    },
     Click {
         x: i32,
         y: i32,
@@ -376,6 +380,7 @@ impl Action {
             Self::FocusElement { .. } => ActionCategory::FocusElement,
             Self::CaptureScreen { .. } => ActionCategory::CaptureScreen,
             Self::OcrScreen { .. } => ActionCategory::OcrScreen,
+            Self::LocateVisual { .. } => ActionCategory::CaptureScreen,
             Self::Click { .. } => ActionCategory::Click,
             Self::MovePointer { .. } => ActionCategory::MovePointer,
             Self::TypeText { .. } => ActionCategory::TypeText,
@@ -406,6 +411,7 @@ impl Action {
             | Self::ReadClipboard
             | Self::ReadAccessibilityTree { .. }
             | Self::OcrScreen { .. }
+            | Self::LocateVisual { .. }
             | Self::CaptureScreen { .. } => RiskLevel::ReadOnly,
 
             Self::OpenApplication { .. }
@@ -532,6 +538,9 @@ impl Action {
                     "Read text on screen (monitor {:?}, window {:?})",
                     monitor, window_id
                 )
+            }
+            Self::LocateVisual { target } => {
+                format!("Highlight a visual target: {}", truncate(target, 80))
             }
             Self::Click {
                 x,
@@ -686,6 +695,9 @@ impl Action {
                 if plugin.trim().is_empty() || tool.trim().is_empty() =>
             {
                 Err("plugin or tool name is empty".into())
+            }
+            Self::LocateVisual { target } if target.trim().is_empty() || target.len() > 1024 => {
+                Err("visual target must contain 1..1024 bytes".into())
             }
             Self::Guide { instruction } if instruction.trim().is_empty() => {
                 Err("guide instruction is empty".into())

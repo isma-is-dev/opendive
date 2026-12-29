@@ -16,7 +16,7 @@
 //!   They compile everywhere and return [`VoiceError::Unsupported`] at
 //!   runtime when the platform or binary is unavailable.
 
-#[cfg(windows)]
+#[cfg(target_os = "windows")]
 use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};

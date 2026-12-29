@@ -771,3 +771,96 @@ async fn agent_cursor_follows_semantic_focus_and_window_targets() {
         "typing must point at the focused element bounds centre"
     );
 }
+
+struct DummyVisualReader {
+    change: Option<Arc<MockPlatform>>,
+}
+
+#[async_trait]
+impl ScreenTextReader for DummyVisualReader {
+    async fn read(&self, frame: &companion_protocol::ScreenFrame) -> Result<ScreenText, String> {
+        DummyReader.read(frame).await
+    }
+
+    fn visual_locator_enabled(&self) -> bool {
+        true
+    }
+
+    async fn locate_visual(
+        &self,
+        frame: &companion_protocol::ScreenFrame,
+        _target: &str,
+    ) -> Result<Rect, String> {
+        if let Some(backend) = &self.change {
+            backend.set_screen_seed(backend.screen_seed() + 1);
+        }
+        Ok(Rect::new(frame.origin_x + 10, frame.origin_y + 10, 1, 1))
+    }
+}
+
+#[tokio::test]
+async fn visual_locator_is_opt_in_and_highlights_without_input_or_planner_coordinates() {
+    let h = harness();
+    let action = Action::LocateVisual {
+        target: "Save".into(),
+    };
+    let without = h
+        .executor
+        .execute(&ctx(), &envelope(action.clone()), ExecuteOptions::default())
+        .await;
+    assert!(matches!(
+        without.status,
+        ExecutionStatus::Unsupported { .. }
+    ));
+    let bus = EventBus::new(64);
+    let mut rx = bus.subscribe();
+    let executor = Executor::new(
+        h.backend.clone(),
+        h.permissions.clone(),
+        h.emergency.clone(),
+    )
+    .with_events(bus)
+    .with_screen_reader(Arc::new(DummyVisualReader { change: None }));
+    let outcome = executor
+        .execute(&ctx(), &envelope(action), ExecuteOptions::default())
+        .await;
+    assert!(outcome.ok, "{:?}", outcome.status);
+    assert_eq!(outcome.data["highlighted"], true);
+    assert!(outcome.data.get("x").is_none());
+    assert!(outcome.data.get("y").is_none());
+    assert!(h.backend.input_log().is_empty());
+    let mut highlighted = false;
+    while let Ok(event) = rx.try_recv() {
+        if let CompanionEvent::ScreenAnnotation {
+            annotation: Some(annotation),
+            ..
+        } = event.event
+        {
+            highlighted = annotation.shape == "circle";
+        }
+    }
+    assert!(highlighted);
+}
+
+#[tokio::test]
+async fn live_visual_locator_rejects_a_changed_target_patch() {
+    let h = harness();
+    let executor = Executor::new(
+        h.backend.clone(),
+        h.permissions.clone(),
+        h.emergency.clone(),
+    )
+    .with_events(EventBus::new(64))
+    .with_screen_reader(Arc::new(DummyVisualReader {
+        change: Some(h.backend.clone()),
+    }));
+    let action = Action::LocateVisual {
+        target: "Save".into(),
+    };
+    let outcome = executor
+        .execute(&ctx(), &envelope(action), ExecuteOptions::default())
+        .await;
+    assert!(!outcome.ok);
+    assert!(h.backend.input_log().is_empty());
+    assert!(outcome.message.contains("changed"));
+}

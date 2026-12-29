@@ -38,6 +38,7 @@ export function monitorCssSize(monitor: HudMonitor): { width: number; height: nu
   return { width: monitor.width / scale, height: monitor.height / scale };
 }
 
+/** Half-open bounds ensure a point on a shared edge belongs to one monitor. */
 export function isOnMonitor(monitor: HudMonitor, point: HudPoint, margin = 0): boolean {
   const { width, height } = monitorCssSize(monitor);
   return (
@@ -460,3 +461,23 @@ export function annotationVisibleOnMonitor(
 
 /** Default lifetime of a non-kept annotation before it fades off the overlay. */
 export const ANNOTATION_LIFETIME_MS = 12000;
+
+export type OrbState = "working" | "listening" | "thinking" | "speaking" | "error" | "paused";
+
+/** Service phases are deliberately distinct from the ability to Stop. */
+export function isOrbVoiceActive(phase: string): boolean {
+  return ["listening", "capturing", "transcribing", "thinking", "speaking"].includes(phase);
+}
+
+/** No idle chat or implicit listening. A task always makes the orb a Stop control. */
+export function deriveOrbState(listening: boolean, taskActive: boolean, error: boolean, phase = ""): OrbState {
+  if (taskActive) return "working";
+  if (!listening) return error ? "error" : "paused";
+  if (phase === "connecting" || phase === "transcribing" || phase === "thinking") return "thinking";
+  if (phase === "speaking") return "speaking";
+  return "listening";
+}
+
+export function orbPrimaryAction(listening: boolean, taskActive: boolean): "start" | "stop" {
+  return listening || taskActive ? "stop" : "start";
+}

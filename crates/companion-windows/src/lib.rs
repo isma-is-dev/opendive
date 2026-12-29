@@ -81,7 +81,7 @@ use windows::Win32::UI::Shell::{
     FO_DELETE, SHFILEOPSTRUCTW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetPhysicalCursorPos, GetSystemMetrics, GetWindowRect,
+    EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetPhysicalCursorPos, GetSystemMetrics, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
@@ -2374,6 +2374,15 @@ impl PlatformBackend for WindowsBackend {
     async fn capture_screen(&self, request: &CaptureRequest) -> PlatformResult<ScreenFrame> {
         let request = request.clone();
         run_blocking(move || capture_screen(&request)).await
+    }
+
+    async fn pointer_position(&self) -> PlatformResult<Option<(i32, i32)>> {
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) }.is_ok() {
+            Ok(Some((point.x, point.y)))
+        } else {
+            Ok(None)
+        }
     }
 
     async fn move_pointer(&self, x: i32, y: i32) -> PlatformResult<ActionResult> {

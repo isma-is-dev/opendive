@@ -28,8 +28,6 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
-const WINDOWS_STOP_KEY: &str = "Ctrl+Shift+F12";
-
 struct HotkeyState {
     current: String,
     registered: bool,
@@ -46,6 +44,7 @@ struct AppState {
     last_cursor: Mutex<Option<serde_json::Value>>,
     last_question: Mutex<Option<serde_json::Value>>,
     minimal_mode: AtomicBool,
+    stop_hotkey_registered: AtomicBool,
     shutting_down: AtomicBool,
 }
 
@@ -57,6 +56,7 @@ struct VoiceSnapshot {
     partial: String,
     last_transcript: String,
     speaking: bool,
+    muted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -81,6 +81,7 @@ struct AppSnapshot {
     global_stop_key: Option<String>,
     hotkey_registered: bool,
     hotkey_error: Option<String>,
+    stop_hotkey_registered: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -200,6 +201,8 @@ fn toggle_overlay_window(app: &AppHandle) -> WindowMode {
     overlay_mode(app)
 }
 
+const GLOBAL_STOP_HOTKEY: &str = "Ctrl+Alt+Escape";
+
 // Keep the working binding until Windows accepts its replacement.
 fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
@@ -209,8 +212,11 @@ fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     };
     let parsed = hotkey.parse::<Shortcut>()
         .map_err(|err| format!("Invalid shortcut '{hotkey}': {err}"))?;
-    if state.stop_hotkey.lock().unwrap_or_else(|e| e.into_inner()).as_ref() == Some(&parsed) {
-        return Err(format!("{WINDOWS_STOP_KEY} is reserved for emergency stop"));
+    if GLOBAL_STOP_HOTKEY
+        .parse::<Shortcut>()
+        .is_ok_and(|stop| stop.id() == parsed.id())
+    {
+        return Err(format!("{GLOBAL_STOP_HOTKEY} is reserved for emergency stop"));
     }
     let previous = old.parse::<Shortcut>().ok().filter(|_| registered);
     if previous.as_ref() != Some(&parsed) {
@@ -382,6 +388,7 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle, main: bool)
         partial,
         last_transcript,
         speaking,
+        muted: companion.voice_output_muted().await,
     };
     let (active_hotkey, hotkey_registered, hotkey_error) = {
         let state = app.state::<AppState>();
@@ -407,9 +414,10 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle, main: bool)
         active_hotkey,
         global_stop_key: app.state::<AppState>().stop_hotkey
             .lock().unwrap_or_else(|e| e.into_inner())
-            .as_ref().map(|_| WINDOWS_STOP_KEY.to_string()),
+            .as_ref().map(|_| GLOBAL_STOP_HOTKEY.to_string()),
         hotkey_registered,
         hotkey_error,
+        stop_hotkey_registered: app.state::<AppState>().stop_hotkey_registered.load(Ordering::SeqCst),
     }
 }
 
@@ -707,6 +715,37 @@ async fn start_guide(
     Ok(GuideStartResult { guide })
 }
 
+/// Explicit user-selected PNG only. No desktop capture, model installation or input.
+#[tauri::command]
+async fn locate_local_vision(
+    png: Vec<u8>,
+    port: u16,
+    model: String,
+    instruction: String,
+) -> Result<serde_json::Value, String> {
+    let boxes = companion_runtime::locate_echo_vision_png_bytes(&png, port, model, &instruction)
+        .await
+        .map_err(err_str)?;
+    serde_json::to_value(boxes).map_err(err_str)
+}
+
+#[tauri::command]
+fn configure_local_visual_locator(
+    state: State<'_, AppState>,
+    port: Option<u16>,
+    model: String,
+) -> Result<bool, String> {
+    state
+        .companion
+        .configure_local_visual_locator(port, model)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+fn local_visual_locator_enabled(state: State<'_, AppState>) -> bool {
+    state.companion.local_visual_locator_enabled()
+}
+
 #[tauri::command]
 async fn stop_guide(state: State<'_, AppState>) -> Result<(), String> {
     state.companion.stop_guide().await.map_err(err_str)
@@ -729,6 +768,12 @@ async fn voice_start(state: State<'_, AppState>, request: VoiceStartInput) -> Re
 #[tauri::command]
 async fn voice_stop(state: State<'_, AppState>) -> Result<(), String> {
     state.companion.voice_stop().await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn set_voice_output_muted(state: State<'_, AppState>, muted: bool) -> Result<(), String> {
+    state.companion.set_voice_output_muted(muted).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1072,6 +1117,35 @@ fn hud_event_flags(event: &CompanionEvent) -> HudEventFlags {
     }
 }
 
+/// A display-only anchor shared by all HUD windows. An event without a
+/// target keeps the last real point, rather than inventing a second pointer
+/// on the primary monitor. Never alters the runtime's actual action or target.
+fn retain_hud_anchor(event: &mut CompanionEvent, anchor: &mut Option<(i32, i32)>) {
+    if hud_event_flags(event).hide_cursor {
+        *anchor = None;
+        return;
+    }
+    match event {
+        CompanionEvent::AgentCursor {
+            active: true, x, y, ..
+        }
+        | CompanionEvent::AgentQuestion {
+            active: true, x, y, ..
+        } => {
+            if let (Some(px), Some(py)) = (*x, *y) {
+                *anchor = Some((px, py));
+            } else if let Some((px, py)) = *anchor {
+                *x = Some(px);
+                *y = Some(py);
+            } else {
+                *x = None;
+                *y = None;
+            }
+        }
+        _ => {}
+    }
+}
+
 /// URL of the transparent Live HUD overlay for a monitor. The HUD uses the
 /// same mapping as the guide overlay plus whether this monitor is primary
 /// (coordinate-less actions fall back to the primary monitor).
@@ -1155,12 +1229,20 @@ async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
 }
 
 const ORB_LABEL: &str = "orb";
-const ORB_WINDOW_WIDTH: f64 = 124.0;
-const ORB_WINDOW_HEIGHT: f64 = 124.0;
-const ORB_BOTTOM_MARGIN: f64 = 18.0;
+const ORB_WINDOW_WIDTH: f64 = 72.0;
+const ORB_WINDOW_HEIGHT: f64 = 72.0;
+const ORB_TOP_MARGIN: f64 = 6.0;
 
-/// Create the minimal companion orb window on the primary monitor, bottom
-/// center. The orb is the only UI in minimal mode: a pointer-cursor ball with
+fn orb_position(mx: i32, my: i32, monitor_width: i32, scale: f64) -> (i32, i32) {
+    let width = (ORB_WINDOW_WIDTH * scale).round() as i32;
+    (
+        mx + ((monitor_width - width) / 2).max(0),
+        my + (ORB_TOP_MARGIN * scale).round() as i32,
+    )
+}
+
+/// Create the minimal companion orb window on the primary monitor, top
+/// center. The orb is the only idle UI in minimal mode: a pointer-cursor ball with
 /// one pause/resume button (no chat).
 async fn ensure_orb_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(w) = app.get_webview_window(ORB_LABEL) {
@@ -1173,9 +1255,9 @@ async fn ensure_orb_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         .iter()
         .find(|m| m.is_primary)
         .or_else(|| monitors.first());
-    let (mx, my, mh, scale) = monitor
-        .map(|m| (m.bounds.x, m.bounds.y, m.bounds.height, m.scale_factor.max(0.1)))
-        .unwrap_or((0, 0, 1080, 1.0));
+    let (mx, my, mw, scale) = monitor
+        .map(|m| (m.bounds.x, m.bounds.y, m.bounds.width, m.scale_factor.max(0.1)))
+        .unwrap_or((0, 0, 1920, 1.0));
     let builder = WebviewWindowBuilder::new(
         app,
         ORB_LABEL,
@@ -1194,9 +1276,7 @@ async fn ensure_orb_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         Ok(w) => {
             let phys_w = (ORB_WINDOW_WIDTH * scale).round() as i32;
             let phys_h = (ORB_WINDOW_HEIGHT * scale).round() as i32;
-            let mon_width = monitor.map(|m| m.bounds.width).unwrap_or(1920);
-            let x = mx + ((mon_width - phys_w) / 2).max(0);
-            let y = my + (mh - phys_h - (ORB_BOTTOM_MARGIN * scale).round() as i32).max(0);
+            let (x, y) = orb_position(mx, my, mw, scale);
             let _ = w.set_size(PhysicalSize::new(phys_w.max(1) as u32, phys_h.max(1) as u32));
             let _ = w.set_position(PhysicalPosition::new(x, y));
             Some(w)
@@ -1209,8 +1289,8 @@ async fn ensure_orb_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 }
 
 async fn pause_companion(companion: &Arc<Companion>) {
-    companion.voice_set_live_commands(false).await;
     let _ = companion.voice_stop().await;
+    companion.voice_set_live_commands(false).await;
     let _ = companion.cancel_live().await;
     let _ = companion.stop_guide().await;
     let _ = companion.dictation_cancel().await;
@@ -1219,10 +1299,11 @@ async fn pause_companion(companion: &Arc<Companion>) {
 
 async fn enter_companion_mode(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    state.minimal_mode.store(true, Ordering::SeqCst);
     let orb = ensure_orb_window(app)
         .await
         .ok_or_else(|| "could not create companion orb window".to_string())?;
+    orb.show().map_err(err_str)?;
+    state.minimal_mode.store(true, Ordering::SeqCst);
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.hide();
     }
@@ -1230,7 +1311,6 @@ async fn enter_companion_mode(app: &AppHandle) -> Result<(), String> {
         let _ = sb.set_ignore_cursor_events(true);
         let _ = sb.hide();
     }
-    orb.show().map_err(err_str)?;
     Ok(())
 }
 
@@ -1239,10 +1319,10 @@ async fn exit_companion_mode(app: &AppHandle) -> Result<(), String> {
     state.minimal_mode.store(false, Ordering::SeqCst);
     pause_companion(&state.companion).await;
     if let Some(orb) = app.get_webview_window(ORB_LABEL) {
-        // Recreate on next entry so the orb starts fresh and auto-listens.
+        // Recreate on next entry; a fresh orb is paused until activated.
         let _ = orb.close();
     }
-    if let Some(sb) = app.get_webview_window(STATUS_BAR_LABEL) {
+    if let Some(sb) = ensure_status_bar_window(app).await {
         let _ = sb.show();
         let _ = sb.set_ignore_cursor_events(true);
     }
@@ -1260,11 +1340,12 @@ async fn companion_enter(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn companion_resume(state: State<'_, AppState>) -> Result<(), String> {
-    state.companion.voice_set_live_commands(true).await;
     let language = state.companion.config().voice.language;
+    // The user explicitly clicked Start; a stopped session never resumes itself.
+    state.companion.clear_emergency();
     state
         .companion
-        .voice_start(VoiceMode::HandsFree, Some(language))
+        .voice_start_companion(Some(language))
         .await
         .map_err(err_str)
 }
@@ -1278,6 +1359,41 @@ async fn companion_pause(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 async fn companion_exit(app: AppHandle) -> Result<(), String> {
     exit_companion_mode(&app).await
+}
+
+#[tauri::command]
+async fn companion_settings(app: AppHandle) -> Result<(), String> {
+    exit_companion_mode(&app).await?;
+    app.emit_to("main", "opendive://open-settings", ())
+        .map_err(err_str)?;
+    Ok(())
+}
+
+const CONSENT_LABEL: &str = "consent";
+
+/// Show a separate decision-only window when an orb task asks permission.
+/// Pending requests live in the runtime and are read by the new webview;
+/// no approval is inferred from opening or dismissing the window.
+fn show_consent_window(app: &AppHandle) -> Result<(), String> {
+    let win = match app.get_webview_window(CONSENT_LABEL) {
+        Some(win) => win,
+        None => WebviewWindowBuilder::new(
+            app,
+            CONSENT_LABEL,
+            WebviewUrl::App("index.html?view=consent".into()),
+        )
+        .title("OpenDive — Permission")
+        .inner_size(510.0, 390.0)
+        .min_inner_size(360.0, 300.0)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .center()
+        .visible(false)
+        .build()
+        .map_err(err_str)?,
+    };
+    win.show().map_err(err_str)?;
+    win.set_focus().map_err(err_str)
 }
 
 const STATUS_BAR_LABEL: &str = "statusbar";
@@ -1344,14 +1460,16 @@ async fn ensure_status_bar_window(app: &AppHandle) -> Option<tauri::WebviewWindo
 
 #[tauri::command]
 async fn status_bar_visible(app: AppHandle, visible: bool) -> Result<(), String> {
-    if let Some(w) = ensure_status_bar_window(&app).await {
-        let minimal = app.state::<AppState>().minimal_mode.load(Ordering::SeqCst);
-        if minimal {
+    let minimal = app.state::<AppState>().minimal_mode.load(Ordering::SeqCst);
+    if minimal {
+        if let Some(w) = app.get_webview_window(STATUS_BAR_LABEL) {
             // Minimal companion mode shows only the orb (and the HUD cursor).
             let _ = w.set_ignore_cursor_events(true);
             let _ = w.hide();
-            return Ok(());
         }
+        return Ok(());
+    }
+    if let Some(w) = ensure_status_bar_window(&app).await {
         if !w.is_visible().unwrap_or(false) {
             let _ = w.show();
         }
@@ -1502,7 +1620,8 @@ pub fn run() {
                 hud_windows: Mutex::new(Vec::new()),
                 last_cursor: Mutex::new(None),
                 last_question: Mutex::new(None),
-                minimal_mode: AtomicBool::new(false),
+                minimal_mode: AtomicBool::new(true),
+                stop_hotkey_registered: AtomicBool::new(false),
                 shutting_down: AtomicBool::new(false),
             };
             app.manage(state);
@@ -1520,25 +1639,27 @@ pub fn run() {
             }
             // The user's existing overlay shortcut takes priority. Never
             // advertise a global stop binding Windows did not grant us.
-            if cfg!(target_os = "windows") {
-                if let Ok(key) = WINDOWS_STOP_KEY.parse::<Shortcut>() {
-                    let st = handle.state::<AppState>();
-                    let conflict = {
-                        let hk = st.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-                        hk.registered && hk.current.parse::<Shortcut>().ok() == Some(key)
-                    };
-                    if !conflict && handle.global_shortcut().register(key).is_ok() {
-                        *st.stop_hotkey.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
-                    }
+            if let Ok(key) = GLOBAL_STOP_HOTKEY.parse::<Shortcut>() {
+                let st = handle.state::<AppState>();
+                let conflict = {
+                    let hk = st.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+                    hk.registered && hk.current.parse::<Shortcut>().ok() == Some(key)
+                };
+                let registered = !conflict && handle.global_shortcut().register(key).is_ok();
+                if registered {
+                    *st.stop_hotkey.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+                }
+                st.stop_hotkey_registered.store(registered, Ordering::SeqCst);
+                if !registered {
+                    tracing::warn!(
+                        "global emergency shortcut unavailable; tray and orb Stop remain available"
+                    );
                 }
             }
             if companion.config().execution.autostart {
                 apply_autostart(true);
             }
-            if let Some(main) = app.get_webview_window("main") {
-                let _ = main.show();
-                let _ = main.set_focus();
-            }
+            // The main and overlay windows remain hidden until explicitly requested.
 
             // Tray icon & menu
             let show_item = MenuItem::with_id(app, "show", "Show OpenDive", true, None::<&str>)?;
@@ -1546,6 +1667,8 @@ pub fn run() {
                 MenuItem::with_id(app, "companion", "Companion mode (minimal)", true, None::<&str>)?;
             let overlay_item =
                 MenuItem::with_id(app, "overlay", "Toggle Overlay", true, None::<&str>)?;
+            let mute_item =
+                MenuItem::with_id(app, "mute-output", "Toggle voice output", true, None::<&str>)?;
             let emergency_item =
                 MenuItem::with_id(app, "emergency", "Stop", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -1555,6 +1678,7 @@ pub fn run() {
                     &show_item,
                     &companion_item,
                     &overlay_item,
+                    &mute_item,
                     &PredefinedMenuItem::separator(app)?,
                     &emergency_item,
                     &PredefinedMenuItem::separator(app)?,
@@ -1566,10 +1690,10 @@ pub fn run() {
                 .tooltip("OpenDive")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = exit_companion_mode(&app).await;
+                        });
                     }
                     "companion" => {
                         let app = app.clone();
@@ -1587,6 +1711,13 @@ pub fn run() {
                     }
                     "overlay" => {
                         let _ = toggle_overlay_window(app);
+                    }
+                    "mute-output" => {
+                        let companion = app.state::<AppState>().companion.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let muted = companion.voice_output_muted().await;
+                            companion.set_voice_output_muted(!muted).await;
+                        });
                     }
                     "emergency" => {
                         app.state::<AppState>().companion.emergency_stop();
@@ -1637,8 +1768,13 @@ pub fn run() {
             {
                 let preload_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
+                    if let Err(err) = enter_companion_mode(&preload_handle).await {
+                        // Fallback only if the orb cannot be created. Preserve
+                        // a way to configure the app or inspect the startup error.
+                        tracing::warn!(error = %err, "could not enter default companion mode");
+                        let _ = exit_companion_mode(&preload_handle).await;
+                    }
                     ensure_hud_windows(&preload_handle).await;
-                    ensure_status_bar_window(&preload_handle).await;
                 });
             }
 
@@ -1647,9 +1783,11 @@ pub fn run() {
             let mut rx = bus.subscribe();
             let forward_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                let mut hud_anchor = None;
                 loop {
                     match rx.recv().await {
-                        Ok(envelope) => {
+                        Ok(mut envelope) => {
+                            retain_hud_anchor(&mut envelope.event, &mut hud_anchor);
                             let guide = match &envelope.event {
                                 CompanionEvent::GuideUpdated { guide } => Some(guide.clone()),
                                 _ => None,
@@ -1692,6 +1830,27 @@ pub fn run() {
                             if matches!(&envelope.event, CompanionEvent::TaskCreated { .. }) {
                                 ensure_hud_windows(&forward_handle).await;
                             }
+                            let st = forward_handle.state::<AppState>();
+                            if st.minimal_mode.load(Ordering::SeqCst) {
+                                if matches!(&envelope.event, CompanionEvent::ConfirmationRequested { .. }) {
+                                    if let Err(err) = show_consent_window(&forward_handle) {
+                                        tracing::warn!(error = %err, "could not open consent window");
+                                        // Fallback to the existing main-window confirmation UI.
+                                        if let Some(main) = forward_handle.get_webview_window("main") {
+                                            let _ = main.show();
+                                            let _ = main.set_focus();
+                                        }
+                                    }
+                                } else if matches!(&envelope.event, CompanionEvent::ConfirmationResolved { .. }) {
+                                    if st.companion.pending_confirmations().await.is_empty() {
+                                        if let Some(win) = forward_handle.get_webview_window(CONSENT_LABEL) {
+                                            let _ = win.hide();
+                                        }
+                                    } else {
+                                        let _ = show_consent_window(&forward_handle);
+                                    }
+                                }
+                            }
                             let _ = forward_handle.emit("opendive://event", &envelope);
                             if let Some(guide) = guide {
                                 sync_guide_windows(&forward_handle, guide).await;
@@ -1712,6 +1871,17 @@ pub fn run() {
                         // Closing the main window hides it to the tray; quit from the tray menu.
                         api.prevent_close();
                         let _ = window.hide();
+                    } else if window.label() == CONSENT_LABEL && !state.shutting_down.load(Ordering::SeqCst) {
+                        // A closed decision window denies the current request,
+                        // never approves or silently continues it.
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let companion = state.companion.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(request) = companion.pending_confirmations().await.first() {
+                                let _ = companion.respond_confirmation(&request.id, false, None).await;
+                            }
+                        });
                     }
                 }
             }
@@ -1744,6 +1914,9 @@ pub fn run() {
             start_live,
             cancel_live,
             start_guide,
+            locate_local_vision,
+            configure_local_visual_locator,
+            local_visual_locator_enabled,
             stop_guide,
             advance_guide,
             hex_status,
@@ -1755,6 +1928,7 @@ pub fn run() {
             answer_live_question,
             voice_start,
             voice_stop,
+            set_voice_output_muted,
             voice_push,
             speak,
             voice_devices,
@@ -1773,6 +1947,7 @@ pub fn run() {
             companion_resume,
             companion_pause,
             companion_exit,
+            companion_settings,
             opencode_sessions,
             opencode_create_session,
             opencode_messages,
@@ -1800,6 +1975,19 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn global_stop_shortcut_is_distinct_from_the_overlay_default() {
+        let stop = super::GLOBAL_STOP_HOTKEY.parse::<tauri_plugin_global_shortcut::Shortcut>().unwrap();
+        let overlay = companion_runtime::DEFAULT_HOTKEY.parse::<tauri_plugin_global_shortcut::Shortcut>().unwrap();
+        assert_ne!(stop.id(), overlay.id());
+    }
+
+    #[test]
+    fn orb_is_centered_above_desktop_with_scaled_negative_monitor_origin() {
+        assert_eq!(super::orb_position(0, 0, 1920, 1.0), (924, 6));
+        assert_eq!(super::orb_position(-2560, -100, 2560, 1.5), (-1334, -91));
+    }
+
     use super::*;
     use companion_protocol::Rect;
 
@@ -1873,6 +2061,56 @@ mod tests {
             reason: String::new(),
         });
         assert!(!emergency_cleared.hide_cursor);
+    }
+
+    #[test]
+    fn hud_anchor_routes_coordinate_less_events_to_last_real_point_and_resets() {
+        let mut anchor = None;
+        let mut first = cursor(true);
+        retain_hud_anchor(&mut first, &mut anchor);
+        assert_eq!(anchor, Some((10, 20)));
+
+        let mut next = CompanionEvent::AgentCursor {
+            active: true,
+            kind: "type_text".into(),
+            label: "Typing".into(),
+            x: None,
+            y: None,
+            to_x: None,
+            to_y: None,
+            action_id: Some("act_2".into()),
+        };
+        retain_hud_anchor(&mut next, &mut anchor);
+        assert!(matches!(
+            next,
+            CompanionEvent::AgentCursor {
+                x: Some(10),
+                y: Some(20),
+                ..
+            }
+        ));
+
+        let mut q = question(true);
+        retain_hud_anchor(&mut q, &mut anchor);
+        assert!(matches!(
+            q,
+            CompanionEvent::AgentQuestion {
+                x: Some(10),
+                y: Some(20),
+                ..
+            }
+        ));
+
+        retain_hud_anchor(&mut cursor(false), &mut anchor);
+        assert_eq!(anchor, None);
+        let mut q = question(true);
+        retain_hud_anchor(&mut q, &mut anchor);
+        assert!(matches!(
+            q,
+            CompanionEvent::AgentQuestion {
+                x: None, y: None, ..
+            }
+        ));
     }
 
     #[test]

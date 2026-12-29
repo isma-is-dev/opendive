@@ -497,6 +497,7 @@ impl Companion {
             self.profile(),
             PlannerConfig {
                 pacing_ms: self.config().execution.cursor_speed.pacing_ms(160),
+                yield_on_pointer_movement: self.config().execution.yield_on_pointer_movement,
                 ..Default::default()
             },
         );
@@ -1437,6 +1438,19 @@ impl Companion {
             voice_notes.push("no microphone devices reported".into());
         }
         match asr_engine.as_str() {
+            "echo_local" => {
+                let ok = match companion_voice::EchoLocalSpeech::new(
+                    config.voice.asr_base_url.as_deref(),
+                ) {
+                    Ok(speech) => speech.probe().await,
+                    Err(_) => false,
+                };
+                checks.push(DoctorCheck {
+                    name: "voice.asr".into(),
+                    ok,
+                    detail: "External Echo local speech server (loopback only)".into(),
+                });
+            }
             "none" => checks.push(DoctorCheck {
                 name: "voice.asr".into(),
                 ok: true,
@@ -1507,6 +1521,19 @@ impl Companion {
             }),
         }
         match tts_engine.as_str() {
+            "echo_local" => {
+                let ok = match companion_voice::EchoLocalSpeech::new(
+                    config.voice.tts_base_url.as_deref(),
+                ) {
+                    Ok(speech) => speech.probe().await,
+                    Err(_) => false,
+                };
+                checks.push(DoctorCheck {
+                    name: "voice.tts".into(),
+                    ok,
+                    detail: "External Echo local speech server (voice selected by server)".into(),
+                });
+            }
             "none" => checks.push(DoctorCheck {
                 name: "voice.tts".into(),
                 ok: true,

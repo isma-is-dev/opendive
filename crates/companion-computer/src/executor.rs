@@ -105,6 +105,18 @@ pub struct ScreenText {
 #[async_trait]
 pub trait ScreenTextReader: Send + Sync {
     async fn read(&self, frame: &companion_protocol::ScreenFrame) -> Result<ScreenText, String>;
+
+    fn visual_locator_enabled(&self) -> bool {
+        false
+    }
+
+    async fn locate_visual(
+        &self,
+        _frame: &companion_protocol::ScreenFrame,
+        _target: &str,
+    ) -> Result<companion_protocol::Rect, String> {
+        Err("local visual locator is not enabled".into())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -222,7 +234,7 @@ fn cursor_info(
         Action::MinimizeWindow { .. }
         | Action::MaximizeWindow { .. }
         | Action::CloseWindow { .. } => ("window", None, None, None, None),
-        Action::CaptureScreen { .. } | Action::OcrScreen { .. } => {
+        Action::CaptureScreen { .. } | Action::OcrScreen { .. } | Action::LocateVisual { .. } => {
             ("observe", None, None, None, None)
         }
         Action::ReadAccessibilityTree { .. } => ("read_ui", None, None, None, None),
@@ -331,6 +343,42 @@ pub fn requires_fresh_context(action: &Action) -> bool {
     )
 }
 
+/// A visual highlight is not an input action. Reject changed target pixels
+/// before displaying it, while tolerating unrelated desktop animations.
+fn unchanged_target_patch(
+    before: &companion_protocol::ScreenFrame,
+    after: &companion_protocol::ScreenFrame,
+    point: &companion_protocol::Rect,
+) -> bool {
+    if before.width != after.width
+        || before.height != after.height
+        || before.origin_x != after.origin_x
+        || before.origin_y != after.origin_y
+        || before.monitor_id != after.monitor_id
+        || before.window_id != after.window_id
+    {
+        return false;
+    }
+    let x = i64::from(point.x) - i64::from(before.origin_x);
+    let y = i64::from(point.y) - i64::from(before.origin_y);
+    if x < 0 || y < 0 || x >= i64::from(before.width) || y >= i64::from(before.height) {
+        return false;
+    }
+    let x = x as u32;
+    let y = y as u32;
+    for py in y.saturating_sub(12)..=(y.saturating_add(12)).min(before.height - 1) {
+        for px in x.saturating_sub(12)..=(x.saturating_add(12)).min(before.width - 1) {
+            let Some(pixel) = before.pixel(px, py) else {
+                return false;
+            };
+            if after.pixel(px, py) != Some(pixel) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// The single execution gateway for computer-use actions.
 pub struct Executor {
     backend: Arc<dyn PlatformBackend>,
@@ -378,6 +426,12 @@ impl Executor {
     pub fn with_screen_reader(mut self, reader: Arc<dyn ScreenTextReader>) -> Self {
         self.screen_reader = Some(reader);
         self
+    }
+
+    pub fn visual_locator_enabled(&self) -> bool {
+        self.screen_reader
+            .as_ref()
+            .is_some_and(|reader| reader.visual_locator_enabled())
     }
 
     pub fn backend(&self) -> &Arc<dyn PlatformBackend> {
@@ -1348,6 +1402,78 @@ impl Executor {
                         "OCR extracted {} characters in {count} blocks",
                         text.text.chars().count()
                     ),
+                )
+            }
+            Action::LocateVisual { target } => {
+                let reader = self
+                    .screen_reader
+                    .as_ref()
+                    .filter(|r| r.visual_locator_enabled())
+                    .ok_or_else(|| {
+                        ExecError::Unsupported("local visual locator is not enabled".into())
+                    })?;
+                let bus = self.events.as_ref().ok_or_else(|| {
+                    ExecError::Unsupported("visual guidance requires an overlay event bus".into())
+                })?;
+                let active = self.backend.active_window().await.map_err(map_platform)?;
+                let window_id = active.as_ref().map(|window| window.id);
+                let request = CaptureRequest {
+                    window_id,
+                    ..Default::default()
+                };
+                let before = self
+                    .backend
+                    .capture_screen(&request)
+                    .await
+                    .map_err(map_platform)?;
+                let point = reader
+                    .locate_visual(&before, target)
+                    .await
+                    .map_err(ExecError::Platform)?;
+                if !reader.visual_locator_enabled() {
+                    return Err(ExecError::Cancelled(
+                        "local visual locator was disabled".into(),
+                    ));
+                }
+                // Check the foreground and nearby pixels again after inference.
+                let current_window = self.backend.active_window().await.map_err(map_platform)?;
+                let after = self
+                    .backend
+                    .capture_screen(&request)
+                    .await
+                    .map_err(map_platform)?;
+                if current_window.as_ref().map(|window| window.id) != window_id
+                    || !unchanged_target_patch(&before, &after, &point)
+                {
+                    return Err(ExecError::Verification(
+                        "visual target changed while being located".into(),
+                    ));
+                }
+                // Coordinates are deliberately not returned to the planner. The
+                // user can see the estimated point, but there is no click tool
+                // bound to this unverified prediction.
+                bus.publish(CompanionEvent::ScreenAnnotation {
+                    annotation: Some(companion_protocol::ScreenAnnotation {
+                        id: companion_protocol::new_id("visual-highlight"),
+                        shape: "circle".into(),
+                        points: vec![companion_protocol::AnnotationPoint::new(
+                            f64::from(point.x),
+                            f64::from(point.y),
+                        )],
+                        radius: Some(19.0),
+                        text: None,
+                        label: None,
+                        color: Some("#9dbefe".into()),
+                        stroke_width: Some(3.0),
+                        keep: false,
+                        created_at_unix_ms: now_unix_ms(),
+                    }),
+                    remove_id: None,
+                    clear: false,
+                });
+                (
+                    serde_json::json!({ "highlighted": true, "source": "local_visual_model", "estimated": true }),
+                    "Estimated target highlighted for the user; no input was executed".into(),
                 )
             }
             Action::Click {

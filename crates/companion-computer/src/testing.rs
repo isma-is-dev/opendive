@@ -34,6 +34,7 @@ struct MockState {
     screen_size: (u32, u32),
     monitors: Vec<MonitorInfo>,
     pointers: Vec<(i32, i32)>,
+    user_pointer: Option<(i32, i32)>,
     scrolls: Vec<(i32, i32)>,
     ax_nodes: Vec<AxNode>,
     next_window_id: u64,
@@ -137,6 +138,7 @@ impl MockPlatform {
                 screen_size: (320, 200),
                 monitors: vec![monitor],
                 pointers: Vec::new(),
+                user_pointer: None,
                 scrolls: Vec::new(),
                 ax_nodes,
                 next_window_id: 1000,
@@ -158,6 +160,13 @@ impl MockPlatform {
         w.id = id;
         state.windows.push(w);
         id
+    }
+
+    pub fn set_user_pointer(&self, point: Option<(i32, i32)>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .user_pointer = point;
     }
 
     pub fn set_active_window(&self, id: u64) {
@@ -691,6 +700,14 @@ impl PlatformBackend for MockPlatform {
             content_hash,
             rgba,
         })
+    }
+
+    async fn pointer_position(&self) -> PlatformResult<Option<(i32, i32)>> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .user_pointer)
     }
 
     async fn move_pointer(&self, x: i32, y: i32) -> PlatformResult<ActionResult> {

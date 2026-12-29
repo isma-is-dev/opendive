@@ -68,7 +68,7 @@ export interface ExecutionSettings {
   profile: "offline" | "free" | "private_cloud" | "hybrid";
   defaultModel?: string | null;
   hotkey: string; theme: "system" | "light" | "dark" | "contrast";
-  language: "en" | "es"; reduceMotion: boolean; cursorSpeed: "fast" | "balanced" | "deliberate"; textScale: number;
+  language: "en" | "es"; reduceMotion: boolean; cursorSpeed: "fast" | "balanced" | "deliberate"; yieldOnPointerMovement?: boolean; textScale: number;
   ephemeralByDefault: boolean; memoryEnabled: boolean; autostart: boolean;
   onboardingDone: boolean;
 }
@@ -133,8 +133,8 @@ export interface AppSnapshot {
   models: ModelInfo[]; providers: ProviderStatus[]; platform: PlatformCapabilities;
   permissions: PermissionGrant[]; pendingConfirmations: ConfirmationRequest[];
   activeTask?: TaskInfo | null; guide?: GuideSession | null; opencode: OpenCodeStatus; hex: HexStatus;
-  emergencyActive: boolean; voice: { state: string; listening: boolean; partial: string; lastTranscript: string };
-  version: string; activeHotkey?: string | null; globalStopKey?: string | null; hotkeyRegistered: boolean; hotkeyError?: string | null;
+  emergencyActive: boolean; voice: { state: string; listening: boolean; partial: string; lastTranscript: string; muted?: boolean };
+  version: string; activeHotkey?: string | null; globalStopKey?: string | null; hotkeyRegistered: boolean; hotkeyError?: string | null; stopHotkeyRegistered?: boolean;
 }
 export interface CompanionEventEnvelope { seq: number; timestampUnixMs: number; event: Record<string, unknown> & { type: string }; }
 export interface VoiceDevices { inputs: { id: string; name: string; isDefault: boolean }[]; outputs: { id: string; name: string; isDefault: boolean }[]; }

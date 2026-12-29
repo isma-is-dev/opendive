@@ -5,12 +5,14 @@ import pointerUrl from "./agent-pointer.svg";
 import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
+import { localVisionMarker } from "./localVisionCore";
 import {
   ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
-  captionPosition, clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
-  isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
-  monitorCssSize, normalizeMicLevel, questionStatusFromDictation, resolveQuestionAnchor,
-  resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
+  clampQuestionPosition, cursorTransforms, deriveOrbState, deriveStatus,
+  initialStatusTracker, isDoubleEscape, isOnMonitor, isOrbVoiceActive,
+  isSendEnter, mergeDictation, monitorCssSize, normalizeHudKind, normalizeMicLevel,
+  orbPrimaryAction, questionStatusFromDictation, reduceStatusEvent,
+  resolveQuestionAnchor, resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
 } from "./liveHudCore";
 import type { HudAnnotation } from "./liveHudCore";
 import type * as T from "./types";
@@ -267,6 +269,7 @@ async function bootstrap(): Promise<void> {
   if (WINDOW_VIEW === "livehud") { await initLiveHud(); return; }
   if (WINDOW_VIEW === "statusbar") { await initStatusBar(); return; }
   if (WINDOW_VIEW === "orb") { await initOrb(); return; }
+  if (WINDOW_VIEW === "consent") { await initConsent(); return; }
   try {
     const snapshot = await snapshotWithRetry();
     state.snapshot = snapshot;
@@ -283,6 +286,7 @@ async function bootstrap(): Promise<void> {
     renderView();
     renderSidebar();
     renderTopbar();
+    await api.onOpenSettings(() => switchView("settings"));
     // Populate liveLog with any already-active task.
     const pending = snapshot.pendingConfirmations ?? [];
     if (pending.length) openConfirmation(pending[0]);
@@ -760,6 +764,12 @@ async function handleVoiceEvent(ev: any): Promise<void> {
     return;
   }
   state.snapshot.voice.state = ev.type === "state_changed" ? ev.state : state.snapshot.voice.state;
+  if (ev.type === "output_muted") {
+    state.snapshot.voice.muted = Boolean(ev.muted);
+    toast(getLang() === "es" ? (ev.muted ? "Voz silenciada" : "Voz activada") : (ev.muted ? "Voice output muted" : "Voice output unmuted"), "info");
+    const output = $("#voice-output-mute") as HTMLButtonElement | null;
+    if (output) { output.setAttribute("aria-pressed", String(Boolean(ev.muted))); output.textContent = voiceOutputMuteLabel(Boolean(ev.muted)); }
+  }
   if (ev.type === "state_changed") state.snapshot.voice.listening = ev.state === "listening" || ev.state === "capturing";
   if (ev.type === "partial_transcript") state.snapshot.voice.partial = ev.text;
   if (ev.type === "final_transcript") { state.snapshot.voice.lastTranscript = ev.text; state.snapshot.voice.partial = ""; }
@@ -1456,6 +1466,101 @@ async function renderLiveState(): Promise<void> {
 // ---------------------------------------------------------------------------
 // Guide panel (main window)
 // ---------------------------------------------------------------------------
+/** A separate, opt-in visual experiment; does not launch a Live task. */
+function renderLocalVisionPanel(): HTMLElement {
+  const local = (es: string, en: string) => getLang() === "es" ? es : en;
+  const file = h("input", { class: "input", type: "file", accept: "image/png,.png" }) as HTMLInputElement;
+  const target = h("input", { class: "input", maxlength: 1024, placeholder: local("Botón Guardar", "Save button") }) as HTMLInputElement;
+  const port = h("input", { class: "input", type: "number", min: 1, max: 65535, value: 8081 }) as HTMLInputElement;
+  const model = h("input", { class: "input", value: "echo-vision-1", maxlength: 200 }) as HTMLInputElement;
+  const result = h("div", { class: "hint", role: "status", "aria-live": "polite" });
+  const image = h("img", { alt: local("Imagen seleccionada por ti", "Your selected image") }) as HTMLImageElement;
+  const marker = h("span", { class: "local-vision-marker", "aria-hidden": "true", hidden: true }) as HTMLElement;
+  const preview = h("div", { class: "local-vision-preview", hidden: true }, image, marker) as HTMLElement;
+  const controls = [file, target, port, model];
+  const submit = h("button", { class: "btn btn-primary", onclick: async () => {
+    const chosen = file.files?.[0];
+    const endpoint = Number(port.value);
+    const instruction = target.value.trim();
+    const alias = model.value.trim();
+    if (!chosen || chosen.size > 4 * 1024 * 1024 || !chosen.name.toLowerCase().endsWith(".png") ||
+        !instruction || !alias || !Number.isInteger(endpoint) || endpoint < 1 || endpoint > 65535) {
+      result.textContent = local("Elige un PNG de hasta 4 MiB, el objetivo, el modelo y un puerto válido.",
+        "Select a PNG up to 4 MiB, a target, a model and a valid port.");
+      return;
+    }
+    submit.disabled = true;
+    controls.forEach(control => control.disabled = true);
+    result.textContent = local("Buscando en el modelo local…", "Locating with the local model…");
+    marker.hidden = true;
+    preview.hidden = true;
+    try {
+      const bytes = new Uint8Array(await chosen.arrayBuffer());
+      // The Rust adapter validates the PNG bytes and dimensions again.
+      const prediction = await api.locateLocalVision(Array.from(bytes), endpoint, alias, instruction);
+      if (!prediction.length) throw new Error(local("No se encontró el objetivo.", "No target found."));
+      const url = URL.createObjectURL(chosen);
+      try {
+        image.src = url;
+        await image.decode();
+        const point = prediction[0].rect;
+        const position = localVisionMarker(point.x, point.y, image.naturalWidth, image.naturalHeight);
+        if (!position) {
+          throw new Error(local("El modelo devolvió un punto no válido.", "The model returned an invalid point."));
+        }
+        marker.style.left = position.left;
+        marker.style.top = position.top;
+        marker.hidden = false;
+        preview.hidden = false;
+        result.textContent = local("Punto estimado", "Estimated point") + ` (${point.x}, ${point.y}) · ` +
+          local("Sin clic automático", "No automatic click");
+      } finally { URL.revokeObjectURL(url); }
+    } catch (err) {
+      result.textContent = errorMessage(err);
+      image.removeAttribute("src");
+    } finally {
+      submit.disabled = false;
+      controls.forEach(control => control.disabled = false);
+    }
+  } }, local("Buscar elemento", "Locate element")) as HTMLButtonElement;
+  file.addEventListener("change", () => {
+    marker.hidden = true;
+    preview.hidden = true;
+    image.removeAttribute("src");
+    result.textContent = "";
+  });
+  let liveEnabled = false;
+  const liveToggle = h("button", { class: "btn btn-sm", disabled: true, "aria-pressed": "false" }) as HTMLButtonElement;
+  const updateLiveToggle = () => {
+    liveToggle.textContent = liveEnabled ? local("Desactivar guía visual en vivo", "Disable live visual guidance") : local("Activar guía visual en vivo", "Enable live visual guidance");
+    liveToggle.setAttribute("aria-pressed", String(liveEnabled));
+    liveToggle.disabled = false;
+  };
+  void api.localVisualLocatorEnabled().then(value => { liveEnabled = value; updateLiveToggle(); }).catch(() => { liveToggle.textContent = local("No disponible", "Unavailable"); });
+  liveToggle.onclick = async () => {
+    const endpoint = Number(port.value);
+    const alias = model.value.trim();
+    if (!liveEnabled && (!alias || !Number.isInteger(endpoint) || endpoint < 1 || endpoint > 65535)) return;
+    liveToggle.disabled = true;
+    try { liveEnabled = await api.configureLocalVisualLocator(liveEnabled ? null : endpoint, alias); }
+    catch (err) { result.textContent = errorMessage(err); }
+    finally { updateLiveToggle(); }
+  };
+  return h("div", { class: "panel" },
+    h("div", { class: "panel-head" }, h("h3", {}, local("Visión local", "Local vision")), h("span", { class: "badge" }, "127.0.0.1")),
+    h("p", { class: "hint" }, local(
+      "Prueba Echo Vision con un PNG elegido por ti. Necesitas un llama-server en este equipo. No se captura el escritorio ni se hace clic, y la imagen se envía solo al puerto local seleccionado.",
+      "Try Echo Vision with a PNG you choose. A local llama-server is required. No desktop capture or click occurs; the image is sent only to your selected loopback port.")),
+    field(local("Imagen PNG (máx. 4 MiB)", "PNG image (max. 4 MiB)"), file),
+    field(local("Elemento a localizar", "Element to locate"), target),
+    h("div", { class: "form-grid" }, field(local("Puerto local", "Local port"), port), field(local("Alias del modelo", "Model alias"), model)),
+    h("div", { class: "row" }, submit, result), preview,
+    h("hr", { class: "divider" }),
+    h("p", { class: "hint" }, local("Opcional. Durante esta sesión, permite al agente marcar un elemento visible si se lo pides. Captura solo al utilizar la herramienta y envía la imagen al servidor local; nunca hace clic a partir de esa predicción.", "Optional. For this session, lets the agent highlight a visible element when asked. Captures only when that tool runs and sends the image to the local server; never clicks from this prediction.")),
+    h("div", { class: "row" }, liveToggle),
+  );
+}
+
 function renderGuidePanel(): HTMLElement {
   const page = h("div", { class: "page" });
   const inner = h("div", { class: "page-inner" });
@@ -1502,6 +1607,7 @@ function renderGuidePanel(): HTMLElement {
       steps,
     ));
   }
+  inner.append(renderLocalVisionPanel());
   page.append(inner);
   return page;
 }
@@ -1778,6 +1884,8 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
       checkboxRow(t("ephemeralDefault"), exec.ephemeralByDefault, (v) => void saveExecution({ ephemeralByDefault: v }), t("ephemeralHint")),
       checkboxRow(t("memory"), exec.memoryEnabled, (v) => void saveExecution({ memoryEnabled: v }), t("memoryHint")),
       checkboxRow(t("autostart"), exec.autostart, (v) => void saveExecution({ autostart: v })),
+      checkboxRow(getLang() === "es" ? "Ceder control al mover el ratón" : "Yield control when the pointer moves", exec.yieldOnPointerMovement ?? true, (v) => void saveExecution({ yieldOnPointerMovement: v }),
+        getLang() === "es" ? "Experimental en Windows. Solo durante la planificación, no registra pulsaciones ni coordenadas." : "Experimental on Windows. During planning only; no keystrokes or coordinates are recorded."),
       h("div", { class: "row" }, save),
     ),
     h("div", { class: "panel" },
@@ -2165,13 +2273,17 @@ function renderProviderCard(p: T.ProviderStatus | null, snap: T.AppSnapshot, isN
   );
 }
 
+function voiceOutputMuteLabel(muted: boolean): string {
+  return getLang() === "es" ? (muted ? "Activar voz" : "Silenciar voz") : (muted ? "Unmute voice output" : "Mute voice output");
+}
+
 function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
   const modeSel = selectOf([["push_to_talk", t("pushToTalk")], ["hands_free", t("handsFree")]], voice.mode, () => undefined);
   const langInput = h("input", { class: "input", value: voice.language }) as HTMLInputElement;
-  const asrEngine = selectOf([["none", "None (disabled)"], ["openai_compatible", "OpenAI-compatible endpoint (whisper.cpp server, faster-whisper, speaches)"], ["whisper_cli", "whisper.cpp CLI"], ["hex", "Hex local service (experimental)"]], voice.asrEngine, () => undefined);
+  const asrEngine = selectOf([["none", "None (disabled)"], ["openai_compatible", "OpenAI-compatible endpoint (whisper.cpp server, faster-whisper, speaches)"], ["whisper_cli", "whisper.cpp CLI"], ["hex", "Hex local service (experimental)"], ["echo_local", "Echo local speech (Parakeet service)"]], voice.asrEngine, () => undefined);
   const asrUrl = h("input", { class: "input", value: voice.asrBaseUrl ?? "", placeholder: "http://127.0.0.1:8081/v1" }) as HTMLInputElement;
   const asrModel = h("input", { class: "input", value: voice.asrModel ?? "", placeholder: "whisper-1" }) as HTMLInputElement;
-  const ttsEngine = selectOf([["windows_sapi", "Windows SAPI (built-in)"], ["openai_compatible", "OpenAI-compatible endpoint (Kokoro/Piper server)"], ["say", "macOS say"], ["espeak", "espeak-ng"], ["piper", "Piper CLI"], ["none", "None (disabled)"]], voice.ttsEngine, () => undefined);
+  const ttsEngine = selectOf([["windows_sapi", "Windows SAPI (built-in)"], ["openai_compatible", "OpenAI-compatible endpoint (Kokoro/Piper server)"], ["say", "macOS say"], ["espeak", "espeak-ng"], ["piper", "Piper CLI"], ["echo_local", "Echo local speech (Kokoro/Piper service)"], ["none", "None (disabled)"]], voice.ttsEngine, () => undefined);
   const ttsUrl = h("input", { class: "input", value: voice.ttsBaseUrl ?? "", placeholder: "http://127.0.0.1:8880/v1" }) as HTMLInputElement;
   const ttsModel = h("input", { class: "input", value: voice.ttsModel ?? "", placeholder: "kokoro" }) as HTMLInputElement;
   const ttsVoice = h("input", { class: "input", value: voice.ttsVoice ?? "", placeholder: "af_heart / alloy" }) as HTMLInputElement;
@@ -2232,7 +2344,10 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
         field(t("asrModel"), asrModel),
       ),
       h("hr", { class: "divider" }),
-      h("div", { class: "eyebrow" }, t("ttsEngine")),
+      h("div", { class: "row" }, h("div", { class: "eyebrow" }, t("ttsEngine")), h("span", { class: "spacer" }),
+        h("button", { id: "voice-output-mute", class: "btn btn-sm", "aria-pressed": String(Boolean(state.snapshot?.voice.muted)), onclick: async () => {
+          try { await api.setVoiceOutputMuted(!state.snapshot?.voice.muted); } catch (err) { toast(errorMessage(err), "error"); }
+        } }, voiceOutputMuteLabel(Boolean(state.snapshot?.voice.muted)))),
       h("div", { class: "form-grid" },
         field(t("ttsEngine"), ttsEngine),
         field(t("ttsBaseUrl"), ttsUrl),
@@ -2243,6 +2358,7 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
       checkboxRow(t("speakResponses"), speakResponses, value => { speakResponses = value; }),
       checkboxRow(t("wakePhrase"), wakeWordEnabled, value => { wakeWordEnabled = value; }, t("wakeHint")),
       h("div", { class: "hint muted" }, t("voiceNote")),
+      h("p", { class: "hint" }, getLang() === "es" ? "Echo local requiere un servidor instalado por separado. Deja su URL vacía para el puerto 8793. El servidor selecciona voz e idioma; no se descargan modelos automáticamente." : "Echo local requires a separately installed speech server. Leave its URL blank for port 8793. The server chooses voice and language; no models are downloaded automatically."),
       h("div", { class: "row" }, save),
     ),
   ];
@@ -2857,7 +2973,7 @@ async function initLiveHud(): Promise<void> {
   const svgNS = "http://www.w3.org/2000/svg";
   const trailSvg = document.createElementNS(svgNS, "svg");
   trailSvg.setAttribute("class", "hud-trail");
-  trailSvg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  trailSvg.setAttribute("viewBox", "0 0 " + W + " " + H);
   const trailLine = document.createElementNS(svgNS, "line");
   trailLine.setAttribute("x1", "0"); trailLine.setAttribute("y1", "0");
   trailLine.setAttribute("x2", "0"); trailLine.setAttribute("y2", "0");
@@ -2892,8 +3008,11 @@ async function initLiveHud(): Promise<void> {
   let questionPos: { x: number; y: number } | null = null;
   let questionHideTimer: number | null = null;
   let showTimer: number | null = null;
-  let pulse: HTMLElement | null = null;
   let ownsTarget = m.primary;
+  let hudTask: string | null = null;
+  let navigationStep = "";
+  let lastKind = "action";
+  let lastLabel = "";
   const easing = "cubic-bezier(.22,.7,.21,1)";
 
   function travel(node: HTMLElement, transform: string, duration: number): void {
@@ -2917,17 +3036,13 @@ async function initLiveHud(): Promise<void> {
     cursor.classList.toggle("visible", visible);
     halo.classList.toggle("visible", visible && ["keys", "element", "type"].includes(lastKind));
   }
-  function clickFeedback(): void {
-    if (!pos || reduced()) return;
-    pulse?.remove();
-    const ring = h("div", { class: "hud-ripple" }) as HTMLElement;
-    pulse = ring;
-    ring.style.left = pos.x + "px";
-    ring.style.top = pos.y + "px";
-    canvas.append(ring);
-    ring.addEventListener("animationend", () => ring.remove(), { once: true });
-    pointer.animate([{ transform: "scale(1)" }, { transform: "scale(.84)" }, { transform: "scale(1)" }],
-      { duration: 185, easing: "ease-out" });
+  function ripple(p: { x: number; y: number }, kind: "action" | "ok" | "fail" = "action"): void {
+    const el = h("div", { class: "hud-ripple " + kind });
+    if (reduced()) el.classList.add("static");
+    el.style.left = p.x + "px";
+    el.style.top = p.y + "px";
+    canvas.append(el);
+    window.setTimeout(() => el.remove(), 750);
   }
   function drawTrail(a: { x: number; y: number }, b: { x: number; y: number }, duration: number): void {
     trailLine.setAttribute("x1", String(a.x)); trailLine.setAttribute("y1", String(a.y));
@@ -2944,8 +3059,7 @@ async function initLiveHud(): Promise<void> {
     trailLine.getAnimations().forEach((animation) => animation.cancel());
     trailLine.setAttribute("opacity", "0");
     pointer.getAnimations().forEach((animation) => animation.cancel());
-    pulse?.remove();
-    pulse = null;
+    canvas.querySelectorAll(".hud-ripple").forEach((el: Element) => el.remove());
   }
   function hideQuestion(): void {
     if (questionHideTimer !== null) { window.clearTimeout(questionHideTimer); questionHideTimer = null; }
@@ -2989,7 +3103,7 @@ async function initLiveHud(): Promise<void> {
       const decision = resolveQuestionAnchor(
         m,
         ev,
-        Boolean(pos && onMonitor(pos)),
+        Boolean(typeof ev.x === "number" && typeof ev.y === "number" && pos && onMonitor(pos)),
         pos,
       );
       if (!decision) {
@@ -3041,24 +3155,19 @@ async function initLiveHud(): Promise<void> {
     pos = null;
     currentActionId = null;
   }
-  function renderCaption(kind: string, label: string, result?: { ok: boolean }, duration = 0): void {
-    const text = label || t("hud_" + kind);
-    const animate = caption.classList.contains("visible") && pos && !reduced();
+  function renderCaption(kind: string, label: string, result?: { ok: boolean }): void {
+    const kindText = normalizeHudKind(kind);
+    const mark = result ? (result.ok ? "✓" : "✗") : "";
+    const resultEl = h("span", { class: "hud-result" + (result ? (result.ok ? " ok" : " fail") : "") }, mark);
     caption.replaceChildren(
-      h("span", { class: "hud-label" }, text),
-      result && h("span", {
-        class: "hud-result " + (result.ok ? "ok" : "fail"),
-        "aria-label": t(result.ok ? "hud_success" : "hud_failure"),
-      }, result.ok ? "✓" : "!"),
+      h("span", { class: "hud-live-dot" }),
+      h("span", { class: "hud-kind" }, kindText),
+      h("span", { class: "hud-label" }, label || ""),
+      resultEl,
     );
     caption.className = "hud-caption visible";
-    const p = captionPosition(pos, caption.offsetWidth, caption.offsetHeight, W, H);
-    travel(caption, `translate3d(${Math.round(p.x)}px,${Math.round(p.y)}px,0)`, animate ? duration : 0);
+    caption.setAttribute("aria-label", ["OpenDive", kindText, label, mark].filter(Boolean).join(" "));
   }
-  let hudTask: string | null = null;
-  let navigationStep = "";
-  let lastKind = "action";
-  let lastLabel = "";
 
   const annotations = new Map<string, { item: HudAnnotation; timer: number | null }>();
   let annotationExpiryTimer: number | null = null;
@@ -3258,7 +3367,15 @@ async function initLiveHud(): Promise<void> {
     // without coordinates, including when a drag crosses a display boundary.
     const target = ev.kind === "drag" && to ? to : from;
     if (target) ownsTarget = shouldHandleCursorEvent(m, true, target, false);
-    if (!ownsTarget) { hideAll(); return; }
+    if (!ownsTarget) {
+      if (activeQuestionId && !questionHideTimer) hideQuestion();
+      clearTimers();
+      caption.className = "hud-caption";
+      showCursor(false);
+      currentActionId = null;
+      pos = null;
+      return;
+    }
     if (questionHideTimer === null) hideQuestion();
     clearTimers();
     lastKind = String(ev.kind ?? "action");
@@ -3269,22 +3386,39 @@ async function initLiveHud(): Promise<void> {
     if (target) {
       if (lastKind === "drag" && from && onMonitor(from)) {
         place(from);
-        drawTrail(from, target, duration);
+        showCursor(true);
+        ripple(from, "action");
+        if (to && onMonitor(to)) drawTrail(from, to, duration);
+        place(to ?? target, duration);
+      } else {
+        place(target, duration);
+        showCursor(true);
       }
-      place(target, duration);
-      showCursor(true);
+      if (!reduced() && (lastKind === "click" || lastKind === "scroll" || lastKind === "drag")) {
+        const rippleAt = lastKind === "drag" && to ? to : target;
+        showTimer = window.setTimeout(() => {
+          ripple(rippleAt, "action");
+          showTimer = null;
+        }, duration);
+      }
     } else {
       pos = null;
+      // A coordinate-less action with no real anchor is activity, not a
+      // pointing gesture. Its caption suffices; do not invent a target.
       showCursor(false);
     }
-    renderCaption(lastKind, lastLabel, undefined, duration);
+    renderCaption(lastKind, lastLabel);
   }
   function applyResult(ev: any): void {
     if (!ev) return;
     const ok = resultMatchesAction(ev, currentActionId);
     if (ok === null) return;
     renderCaption(lastKind, lastLabel, { ok });
-    if (ok && (lastKind === "click" || lastKind === "drag")) clickFeedback();
+    if (pos) ripple(pos, ok ? "ok" : "fail");
+    if (ok && pos && !reduced() && (lastKind === "click" || lastKind === "drag")) {
+      pointer.animate([{ transform: "scale(1)" }, { transform: "scale(.84)" }, { transform: "scale(1)" }],
+        { duration: 185, easing: "ease-out" });
+    }
   }
 
   if (isTauri()) {
@@ -3295,7 +3429,7 @@ async function initLiveHud(): Promise<void> {
       if (payload.id !== m.id) return;
       Object.assign(m, payload.bounds, { scale: payload.scaleFactor, primary: payload.isPrimary });
       ({ width: W, height: H } = monitorCssSize(m));
-      trailSvg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+      trailSvg.setAttribute("viewBox", "0 0 " + W + " " + H);
     });
   }
   await onEvent((envelope) => {
@@ -3328,7 +3462,8 @@ async function initLiveHud(): Promise<void> {
       if (showTimer !== null) window.clearTimeout(showTimer);
       showTimer = window.setTimeout(hideAll, ev.state === "failed" ? 1200 : 650);
     } else if (ev.type === "task_finished" || ev.type === "emergency_stop") {
-      if (ev.type === "emergency_stop" && ev.active) clearAnnotations();
+      if (ev.type === "emergency_stop" && !ev.active) return;
+      if (ev.type === "emergency_stop") clearAnnotations();
       hideAll();
     } else if (ev.type === "task_state_changed" && ["completed", "failed", "cancelled"].includes(ev.state)) {
       hideAll();
@@ -3353,30 +3488,104 @@ async function initLiveHud(): Promise<void> {
 // pause/resume control. No chat UI. It hears you continuously and routes
 // spoken instructions to Live Mode (which sees the screen and acts).
 // ---------------------------------------------------------------------------
+/** Used only for a pending permission request in minimal mode. */
+async function initConsent(): Promise<void> {
+  const snapshot = await snapshotWithRetry();
+  setLang(snapshot.settings.execution.language === "es" ? "es" : "en");
+  document.documentElement.dataset.theme = snapshot.settings.execution.theme === "light" ? "light" : "dark";
+  document.body.classList.add("consent-body");
+  const local = (es: string, en: string) => getLang() === "es" ? es : en;
+  let requestId: string | null = null;
+  let generation = 0;
+  async function refresh(): Promise<void> {
+    const currentGeneration = ++generation;
+    const pending = await api.pendingConfirmations();
+    if (currentGeneration !== generation) return;
+    const request = pending[0];
+    const root = $("#app")!;
+    if (!request) {
+      requestId = null;
+      root.replaceChildren(h("p", { class: "hint" }, local("No hay permisos pendientes", "No pending decisions")));
+      return;
+    }
+    // Preserve focus and the exact request being reviewed across unrelated events.
+    if (requestId === request.id && root.childElementCount > 0) return;
+    requestId = request.id;
+    const status = h("p", { role: "status", "aria-live": "polite", class: "hint" });
+    const deny = h("button", { class: "btn" }, t("deny")) as HTMLButtonElement;
+    const approve = h("button", { class: "btn btn-primary" }, t("approveOnce")) as HTMLButtonElement;
+    async function respond(allowed: boolean): Promise<void> {
+      deny.disabled = approve.disabled = true;
+      try {
+        await api.respondConfirmation(request.id, allowed, allowed ? "once" : undefined);
+        requestId = null;
+        await refresh();
+      } catch (err) {
+        status.textContent = errorMessage(err);
+        deny.disabled = approve.disabled = false;
+      }
+    }
+    deny.onclick = () => void respond(false);
+    approve.onclick = () => void respond(true);
+    root.replaceChildren(h("section", { class: "consent-sheet", "aria-label": t("confirmTitle") },
+      h("div", { class: "row" }, cursorMarkSvg("brand-mark cursor-mark"), h("strong", {}, "OpenDive"), h("span", { class: "spacer" }),
+        h("span", { class: `risk risk_${request.risk}` }, riskLabel(request.risk))),
+      h("h2", {}, t("confirmTitle")),
+      h("p", { class: "confirm-summary" }, request.summary),
+      h("p", { class: "confirm-consequences" }, request.consequences),
+      h("details", {}, h("summary", {}, local("Detalles de la acción", "Action details")),
+        h("pre", { class: "confirm-action mono" }, JSON.stringify(request.action, null, 2))),
+      h("div", { class: "row consent-buttons" }, deny, approve), status,
+    ));
+    deny.focus();
+  }
+  await onEvent(envelope => {
+    if (["confirmation_requested", "confirmation_resolved"].includes(envelope.event.type)) void refresh().catch(() => {});
+  });
+  await refresh();
+}
+
 async function initOrb(): Promise<void> {
   document.documentElement.dataset.theme = "dark";
   document.documentElement.dataset.motion = "full";
   document.body.classList.add("orb-body");
   let lang: "en" | "es" = "en";
+  let muted = false;
+  let globalStop = false;
   try {
     const snap = await snapshotWithRetry();
     lang = snap.settings.execution.language === "es" ? "es" : "en";
     setLang(lang);
+    document.documentElement.dataset.motion = snap.settings.execution.reduceMotion ? "reduce" : "full";
+    muted = Boolean(snap.voice.muted);
+    globalStop = Boolean(snap.stopHotkeyRegistered);
   } catch { /* keep default */ }
   const labels = () => lang === "es"
     ? {
         start: "Companion: empezar a escuchar",
         pause: "Companion: pausar escucha y acciones",
-        resume: "Companion: reanudar escucha",
+        starting: "Preparando escucha",
+        stopping: "Deteniendo",
+        stopError: "No se pudo confirmar la parada. Pulsa de nuevo o usa Ctrl+Alt+Esc.",
+        listening: "Escuchando",
+        thinking: "Pensando",
+        speaking: "Hablando",
+        working: "Trabajando",
         error: "No se pudo iniciar la voz continua. Configura un motor ASR en Ajustes → Voz, o pulsa para reintentar.",
-        exit: "Clic derecho: salir del modo Companion",
+        exit: "Clic derecho o Mayús+F10: abrir ajustes",
       }
     : {
         start: "Companion: start listening",
         pause: "Companion: pause listening and actions",
-        resume: "Companion: resume listening",
+        starting: "Preparing to listen",
+        stopping: "Stopping",
+        stopError: "Could not confirm Stop. Click again or use Ctrl+Alt+Esc.",
+        listening: "Listening",
+        thinking: "Thinking",
+        speaking: "Speaking",
+        working: "Working",
         error: "Could not start continuous voice. Configure an ASR engine in Settings → Voice, or click to retry.",
-        exit: "Right-click: exit Companion mode",
+        exit: "Right-click or Shift+F10: open settings",
       };
   const orb = h("button", {
     class: "orb", id: "orb", type: "button",
@@ -3385,67 +3594,112 @@ async function initOrb(): Promise<void> {
   $("#app")!.replaceChildren(orb);
 
   let active = false;
-  let busy = false;
+  let starting = false;
+  let stopping = false;
+  let operation = 0;
+  let stopUncertain = false;
+  let phase = "idle";
+  let lastEngaged: boolean | null = null;
   let taskActive = false;
   let lastError = "";
   function render(): void {
-    const st = lastError ? "error" : taskActive ? "working" : active ? "listening" : "paused";
+    const st = deriveOrbState(active || starting || stopping, taskActive, Boolean(lastError), starting || stopping ? "connecting" : phase);
     orb.dataset.state = st;
-    orb.classList.toggle("paused", !active);
+    const engaged = active || taskActive || starting || stopping;
+    orb.classList.toggle("paused", !engaged);
     orb.classList.toggle("error", Boolean(lastError));
-    orb.setAttribute("aria-pressed", String(active));
-    const label = lastError ? labels().error : active ? labels().pause : labels().resume;
-    orb.title = lastError ? label + " · " + labels().exit : label + " · " + labels().exit;
-    orb.setAttribute("aria-label", label);
+    orb.setAttribute("aria-pressed", String(engaged));
+    const L = labels();
+    const label = stopUncertain ? L.stopError : stopping ? L.stopping : starting && !taskActive ? L.starting + " · " + L.pause : st === "error" ? L.error : st === "paused" ? L.start : L[st] + " · " + L.pause;
+    const muteHint = muted ? (lang === "es" ? " · Voz silenciada" : " · Voice output muted") : "";
+    orb.title = label + muteHint + " · " + labels().exit + (globalStop ? " · Ctrl+Alt+Esc" : "");
+    orb.setAttribute("aria-label", label + muteHint);
     if (st !== "listening") orb.style.setProperty("--mic", "0");
     const badge = orb.querySelector(".orb-badge");
-    if (badge) badge.replaceChildren(h("span", { class: active ? "orb-stop-square" : "orb-play" }));
+    if (badge && engaged !== lastEngaged) badge.replaceChildren(h("span", { class: engaged ? "orb-stop-square" : "orb-play" }));
+    lastEngaged = engaged;
   }
   async function resume(): Promise<void> {
-    if (busy) return;
-    busy = true;
+    if (starting || stopping) return;
+    const attempt = ++operation;
+    starting = true;
+    stopUncertain = false;
+    lastError = "";
+    render();
     try {
       await api.companionResume();
+      if (attempt !== operation) return;
       active = true;
+      if (!isOrbVoiceActive(phase)) phase = "listening";
       lastError = "";
     } catch (err) {
+      if (attempt !== operation) return;
       active = false;
+      phase = "idle";
       lastError = errorMessage(err);
     } finally {
-      busy = false;
-      render();
+      if (attempt === operation) {
+        starting = false;
+        render();
+      }
     }
   }
   async function pause(): Promise<void> {
-    if (busy) return;
-    busy = true;
-    try { await api.companionPause(); } catch { /* ignore */ }
+    if (stopping) return;
+    const attempt = ++operation;
+    starting = false;
+    stopping = true;
+    stopUncertain = false;
     active = false;
     taskActive = false;
-    busy = false;
+    phase = "idle";
     render();
+    try { await api.companionPause(); } catch {
+      if (attempt === operation) {
+        // Do not claim a paused microphone if IPC could not confirm Stop.
+        active = true;
+        stopUncertain = true;
+      }
+    }
+    finally {
+      if (attempt === operation) {
+        stopping = false;
+        render();
+      }
+    }
   }
-  orb.onclick = () => { if (active) void pause(); else void resume(); };
-  orb.oncontextmenu = (ev: MouseEvent) => { ev.preventDefault(); void api.companionExit().catch(() => {}); };
+  orb.onclick = () => { if (orbPrimaryAction(active || starting || stopping, taskActive) === "stop") void pause(); else void resume(); };
+  const openSettings = () => void api.companionSettings().catch(() => {});
+  orb.oncontextmenu = (ev: MouseEvent) => { ev.preventDefault(); openSettings(); };
+  orb.onkeydown = (ev: KeyboardEvent) => {
+    if (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10")) { ev.preventDefault(); openSettings(); }
+    if (ev.key === "Escape" && (active || taskActive || starting)) { ev.preventDefault(); void pause(); }
+  };
   await onEvent((envelope) => {
     const ev = envelope.event as any;
     if (!ev) return;
     if (ev.type === "voice") {
       const inner = ev.event ?? {};
       if (inner.type === "audio_level") {
-        orb.style.setProperty("--mic", normalizeMicLevel(Number(inner.rms || 0)).toFixed(3));
+        if (orb.dataset.state === "listening") {
+          orb.style.setProperty("--mic", normalizeMicLevel(Number(inner.rms || 0)).toFixed(3));
+        }
         return;
       }
-      if (inner.type === "state_changed") {
+      if (inner.type === "output_muted") {
+        muted = Boolean(inner.muted);
+      } else if (inner.type === "state_changed") {
         const vst = String(inner.state ?? "");
-        if (["listening", "capturing", "transcribing", "thinking", "speaking"].includes(vst)) {
+        phase = vst;
+        if (isOrbVoiceActive(vst) && !stopping) {
           active = true;
           lastError = "";
-        } else if (vst === "idle") {
+        } else if (vst === "idle" || vst === "paused") {
           active = false;
         }
       } else if (inner.type === "error") {
         active = false;
+        phase = "idle";
         lastError = String(inner.message || labels().error);
       }
     } else if (ev.type === "task_created" || ev.type === "task_progress" || ev.type === "task_action_proposed" || ev.type === "agent_cursor") {
@@ -3456,15 +3710,14 @@ async function initOrb(): Promise<void> {
     } else if (ev.type === "task_finished") {
       taskActive = false;
     } else if (ev.type === "emergency_stop") {
-      if (ev.active) { active = false; taskActive = false; }
+      if (ev.active) { ++operation; starting = false; stopping = false; stopUncertain = false; active = false; taskActive = false; phase = "idle"; lastError = ""; }
     } else if (ev.type === "notice" && ev.level === "error") {
       lastError = String(ev.message || labels().error);
     }
     render();
   });
   render();
-  // Opened fresh: start listening right away; no chat, just the orb.
-  await resume();
+  // A fresh launch stays paused. The first click explicitly starts capture.
 }
 
 // ---------------------------------------------------------------------------

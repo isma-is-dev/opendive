@@ -406,7 +406,6 @@ impl OcrEngine for WindowsOcr {
                 "Windows.Media.Ocr is only available on Windows; use TesseractCliOcr".into(),
             ))
         }
-
         #[cfg(target_os = "windows")]
         {
             let started = Instant::now();

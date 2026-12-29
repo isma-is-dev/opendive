@@ -13,6 +13,7 @@ mod live;
 mod opencode_bridge;
 mod voice_bridge;
 
+pub use companion_perception::grounding::{locate_echo_vision_png, locate_echo_vision_png_bytes};
 pub use companion_storage::{ActionLogEntry, MemoryEntry};
 pub use config::{
     resolve_base_dir, CompanionConfig, CursorSpeed, ExecutionSettings, ExecutionSettingsPatch, SettingsPatch,
@@ -248,6 +249,7 @@ impl Default for OpenCodeState {
 
 pub(crate) struct RuntimeScreenReader {
     pub engine: Arc<dyn OcrEngine>,
+    pub vision: RwLock<Option<companion_perception::grounding::EchoVisionGrounder>>,
 }
 
 #[async_trait]
@@ -273,6 +275,35 @@ impl ScreenTextReader for RuntimeScreenReader {
             duration_ms: result.duration_ms,
         })
     }
+
+    fn visual_locator_enabled(&self) -> bool {
+        self.vision
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    async fn locate_visual(
+        &self,
+        frame: &companion_protocol::ScreenFrame,
+        target: &str,
+    ) -> Result<companion_protocol::Rect, String> {
+        use companion_perception::GroundingEngine;
+        let grounder = self
+            .vision
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| "local visual locator is not enabled".to_string())?;
+        let results = grounder
+            .locate(frame, target)
+            .await
+            .map_err(|e| e.to_string())?;
+        results
+            .first()
+            .map(|item| item.rect)
+            .ok_or_else(|| "no visual target".into())
+    }
 }
 
 pub struct Companion {
@@ -286,6 +317,7 @@ pub struct Companion {
     pub(crate) tasks: Arc<TaskRegistry>,
     pub(crate) backend: Arc<dyn PlatformBackend>,
     pub(crate) executor: Arc<Executor>,
+    pub(crate) screen_reader: Arc<RuntimeScreenReader>,
     pub(crate) perception: Arc<PerceptionEngine>,
     pub(crate) registry: RwLock<ModelRegistry>,
     pub(crate) providers: RwLock<ProviderRuntime>,
@@ -469,12 +501,13 @@ impl Companion {
         let ocr: Arc<dyn OcrEngine> = build_ocr_engine();
         let screen_reader = Arc::new(RuntimeScreenReader {
             engine: ocr.clone(),
+            vision: RwLock::new(None),
         });
         let executor = Arc::new(
             Executor::new(backend.clone(), permissions.clone(), emergency.clone())
                 .with_task_registry(tasks.clone())
                 .with_events(events.clone())
-                .with_screen_reader(screen_reader),
+                .with_screen_reader(screen_reader.clone()),
         );
         let perception = Arc::new(PerceptionEngine::new(
             PerceptionConfig::default(),
@@ -497,6 +530,7 @@ impl Companion {
             tasks,
             backend,
             executor,
+            screen_reader,
             perception,
             registry: RwLock::new(registry),
             providers: RwLock::new(providers),
@@ -540,6 +574,33 @@ impl Companion {
             companion.spawn_action_logger();
         }
         Ok(companion)
+    }
+
+    /// Session-local opt-in. The server address is literal loopback and no
+    /// credentials or model files are accepted. None disables live guidance.
+    pub fn configure_local_visual_locator(
+        &self,
+        port: Option<u16>,
+        model: String,
+    ) -> RuntimeResult<bool> {
+        let grounder = match port {
+            Some(port) => Some(
+                companion_perception::grounding::EchoVisionGrounder::new(port, model)
+                    .map_err(|e| RuntimeError::Message(e.to_string()))?,
+            ),
+            None => None,
+        };
+        let enabled = grounder.is_some();
+        *self
+            .screen_reader
+            .vision
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = grounder;
+        Ok(enabled)
+    }
+
+    pub fn local_visual_locator_enabled(&self) -> bool {
+        self.executor.visual_locator_enabled()
     }
 
     pub fn base_dir(&self) -> &Path {
@@ -1750,6 +1811,10 @@ impl Companion {
                     this.broker.pending.lock().await.clear();
                     this.cancel_all_chat_generations().await;
                     this.cancel_speaking().await;
+                    this.voice_set_live_commands(false).await;
+                    let _ = this.voice_stop().await;
+                    let _ = this.dictation_cancel().await;
+                    let _ = this.stop_guide().await;
                     this.events.publish(CompanionEvent::EmergencyStop {
                         active: true,
                         reason,

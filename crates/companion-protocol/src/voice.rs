@@ -45,6 +45,9 @@ pub enum VoiceEvent {
         text: String,
     },
     SpeakingFinished,
+    OutputMuted {
+        muted: bool,
+    },
     SpeechInterrupted {
         reason: String,
     },

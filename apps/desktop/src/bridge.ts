@@ -93,11 +93,16 @@ export const api = {
   startLive: (objective: string, sessionId?: string | null, directOnly = false) => call<LiveStartResult>("start_live", { objective, sessionId: sessionId ?? null, directOnly }),
   cancelLive: (taskId?: string) => call<void>("cancel_live", { taskId: taskId ?? null }),
   startGuide: (instruction: string) => call<GuideStartResult>("start_guide", { instruction }),
+  locateLocalVision: (png: number[], port: number, model: string, instruction: string) =>
+    call<{ label: string; rect: { x: number; y: number; width: number; height: number } }[]>("locate_local_vision", { png, port, model, instruction }),
+  configureLocalVisualLocator: (port: number | null, model: string) => call<boolean>("configure_local_visual_locator", { port, model }),
+  localVisualLocatorEnabled: () => call<boolean>("local_visual_locator_enabled"),
   stopGuide: () => call<void>("stop_guide"),
   advanceGuide: () => call<boolean>("advance_guide"),
   // Voice
   voiceStart: (request: VoiceStartRequest) => call<void>("voice_start", { request }),
   voiceStop: () => call<void>("voice_stop"),
+  setVoiceOutputMuted: (muted: boolean) => call<void>("set_voice_output_muted", { muted }),
   voicePush: (pressed: boolean) => call<void>("voice_push", { pressed }),
   speak: (text: string) => call<void>("speak", { text }),
   voiceDevices: () => call<VoiceDevices>("voice_devices"),
@@ -141,6 +146,8 @@ export const api = {
   companionResume: () => call<void>("companion_resume"),
   companionPause: () => call<void>("companion_pause"),
   companionExit: () => call<void>("companion_exit"),
+  companionSettings: () => call<void>("companion_settings"),
+  onOpenSettings: (handler: () => void) => listen("opendive://open-settings", handler),
   // Windows / system
   toggleOverlay: () => call<WindowMode>("toggle_overlay"),
   setOverlayPinned: (pinned: boolean) => call<WindowMode>("set_overlay_pinned", { pinned }),

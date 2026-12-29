@@ -28,6 +28,7 @@
 
 pub mod asr;
 pub mod capture;
+pub mod echo_local;
 pub mod pcm;
 pub mod playback;
 pub mod session;
@@ -40,6 +41,7 @@ pub use asr::{
     Transcript, WhisperCliAsr,
 };
 pub use capture::{list_input_devices, start_capture, CaptureConfig, CaptureHandle};
+pub use echo_local::EchoLocalSpeech;
 pub use pcm::{decode_wav, encode_wav, resample_linear, rms, to_16k_mono};
 pub use playback::{MockPlayback, Playback, PlaybackOutcome, RodioPlayback};
 pub use session::{

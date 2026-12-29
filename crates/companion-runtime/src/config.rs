@@ -37,6 +37,7 @@ pub struct ExecutionSettings {
     pub language: String,
     pub reduce_motion: bool,
     pub cursor_speed: CursorSpeed,
+    pub yield_on_pointer_movement: bool,
     pub text_scale: f32,
     pub ephemeral_by_default: bool,
     pub memory_enabled: bool,
@@ -54,6 +55,7 @@ impl Default for ExecutionSettings {
             language: "en".into(),
             reduce_motion: false,
             cursor_speed: CursorSpeed::default(),
+            yield_on_pointer_movement: true,
             text_scale: 1.0,
             ephemeral_by_default: false,
             memory_enabled: false,
@@ -69,14 +71,14 @@ pub struct VoiceSettings {
     pub mode: VoiceMode,
     pub language: String,
     pub wake_word_enabled: bool,
-    /// "none" | "openai_compatible" | "whisper_cli" | "hex"
+    /// "none" | "openai_compatible" | "whisper_cli" | "hex" | "echo_local"
     pub asr_engine: String,
     pub asr_base_url: Option<String>,
     pub asr_model: Option<String>,
     pub asr_api_key_env: Option<String>,
     pub whisper_binary: Option<String>,
     pub whisper_model_path: Option<String>,
-    /// "none" | "windows_sapi" | "openai_compatible" | "say" | "espeak" | "piper"
+    /// "none" | "windows_sapi" | "openai_compatible" | "say" | "espeak" | "piper" | "echo_local"
     pub tts_engine: String,
     pub tts_base_url: Option<String>,
     pub tts_model: Option<String>,
@@ -142,6 +144,7 @@ pub struct ExecutionSettingsPatch {
     pub language: Option<String>,
     pub reduce_motion: Option<bool>,
     pub cursor_speed: Option<CursorSpeed>,
+    pub yield_on_pointer_movement: Option<bool>,
     pub text_scale: Option<f32>,
     pub ephemeral_by_default: Option<bool>,
     pub memory_enabled: Option<bool>,
@@ -363,6 +366,9 @@ impl CompanionConfig {
             if let Some(v) = p.reduce_motion {
                 e.reduce_motion = v;
             }
+            if let Some(v) = p.yield_on_pointer_movement {
+                e.yield_on_pointer_movement = v;
+            }
             if let Some(v) = p.text_scale {
                 if !(0.8..=1.6).contains(&v) {
                     return Err("textScale must be between 0.8 and 1.6".into());
@@ -396,7 +402,7 @@ impl CompanionConfig {
             if let Some(x) = p.asr_engine {
                 if !matches!(
                     x.as_str(),
-                    "none" | "openai_compatible" | "whisper_cli" | "hex"
+                    "none" | "openai_compatible" | "whisper_cli" | "hex" | "echo_local"
                 ) {
                     return Err(format!("unsupported ASR engine '{x}'"));
                 }
@@ -420,7 +426,13 @@ impl CompanionConfig {
             if let Some(x) = p.tts_engine {
                 if !matches!(
                     x.as_str(),
-                    "none" | "windows_sapi" | "openai_compatible" | "say" | "espeak" | "piper"
+                    "none"
+                        | "windows_sapi"
+                        | "openai_compatible"
+                        | "say"
+                        | "espeak"
+                        | "piper"
+                        | "echo_local"
                 ) {
                     return Err(format!("unsupported TTS engine '{x}'"));
                 }
