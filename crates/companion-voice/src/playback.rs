@@ -140,18 +140,19 @@ impl Playback for RodioPlayback {
         if clip.pcm.is_empty() {
             return Ok(PlaybackOutcome::Finished);
         }
-        if clip.sample_rate == 0 {
-            return Err(VoiceError::InvalidInput(
-                "clip sample rate must be greater than zero".to_string(),
-            ));
-        }
+        let sample_rate = rodio::SampleRate::new(clip.sample_rate).ok_or_else(|| {
+            VoiceError::InvalidInput("clip sample rate must be greater than zero".to_string())
+        })?;
         let outcome =
             tokio::task::spawn_blocking(move || -> Result<PlaybackOutcome, VoiceError> {
-                let (_stream, handle) = rodio::OutputStream::try_default()
+                let stream = rodio::DeviceSinkBuilder::open_default_sink()
                     .map_err(|e| VoiceError::Audio(format!("no output device: {e}")))?;
-                let sink = rodio::Sink::try_new(&handle)
-                    .map_err(|e| VoiceError::Audio(format!("no output device: {e}")))?;
-                let source = rodio::buffer::SamplesBuffer::new(1, clip.sample_rate, clip.pcm);
+                let sink = rodio::Player::connect_new(stream.mixer());
+                let source = rodio::buffer::SamplesBuffer::new(
+                    rodio::ChannelCount::MIN,
+                    sample_rate,
+                    clip.pcm,
+                );
                 sink.append(source);
                 loop {
                     if cancel.is_cancelled() {
