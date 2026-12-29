@@ -65,7 +65,7 @@ see what your platform/backend can actually do.
 
 ## Quick start (Windows)
 
-1. Install [Rust](https://rustup.rs), Node.js 20+ (Node 24 recommended for
+1. Install [Rust 1.89 or newer](https://rustup.rs) for the CLI and core, or Rust 1.92 or newer for the desktop app. Install Node.js 20+ (Node 24 recommended for
    `npm test`), npm and (for the UI) MSVC build tools + WebView2.
 2. Clone and test:
    ```powershell

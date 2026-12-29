@@ -25,7 +25,7 @@ exclude = ["apps/desktop/src-tauri", ".worktrees"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/isma-is-dev/opendive"
 authors = ["Ismael Martín García and OpenDive contributors"]
@@ -45,7 +45,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls"] }
 rodio = "0.17"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
