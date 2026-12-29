@@ -35,7 +35,7 @@ async-trait = "0.1"
 axum = "0.8"
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
-cpal = "0.15"
+cpal = "0.17"
 dirs = "7"
 futures-util = "0.3"
 hex = "0.4"
