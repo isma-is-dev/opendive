@@ -63,7 +63,7 @@ jobs:
             Set-Content -Path 'windows-installer/SHA256SUMS.txt' -Encoding ascii
       - name: Upload standalone Windows installer
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenDive-Windows-unsigned
           path: windows-installer/
@@ -87,7 +87,7 @@ jobs:
         run: node scripts/unsigned-artifacts.mjs stage ${{ matrix.target }}
       - name: Upload unsigned development artifacts
         if: ${{ !inputs.windows_preview }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: opendive-${{ matrix.target }}-unsigned
           path: target/unsigned/${{ matrix.target }}/
