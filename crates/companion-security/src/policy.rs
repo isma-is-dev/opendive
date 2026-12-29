@@ -699,6 +699,13 @@ fn is_within(path: &str, root: &str) -> bool {
 }
 
 fn is_protected_path(norm: &str) -> bool {
+    // macOS creates per-user temporary directories under /var/folders
+    // (std::env::temp_dir() reports that path). They are writable workspace
+    // targets, not system configuration, so keep them usable while the rest
+    // of /var stays protected.
+    if is_within(norm, "/var/folders") {
+        return false;
+    }
     const PROTECTED: &[&str] = &[
         "c:/windows",
         "c:/program files",
@@ -1205,6 +1212,8 @@ mod tests {
         assert!(!path_within("C:/Users/Foobar/a.txt", "c:/users/foo"));
         assert!(path_is_protected("/etc/passwd"));
         assert!(path_is_protected("C:\\Windows\\System32\\cmd.exe"));
+        assert!(path_is_protected("/var/log/system.log"));
+        assert!(!path_is_protected("/var/folders/ab/cd/T/tmp/work.txt"));
         assert!(!path_is_protected("C:\\Users\\foo\\file.txt"));
     }
 }

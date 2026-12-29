@@ -27,7 +27,6 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use eventsource_stream::Eventsource;
 use futures_util::stream::{BoxStream, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use reqwest::StatusCode;
@@ -1260,7 +1259,7 @@ impl OpenCodeClient {
                 message: "event stream failed".into(),
             });
         }
-        let stream = response.bytes_stream().eventsource();
+        let stream = companion_models::sse::sse_events(response.bytes_stream());
         let (tx, rx) = mpsc::channel::<Result<OpenCodeEvent, OpenCodeError>>(256);
         let reader_cancel = cancel.clone();
         tokio::spawn(async move {

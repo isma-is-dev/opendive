@@ -450,7 +450,6 @@ dependencies = [
  "async-trait",
  "axum",
  "companion-protocol",
- "eventsource-stream",
  "futures-util",
  "reqwest",
  "serde",
@@ -470,7 +469,6 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "companion-models",
- "eventsource-stream",
  "futures-util",
  "reqwest",
  "serde",
@@ -903,17 +901,6 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "eventsource-stream"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74fef4569247a5f429d9156b9d0a2599914385dd189c539334c625d8099d90ab"
-dependencies = [
- "futures-core",
- "nom",
- "pin-project-lite",
 ]
 
 [[package]]

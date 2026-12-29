@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use companion_protocol::{FinishReason, ModelInfo, ProviderConfig, ProviderKind, ToolCall};
-use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -26,7 +25,8 @@ use crate::net::{
 };
 use crate::provider::ModelProvider;
 use crate::sse::{
-    cancelled_stream, flush_tool_calls, parse_usage, stream_from, Flow, SseProcessor, ToolAccum,
+    cancelled_stream, flush_tool_calls, parse_usage, sse_events, stream_from, Flow, SseProcessor,
+    ToolAccum,
 };
 use crate::types::{ChatRequest, ChatStream, ChatTurn, NetworkPolicy, StreamEvent};
 
@@ -265,9 +265,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
             .boxed());
         }
         let provider_id = self.config.id.clone();
-        let normalized = response
-            .bytes_stream()
-            .eventsource()
+        let normalized = sse_events(response.bytes_stream())
             .map(move |res| {
                 res.map(|ev| (ev.event, ev.data)).map_err(|e| {
                     ProviderError::Network(format!(
