@@ -65,7 +65,13 @@ jobs:
         run: npm run build
       - name: Check Tauri crate
         working-directory: apps/desktop
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo check --manifest-path src-tauri/Cargo.toml --message-format=short 2>&1 | tee "$RUNNER_TEMP/check.log" || {
+            grep -E 'error(\[E[0-9]+\])?:' "$RUNNER_TEMP/check.log" | head -40 | sed 's/^/::error::/' || true
+            exit 1
+          }
       - name: Tauri HUD/event unit tests
         working-directory: apps/desktop
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib

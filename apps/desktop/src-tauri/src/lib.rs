@@ -28,6 +28,8 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
+const WINDOWS_STOP_KEY: &str = "Ctrl+Shift+F12";
+
 struct HotkeyState {
     current: String,
     registered: bool,
@@ -37,6 +39,7 @@ struct HotkeyState {
 struct AppState {
     companion: Arc<Companion>,
     hotkey: Mutex<HotkeyState>,
+    stop_hotkey: Mutex<Option<Shortcut>>,
     overlay_pinned: AtomicBool,
     guide_windows: Mutex<Vec<String>>,
     hud_windows: Mutex<Vec<String>>,
@@ -74,6 +77,8 @@ struct AppSnapshot {
     emergency_active: bool,
     voice: VoiceSnapshot,
     version: String,
+    active_hotkey: Option<String>,
+    global_stop_key: Option<String>,
     hotkey_registered: bool,
     hotkey_error: Option<String>,
 }
@@ -195,47 +200,34 @@ fn toggle_overlay_window(app: &AppHandle) -> WindowMode {
     overlay_mode(app)
 }
 
-fn register_hotkey(app: &AppHandle, hotkey: &str) -> (bool, Option<String>) {
+// Keep the working binding until Windows accepts its replacement.
+fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let old = {
-        state
-            .hotkey
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .current
-            .clone()
+    let (old, registered) = {
+        let hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+        (hk.current.clone(), hk.registered)
     };
-    if !old.is_empty() {
-        if let Ok(shortcut) = old.parse::<Shortcut>() {
-            let _ = app.global_shortcut().unregister(shortcut);
+    let parsed = hotkey.parse::<Shortcut>()
+        .map_err(|err| format!("Invalid shortcut '{hotkey}': {err}"))?;
+    if state.stop_hotkey.lock().unwrap_or_else(|e| e.into_inner()).as_ref() == Some(&parsed) {
+        return Err(format!("{WINDOWS_STOP_KEY} is reserved for emergency stop"));
+    }
+    let previous = old.parse::<Shortcut>().ok().filter(|_| registered);
+    if previous.as_ref() != Some(&parsed) {
+        app.global_shortcut().register(parsed)
+            .map_err(|err| format!("Shortcut '{hotkey}' unavailable: {err}"))?;
+        if let Some(shortcut) = previous {
+            if let Err(err) = app.global_shortcut().unregister(shortcut) {
+                let _ = app.global_shortcut().unregister(parsed);
+                return Err(format!("Could not replace '{old}': {err}"));
+            }
         }
     }
-    let parsed = match hotkey.parse::<Shortcut>() {
-        Ok(shortcut) => shortcut,
-        Err(err) => {
-            let message = format!("invalid shortcut '{hotkey}': {err}");
-            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-            hk.registered = false;
-            hk.error = Some(message.clone());
-            return (false, Some(message));
-        }
-    };
-    match app.global_shortcut().register(parsed) {
-        Ok(()) => {
-            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-            hk.current = hotkey.to_string();
-            hk.registered = true;
-            hk.error = None;
-            (true, None)
-        }
-        Err(err) => {
-            let message = format!("shortcut '{hotkey}' could not be registered (it may be reserved by the system or another app): {err}");
-            let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-            hk.registered = false;
-            hk.error = Some(message.clone());
-            (false, Some(message))
-        }
-    }
+    let mut hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+    hk.current = hotkey.to_string();
+    hk.registered = true;
+    hk.error = None;
+    Ok(())
 }
 
 fn apply_autostart(enabled: bool) {
@@ -339,7 +331,7 @@ async fn sync_guide_windows(app: &AppHandle, guide: GuideSession) {
     *labels = new_labels;
 }
 
-async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnapshot {
+async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle, main: bool) -> AppSnapshot {
     let settings = companion.settings_snapshot();
     let models = companion.list_models_cached();
     let providers = companion.providers_status();
@@ -359,16 +351,22 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         .cloned()
         .or_else(|| tasks.last().cloned());
     let guide = companion.current_guide().await;
-    let opencode =
-        match tokio::time::timeout(Duration::from_millis(450), companion.opencode_status()).await {
-            Ok(status) => status,
-            Err(_) => OpenCodeStatus {
-                available: false,
-                base_url: None,
-                detail: "checking OpenCode server…".into(),
-                cli_version: None,
-            },
-        };
+    // HUDs and the launcher must not wait on code/voice HTTP probes.
+    let (code_status, hex) = if main {
+        let (status, hex) = tokio::join!(
+            tokio::time::timeout(Duration::from_millis(450), companion.opencode_status()),
+            companion.hex_status()
+        );
+        (status.ok(), hex)
+    } else {
+        (None, HexStatus::default())
+    };
+    let opencode = code_status.unwrap_or_else(|| OpenCodeStatus {
+        available: false,
+        base_url: None,
+        detail: "checking OpenCode server…".into(),
+        cli_version: None,
+    });
     let (vstate, listening, partial, last_transcript, speaking) = companion.voice_snapshot().await;
     let voice = VoiceSnapshot {
         state: serde_json::to_value(vstate)
@@ -385,16 +383,15 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         last_transcript,
         speaking,
     };
-    let hex = companion.hex_status().await;
-    let (hotkey_registered, hotkey_error) = {
+    let (active_hotkey, hotkey_registered, hotkey_error) = {
         let state = app.state::<AppState>();
         let hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-        (hk.registered, hk.error.clone())
+        (hk.registered.then(|| hk.current.clone()), hk.registered, hk.error.clone())
     };
     AppSnapshot {
         settings,
         session: None,
-        sessions: companion.list_sessions(None, 120).unwrap_or_default(),
+        sessions: if main { companion.list_sessions(None, 120).unwrap_or_default() } else { Vec::new() },
         models,
         providers,
         platform,
@@ -407,6 +404,10 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
         emergency_active: companion.emergency().is_triggered(),
         voice,
         version: companion_runtime::VERSION.to_string(),
+        active_hotkey,
+        global_stop_key: app.state::<AppState>().stop_hotkey
+            .lock().unwrap_or_else(|e| e.into_inner())
+            .as_ref().map(|_| WINDOWS_STOP_KEY.to_string()),
         hotkey_registered,
         hotkey_error,
     }
@@ -417,8 +418,12 @@ async fn build_snapshot(companion: &Arc<Companion>, app: &AppHandle) -> AppSnaps
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-async fn get_snapshot(app: AppHandle, state: State<'_, AppState>) -> Result<AppSnapshot, String> {
-    Ok(build_snapshot(&state.companion, &app).await)
+async fn get_snapshot(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSnapshot, String> {
+    Ok(build_snapshot(&state.companion, &app, window.label() == "main").await)
 }
 
 #[tauri::command]
@@ -576,25 +581,28 @@ async fn update_settings(
     patch: SettingsPatch,
 ) -> Result<SettingsUpdateResult, String> {
     let old = state.companion.config();
-    let settings = state.companion.update_settings(patch).map_err(err_str)?;
-    if old.execution.hotkey != settings.execution.hotkey {
-        let (registered, error) = register_hotkey(&app, &settings.execution.hotkey);
-        if registered {
-            let _ = app
-                .notification()
-                .builder()
-                .title("OpenDive")
-                .body(format!(
-                    "Overlay shortcut set to {}",
-                    settings.execution.hotkey
-                ))
-                .show();
+    let requested = patch.execution.as_ref().and_then(|e| e.hotkey.as_deref()).map(str::trim);
+    let previous = {
+        let hk = state.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+        hk.registered.then(|| hk.current.clone())
+    };
+    if let Some(key) = requested {
+        register_hotkey(&app, key)?;
+    }
+    let settings = match state.companion.update_settings(patch) {
+        Ok(settings) => settings,
+        Err(err) => {
+            if let Some(key) = previous {
+                let _ = register_hotkey(&app, &key);
+            }
+            return Err(err_str(err));
         }
-        return Ok(SettingsUpdateResult {
-            settings,
-            hotkey_registered: registered,
-            hotkey_error: error,
-        });
+    };
+    if !old.execution.profile.forbids_remote_inference()
+        && settings.execution.profile.forbids_remote_inference()
+    {
+        // Drop in-flight recognition and synthesis under the previous policy.
+        let _ = state.companion.voice_stop().await;
     }
     if old.execution.autostart != settings.execution.autostart {
         apply_autostart(settings.execution.autostart);
@@ -650,21 +658,40 @@ async fn respond_confirmation(
 }
 
 #[tauri::command]
+fn allows_chat_fallback(objective: String) -> bool {
+    Companion::allows_chat_fallback(&objective)
+}
+
+#[tauri::command]
+fn preview_command(objective: String) -> Option<companion_runtime::CommandPreview> {
+    Companion::preview_command(&objective)
+}
+
+#[tauri::command]
+fn needs_desktop_focus(objective: String) -> bool {
+    Companion::needs_desktop_focus(&objective)
+}
+
+#[tauri::command]
 async fn start_live(
     state: State<'_, AppState>,
     objective: String,
     session_id: Option<String>,
+    direct_only: Option<bool>,
 ) -> Result<LiveStartInfo, String> {
     state
         .companion
-        .start_live(session_id, objective)
+        .start_live_with_policy(session_id, objective, direct_only.unwrap_or(false))
         .await
         .map_err(err_str)
 }
 
 #[tauri::command]
-async fn cancel_live(state: State<'_, AppState>) -> Result<(), String> {
-    state.companion.cancel_live().await.map_err(err_str)
+async fn cancel_live(state: State<'_, AppState>, task_id: Option<String>) -> Result<(), String> {
+    match task_id {
+        Some(id) => state.companion.cancel_live_task(&id).await.map_err(err_str),
+        None => state.companion.cancel_live().await.map_err(err_str),
+    }
 }
 
 #[tauri::command]
@@ -1064,11 +1091,26 @@ fn live_hud_window_url(monitor: &MonitorInfo) -> String {
 async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
     let state = app.state::<AppState>();
     let companion = state.companion.clone();
-    let monitors = companion.backend().monitors().await.unwrap_or_default();
+    let Ok(monitors) = companion.backend().monitors().await else {
+        return state.hud_windows.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    };
     let mut labels = state.hud_windows.lock().unwrap_or_else(|e| e.into_inner());
     for monitor in &monitors {
         let label = format!("live-{}", monitor.id);
-        if !labels.contains(&label) {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.set_position(PhysicalPosition::new(monitor.bounds.x, monitor.bounds.y));
+            let _ = w.set_size(PhysicalSize::new(
+                monitor.bounds.width.max(1) as u32,
+                monitor.bounds.height.max(1) as u32,
+            ));
+            let _ = app.emit_to(label.as_str(), "opendive://hud-monitor", monitor);
+            if !labels.contains(&label) {
+                let _ = w.set_ignore_cursor_events(true);
+                let _ = w.show();
+                labels.push(label);
+            }
+        } else {
+            labels.retain(|l| l != &label);
             let url = live_hud_window_url(monitor);
             let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
                 .title("OpenDive Live")
@@ -1096,8 +1138,6 @@ async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
                 }
                 Err(err) => tracing::warn!(error = %err, "could not create Live HUD window"),
             }
-        } else if let Some(w) = app.get_webview_window(&label) {
-            let _ = w.set_position(PhysicalPosition::new(monitor.bounds.x, monitor.bounds.y));
         }
     }
     let stale: Vec<String> = labels
@@ -1335,20 +1375,15 @@ async fn status_stop(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-async fn sync_hud_windows(app: &AppHandle, _show: bool) {
-    // The HUD windows stay alive (transparent and click-through) once created;
-    // the webview hides its cursor, caption and question when tasks end.
-    let _ = ensure_hud_windows(app).await;
-}
-
 #[tauri::command]
 async fn hex_status(state: State<'_, AppState>) -> Result<HexStatus, String> {
     Ok(state.companion.hex_status().await)
 }
 
 #[tauri::command]
-async fn dictation_start(state: State<'_, AppState>) -> Result<(), String> {
-    state.companion.dictation_start().await.map_err(err_str)
+async fn dictation_start(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    let scope = if window.label() == "overlay" { "overlay" } else { "composer" };
+    state.companion.dictation_start_scoped(scope).await.map_err(err_str)
 }
 
 #[tauri::command]
@@ -1378,12 +1413,12 @@ async fn get_last_agent_question(
 }
 
 #[tauri::command]
-async fn answer_live_question(state: State<'_, AppState>, text: String) -> Result<(), String> {
-    state
-        .companion
-        .answer_live_question(text)
-        .await
-        .map_err(err_str)
+async fn answer_live_question(
+    state: State<'_, AppState>,
+    question_id: String,
+    text: String,
+) -> Result<(), String> {
+    state.companion.answer_question_by_id(&question_id, text).map_err(err_str)
 }
 
 // ---------------------------------------------------------------------------
@@ -1424,9 +1459,23 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
+                    let Some(state) = app.try_state::<AppState>() else { return };
+                    let is_stop = state.stop_hotkey.lock().unwrap_or_else(|e| e.into_inner())
+                        .as_ref() == Some(shortcut);
+                    if is_stop {
+                        if event.state() == ShortcutState::Pressed && !state.companion.emergency().is_triggered() {
+                            state.companion.emergency_stop();
+                        }
+                        return;
+                    }
+                    static DOWN: AtomicBool = AtomicBool::new(false);
                     if event.state() == ShortcutState::Pressed {
-                        let _ = toggle_overlay_window(app);
+                        if !DOWN.swap(true, Ordering::SeqCst) {
+                            let _ = toggle_overlay_window(app);
+                        }
+                    } else {
+                        DOWN.store(false, Ordering::SeqCst);
                     }
                 })
                 .build(),
@@ -1442,6 +1491,7 @@ pub fn run() {
             let initial_hotkey = companion.config().execution.hotkey.clone();
             let state = AppState {
                 companion: companion.clone(),
+                stop_hotkey: Mutex::new(None),
                 hotkey: Mutex::new(HotkeyState {
                     current: initial_hotkey.clone(),
                     registered: false,
@@ -1457,12 +1507,30 @@ pub fn run() {
             };
             app.manage(state);
             let handle = app.handle().clone();
-            let (registered, error) = register_hotkey(&handle, &initial_hotkey);
-            {
+            if let Err(error) = register_hotkey(&handle, &initial_hotkey) {
+                // A fallback is valid for this run only. Keep the saved preference.
+                for fallback in ["Ctrl+Alt+Space", "Ctrl+Shift+Space"] {
+                    if register_hotkey(&handle, fallback).is_ok() {
+                        break;
+                    }
+                }
                 let st = handle.state::<AppState>();
                 let mut hk = st.hotkey.lock().unwrap_or_else(|e| e.into_inner());
-                hk.registered = registered;
-                hk.error = error;
+                hk.error = Some(error);
+            }
+            // The user's existing overlay shortcut takes priority. Never
+            // advertise a global stop binding Windows did not grant us.
+            if cfg!(target_os = "windows") {
+                if let Ok(key) = WINDOWS_STOP_KEY.parse::<Shortcut>() {
+                    let st = handle.state::<AppState>();
+                    let conflict = {
+                        let hk = st.hotkey.lock().unwrap_or_else(|e| e.into_inner());
+                        hk.registered && hk.current.parse::<Shortcut>().ok() == Some(key)
+                    };
+                    if !conflict && handle.global_shortcut().register(key).is_ok() {
+                        *st.stop_hotkey.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+                    }
+                }
             }
             if companion.config().execution.autostart {
                 apply_autostart(true);
@@ -1619,10 +1687,10 @@ pub fn run() {
                                     *last_q = None;
                                 }
                             }
-                            if cursor_event || question_event {
-                                sync_hud_windows(&forward_handle, true).await;
-                            } else if hide_cursor {
-                                sync_hud_windows(&forward_handle, false).await;
+                            // Refresh layout once per task. Never block cursor updates
+                            // or emergency-stop delivery on monitor enumeration.
+                            if matches!(&envelope.event, CompanionEvent::TaskCreated { .. }) {
+                                ensure_hud_windows(&forward_handle).await;
                             }
                             let _ = forward_handle.emit("opendive://event", &envelope);
                             if let Some(guide) = guide {
@@ -1670,6 +1738,9 @@ pub fn run() {
             revoke_all_grants,
             pending_confirmations,
             respond_confirmation,
+            allows_chat_fallback,
+            preview_command,
+            needs_desktop_focus,
             start_live,
             cancel_live,
             start_guide,
@@ -1735,6 +1806,8 @@ mod tests {
     fn cursor(active: bool) -> CompanionEvent {
         CompanionEvent::AgentCursor {
             active,
+            task_id: None,
+            pacing_ms: 0,
             kind: "click".into(),
             label: "Click".into(),
             x: Some(10),

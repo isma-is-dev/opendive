@@ -125,31 +125,22 @@ What you should see:
   action kind, caption, coordinates and target. The HUD glides the cursor to
   the action, shows a ripple on clicks/arrivals, draws a dashed trail for drags,
   shows an action caption (`OpenDive  move  Move pointer to (780,420)  Live`)
-  and appends ✓/✗ when the action result arrives. Actions without coordinates
-  (typing, observing, opening apps) keep the cursor on the last active monitor
-  or the primary monitor.
+  and appends ✓/✗ when the action result arrives. After focus changes the HUD requests updated
+  bounds from the OS. With no target it shows the caption alone. The final
+  destination remains visible briefly after completion. This is a per-action
+  indication and does not continuously track the mouse.
 - **Screen analysis:** the planner always receives active window metadata, the
   UI Automation tree summary and the open-window list. `ocr_screen` uses
   Tesseract if installed, otherwise the built-in Windows OCR
   (`Windows.Media.Ocr`). Verified on this machine: "lee lo que aparece en
   pantalla" extracted >1000 characters in ~110 ms; a planner run read the
   Notepad text `MANZANA 42` correctly.
-- **Floating question + spoken answer:** when the planner calls `ask_user`, a
-  question bubble appears next to the cursor with the microphone icon, a short
-  question, a status line and the hint *"Answer out loud — listening for 6 s
-  (short phrase)"*. Hex opens a local dictation capture; partials update the
-  bubble when Hex streams them; after 6 seconds (or sooner when partials go
-  quiet) the capture finishes, the bubble shows `You: <transcript>` for a
-  moment and the transcript is sent back to the same task so the model can
-  continue. A typed answer is also accepted through the
-  `answer_live_question` command (useful without a microphone or for
-  accessibility/testing).
-- **Honesty on stale observations:** before a modifying action the planner
-  re-observes. If the active window / accessibility text / window list is
-  semantically unchanged (only a caret, cursor or clock animation moved), it
-  binds the action to the fresh observation and retries once on a pixel-only
-  mismatch; if the semantic state changed, the action is rejected as stale and
-  the model has to re-plan.
+- **Floating questions.** Use the overlay reply field or the active hands-free
+  recognizer. Standalone Hex capture listens for up to ten seconds. Typed
+  replies remain possible for up to one minute, including without Hex.
+- **Screen changes.** Semantic actions can refresh a stale token if the window
+  and accessibility context match. In `/vision`, actions that require fresh
+  context stay bound to the exact pixels shown to the model.
 
 ## 4. Composer microphone with Hex
 
@@ -164,18 +155,22 @@ microphone is also shown in Settings -> Voice with its live status
 ## 5. Keyboard shortcuts
 
 - `Enter` send message (composer and overlay), `Shift+Enter` new line.
-- `Alt+Space` toggle overlay.
+- `Alt+Space` toggle overlay. In the overlay, `Ctrl+M` toggles Hex dictation
+  and `Ctrl+Enter` sends a Live task after hiding the overlay. During
+  dictation, finish recording before sending.
 - `Ctrl+K` search chats, `Ctrl+N` new chat.
 - `Ctrl+Shift+E` Stop, `Ctrl+Shift+L` Live view, `Ctrl+Shift+V` toggle
   continuous always-listening voice, `Ctrl+Shift+M` enter minimal Companion orb mode.
 - **Esc twice within one second** (main or overlay window focused) triggers
   Stop and cancels Live/Guide/voice/dictation. A single Esc keeps its normal
-  behaviour (close modal, leave a view, hide overlay).
+  behaviour (close modal, finish dictation, stop the overlay task or hide an idle overlay).
 - Privacy: Windows accessibility tree reads never return password/secure field
   values; error messages are scrubbed of API keys/tokens (including echoed
   Authorization headers, query keys and JWTs).
 
-## 6. Verified in this milestone (Windows 11)
+## 6. Earlier Windows 11 verification
+
+The following results predate the current launcher, voice and visual changes.
 
 - Full Rust workspace tests pass (`cargo test --workspace`), including new
   tests for OpenCode V2 model binding + denied tools, JSON tool bridging,
@@ -271,14 +266,10 @@ mock V2 runtime test; a live model prompt in Code Mode remains quota-limited.
   integrado de Windows. Probado en real: «lee lo que aparece en pantalla»
   extrajo más de 1000 caracteres en ~110 ms y un plan leyo «MANZANA 42» de
   Notepad.
-- **Pregunta flotante + respuesta por voz:** cuando el planificador llama a
-  `ask_user` aparece una burbuja junto al cursor con la pregunta corta, el
-  icono de micrófono y el aviso «Answer out loud — listening for 6 s (short
-  phrase)». OpenDive abre una captura local de Hex, muestra parciales si Hex
-  los envía, termina a los 6 segundos (o antes si hay silencio tras parciales)
-  y muestra «You: <texto>»; la respuesta vuelve a la misma tarea para que el
-  modelo continúe. También se puede responder escribiendo mediante
-  `answer_live_question`.
+- **Preguntas del agente.** Abre el panel y escribe en el campo de respuesta.
+  Con la escucha continua activada puedes responder en voz alta. Si usas Hex
+  por separado, la grabación dura hasta diez segundos. La pregunta admite
+  respuestas escritas durante un minuto, incluso sin micrófono.
 - **Micrófono del compositor con Hex:** pulsa el micrófono en el chat o en el
   overlay; si Hex está instalado pero cerrado, OpenDive lo arranca, escribe
   parciales en el compositor e inserta la transcripción final al volver a
@@ -289,5 +280,5 @@ mock V2 runtime test; a live model prompt in Code Mode remains quota-limited.
 - **Límites honestos:** la cuota gratuita de OpenCode se agotó durante las
   pruebas largas con modelo; el micrófono del entorno captó voz de fondo en las
   pruebas; Hex no emite parciales siempre y no tiene detección de fin de turno
-  (por eso la ventana fija de 6 s); el multimonitor está implementado pero solo
+  en la versión que se probó. El multimonitor está implementado pero solo
   se probó con una pantalla de 1920x1080.

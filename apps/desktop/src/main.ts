@@ -1,12 +1,15 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { nearBottom, streamPainter } from "./streamPaint";
 import "./styles.css";
+import pointerUrl from "./agent-pointer.svg";
 import { api, isTauri, onEvent } from "./bridge";
 import { escapeHtml, renderMarkdown } from "./markdown";
 import { getLang, riskLabel, setLang, stateLabel, t } from "./i18n";
 import {
   ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
-  clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
+  captionPosition, clampQuestionPosition, cursorTransforms, deriveStatus, initialStatusTracker, isDoubleEscape,
   isOnMonitor, isSendEnter, mergeDictation, reduceStatusEvent,
-  monitorCssSize, normalizeHudKind, normalizeMicLevel, questionStatusFromDictation, resolveQuestionAnchor,
+  monitorCssSize, normalizeMicLevel, questionStatusFromDictation, resolveQuestionAnchor,
   resultMatchesAction, shouldHandleCursorEvent, toLocalPoint,
 } from "./liveHudCore";
 import type { HudAnnotation } from "./liveHudCore";
@@ -41,6 +44,7 @@ const $ = <E extends Element = HTMLElement>(sel: string, root: ParentNode = docu
 
 // Minimal line icons (16px, 1.75 stroke) used across the interface.
 const ICONS: Record<string, string> = {
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   live: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/>',
   guide: '<path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="5"/>',
@@ -76,7 +80,7 @@ function brandMarkSvg(cls = "brand-mark"): HTMLElement {
 function cursorMarkSvg(cls = "brand-mark cursor-mark"): HTMLElement {
   const span = document.createElement("span");
   span.className = cls;
-  span.innerHTML = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" aria-hidden="true"><path d="M5.1 2.8 19.4 10.9c.8.4.6 1.6-.3 1.8l-5.7 1.4-2.1 5.4c-.4.9-1.7.9-2.1 0L3.8 4.6c-.3-1 .5-2.2 1.3-1.8z" fill="currentColor" stroke="#0a0a0a" stroke-width="1.2" stroke-linejoin="round"/><path d="M6.6 5.1 15.9 10.4l-4.2 1c-.3.1-.5.2-.6.5l-1 4.1L6.6 5.1z" fill="rgba(255,255,255,0.32)"/></svg>`;
+  span.append(h("img", { src: pointerUrl, alt: "", draggable: "false" }));
   return span;
 }
 
@@ -148,6 +152,9 @@ const state = {
     streaming: null as StreamDeltaState | null,
   },
 };
+
+const paintChat = streamPainter(() => state.streaming, ".messages", "data-msg-id", ".msg-body");
+const paintOverlay = streamPainter(() => state.overlay.streaming, "#overlay-messages", "data-overlay-id", ".markdown");
 
 function applyAppearance(): void {
   const exec = state.snapshot?.settings.execution;
@@ -352,7 +359,19 @@ function closeModal(): void {
   if (target && document.contains(target)) target.focus();
 }
 
-function openConfirmation(request: T.ConfirmationRequest): void {
+function isVisualRequest(text: string): boolean {
+  return /^\/vision(?:\s|$)/i.test(text.trimStart());
+}
+
+async function releaseOverlayFocus(): Promise<void> {
+  await getCurrentWindow().hide();
+  for (let i = 0; i < 20 && document.hasFocus(); i++) {
+    await new Promise(resolve => setTimeout(resolve, 16));
+  }
+  if (document.hasFocus()) throw new Error(t("overlayFocusError"));
+}
+
+function openConfirmation(request: T.ConfirmationRequest, returnFocus = false): void {
   if (state.confirmation && state.confirmation.id !== request.id) {
     // Queue handled by runtime; show the newest only when nothing else is open.
   }
@@ -373,9 +392,11 @@ function openConfirmation(request: T.ConfirmationRequest): void {
     closeModal();
     state.confirmation = null;
     try {
+      if (approved && returnFocus) await releaseOverlayFocus();
       await api.respondConfirmation(request.id, approved, scope);
       if (approved) toast("Permission granted", "ok");
     } catch (err) {
+      if (returnFocus) await getCurrentWindow().show().catch(() => {});
       toast(errorMessage(err), "error");
     }
     void refreshConfirmations();
@@ -517,7 +538,8 @@ function updateVoiceButtons(): void {
   document.querySelectorAll<HTMLButtonElement>(".voice-toggle").forEach((btn) => {
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-pressed", String(active));
-    btn.title = label;
+    btn.title = label + " (Ctrl+Shift+V)";
+    btn.setAttribute("aria-keyshortcuts", "Control+Shift+V");
     btn.setAttribute("aria-label", label);
   });
 }
@@ -528,17 +550,28 @@ function makeVoiceToggleButton(): HTMLButtonElement {
     onclick: () => void toggleContinuousVoice(),
   }, icon("listen")) as HTMLButtonElement;
 }
+let togglingVoice = false;
 async function toggleContinuousVoice(): Promise<void> {
+  if (togglingVoice || (state.dictation.active && !continuousVoiceActive())) return;
+  togglingVoice = true;
+  try {
+    await changeContinuousVoice();
+  } finally {
+    togglingVoice = false;
+  }
+}
+async function changeContinuousVoice(): Promise<void> {
   if (continuousVoiceActive()) {
-    try { await api.voiceStop(); } catch (err) { toast(errorMessage(err), "error"); }
+    try { await api.voiceStop(); } catch (err) { toast(errorMessage(err), "error"); return; }
     if (state.snapshot) { state.snapshot.voice.listening = false; state.snapshot.voice.state = "idle"; }
     updateVoiceStrip();
     updateVoiceButtons();
     return;
   }
   try {
-    const language = state.snapshot?.settings.voice.language || (getLang() === "es" ? "es-ES" : "en-US");
-    await api.voiceStart({ mode: "hands_free", language });
+    // The overlay can outlive a settings change in the main window.
+    // Let the runtime read the latest language without persisting an override.
+    await api.voiceStart({ mode: "hands_free" });
     if (state.snapshot) { state.snapshot.voice.listening = true; state.snapshot.voice.state = "listening"; }
     await refreshSnapshot();
     updateVoiceStrip();
@@ -582,10 +615,7 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
         state.streaming.text += ev.delta;
         const msg = state.snapshot?.session?.messages.find((m) => m.id === ev.messageId);
         if (msg) msg.content = state.streaming.text;
-        const node = document.querySelector(`[data-msg-id="${ev.messageId}"] .msg-body`);
-        if (node) node.textContent = state.streaming.text;
-        const box = $(".messages");
-        if (box) box.scrollTop = box.scrollHeight;
+        paintChat();
       }
       break;
     }
@@ -645,6 +675,13 @@ async function handleEvent(envelope: T.CompanionEventEnvelope): Promise<void> {
       pushLiveLog({ id: `state-${Date.now()}`, kind: "state", text: `${stateLabel(ev.state)} — ${ev.detail}`, time: Date.now() });
       if (state.view === "live") renderView();
       if (state.view === "chat") state.composerCtl?.update();
+      break;
+    }
+    case "task_progress": {
+      const task = state.tasks[ev.taskId];
+      if (task) task.steps = ev.step;
+      pushLiveLog({ id: `step-${ev.taskId}-${ev.step}`, kind: "state", text: ev.note, time: Date.now() });
+      if (state.view === "live") renderView();
       break;
     }
     case "task_action_proposed": {
@@ -878,7 +915,8 @@ function renderTopbar(): void {
       class: "btn btn-sm", title: t("overlayHint"), "aria-label": t("overlayHint"), onclick: async () => { try { await api.toggleOverlay(); } catch (err) { toast(errorMessage(err), "error"); } },
     }, icon("window", "icon icon-sm"), h("span", {}, "Overlay")),
     h("button", {
-      class: "btn btn-danger btn-sm", title: t("emergency"),
+      class: "btn btn-danger btn-sm",
+      title: snap?.globalStopKey ? t("stopKeyActive", { key: snap.globalStopKey }) : t("emergency"),
       onclick: async () => { try { await api.emergencyStop(); } catch (err) { toast(errorMessage(err), "error"); } },
     }, icon("stop", "icon icon-sm"), h("span", {}, t("emergency"))),
   );
@@ -888,11 +926,18 @@ function renderBanner(): void {
   const root = $("#banner-root");
   if (!root || !state.snapshot) return;
   root.replaceChildren();
+  if (state.snapshot.hotkeyError) {
+    const key = state.snapshot.activeHotkey;
+    root.append(h("div", { class: "row shortcut-warning", role: "status" },
+      h("span", { class: "spacer" }, key ? t("shortcutFallback", { key }) : t("shortcutMissing")),
+      h("button", { class: "btn btn-sm", onclick: () => { state.settingsTab = "general"; switchView("settings"); } }, t("settings")),
+    ));
+  }
   if (state.snapshot.emergencyActive) {
     root.append(h("div", { class: "emergency-banner", role: "alert" },
       h("strong", {}, "● " + t("emergencyActive")),
       h("span", { class: "spacer" }),
-      h("button", { class: "btn btn-sm", onclick: async () => { try { await api.clearEmergency(); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("resume")),
+      h("button", { class: "btn btn-sm", onclick: async () => { try { await api.clearEmergency(); await refreshSnapshot(); } catch (err) { toast(errorMessage(err), "error"); } } }, t("unlockActions")),
     ));
   }
 }
@@ -1152,8 +1197,9 @@ function renderChatView(): HTMLElement {
     ));
   }
   async function onSendClick(): Promise<void> {
-    if (taskRunningHere()) {
-      try { await api.cancelLive(); } catch (err) { toast(errorMessage(err), "error"); }
+    const running = activeTaskForSession();
+    if (running) {
+      try { await api.cancelLive(running.id); } catch (err) { toast(errorMessage(err), "error"); }
       return;
     }
     if (streamingHere()) {
@@ -1177,11 +1223,17 @@ function renderChatView(): HTMLElement {
       // (deterministic intents or the tool-calling planner) so it can both
       // answer and act; if no tool-capable model is available, fall back to
       // plain streaming chat instead of refusing.
+      if (isVisualRequest(text) && attachments.length) throw new Error(t("visionAttachments"));
       if (!attachments.length) {
+        let started: T.LiveStartResult | undefined;
         try {
-          const started = await api.startLive(text, snap.session?.id ?? null);
+          started = await api.startLive(text, snap.session?.id ?? null);
+        } catch (liveErr) {
+          if (isVisualRequest(text) || !await api.allowsChatFallback(text)) throw liveErr;
+        }
+        if (started) {
           state.liveSessionId = started.task.sessionId;
-          state.tasks[started.task.id] = started.task;
+          state.tasks[started.task.id] ??= started.task;
           state.liveLog = [];
           state.livePreview = null;
           if (state.dictation.active) { void api.dictationCancel().catch(() => {}); resetDictation(); }
@@ -1193,8 +1245,6 @@ function renderChatView(): HTMLElement {
           await refreshSessions();
           state.composerCtl?.update();
           return;
-        } catch (liveErr) {
-          console.warn("Desktop agent unavailable, falling back to chat:", liveErr);
         }
       }
       const response = await api.sendChat({
@@ -1242,12 +1292,27 @@ function autoGrow(textarea: HTMLTextAreaElement): void {
   textarea.style.height = Math.min(190, textarea.scrollHeight) + "px";
 }
 
+// Cache only sanitized markup and only for the lifetime of a message.
+// Streaming text always uses textContent and never enters this cache.
+const formattedReplies = new WeakMap<T.ChatMessage, { source: string; html: string }>();
+function formattedReply(message: T.ChatMessage): string {
+  const source = message.content || "";
+  const previous = formattedReplies.get(message);
+  if (previous?.source === source) return previous.html;
+  const html = renderMarkdown(source);
+  formattedReplies.set(message, { source, html });
+  return html;
+}
+
 async function renderMessages(): Promise<void> {
   const inner = $("#messages-inner");
   if (!inner) return;
   const snap = state.snapshot;
   if (!snap) return;
   const session = snap.session;
+  const box = inner.parentElement;
+  const follow = !box || inner.dataset.session !== session?.id || nearBottom(box);
+  inner.dataset.session = session?.id ?? "";
   inner.replaceChildren();
   if (!session || session.messages.length === 0) {
     const hints: [string, string][] = getLang() === "es"
@@ -1257,6 +1322,8 @@ async function renderMessages(): Promise<void> {
       brandMarkSvg("welcome-mark"),
       h("h1", {}, t("emptyChatTitle")),
       h("p", {}, t("emptyChatBody")),
+      h("button", { class: "launch-overlay", type: "button", onclick: () => void api.toggleOverlay().catch(err => toast(errorMessage(err), "error")) },
+        icon("window"), t("tryOverlay"), snap.activeHotkey ? h("kbd", {}, snap.activeHotkey) : null),
       h("div", { class: "hints" }, ...hints.map(([iconName, text]) => h("button", {
         class: "hint-card", type: "button",
         onclick: () => { state.composerCtl?.set(text); state.composerCtl?.focus(); state.composerCtl?.update(); },
@@ -1270,7 +1337,7 @@ async function renderMessages(): Promise<void> {
     const body = h("div", { class: "msg-body" });
     if (msg.role === "assistant") {
       if (isStreaming) body.textContent = msg.content || "";
-      else body.innerHTML = renderMarkdown(msg.content || "");
+      else body.innerHTML = formattedReply(msg);
       body.classList.add("markdown");
     } else {
       body.textContent = msg.content;
@@ -1287,8 +1354,7 @@ async function renderMessages(): Promise<void> {
     );
     inner.append(el);
   }
-  const box = $(".messages");
-  if (box) box.scrollTop = box.scrollHeight;
+  if (box && follow) box.scrollTop = box.scrollHeight;
 }
 
 // ---------------------------------------------------------------------------
@@ -1693,7 +1759,7 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
     const ok = await saveExecution({
       profile: profileSel.value as T.ExecutionSettings["profile"],
       defaultModel: defaultModelSel.value || "",
-      hotkey: hotkey.value.trim(),
+      ...(hotkey.value.trim() === exec.hotkey ? {} : { hotkey: hotkey.value.trim() }),
     });
     if (ok) renderView();
   } }, t("save"));
@@ -1703,8 +1769,12 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
       h("div", { class: "form-grid" },
         field(t("profile"), profileSel),
         field(t("defaultModel"), defaultModelSel),
-        field(t("hotkey"), hotkey, t("hotkeyHint")),
+        field(t("hotkey"), hotkey, state.snapshot?.activeHotkey ? t("shortcutActive", { key: state.snapshot.activeHotkey }) : t("hotkeyHint")),
       ),
+      state.snapshot?.platform.platform.toLowerCase().startsWith("win")
+        ? h("p", { class: "hint muted" }, state.snapshot.globalStopKey
+          ? t("stopKeyActive", { key: state.snapshot.globalStopKey }) : t("stopKeyBusy"))
+        : null,
       checkboxRow(t("ephemeralDefault"), exec.ephemeralByDefault, (v) => void saveExecution({ ephemeralByDefault: v }), t("ephemeralHint")),
       checkboxRow(t("memory"), exec.memoryEnabled, (v) => void saveExecution({ memoryEnabled: v }), t("memoryHint")),
       checkboxRow(t("autostart"), exec.autostart, (v) => void saveExecution({ autostart: v })),
@@ -2111,14 +2181,17 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
   const micSel = h("select", { class: "select" }) as HTMLSelectElement;
   micSel.append(h("option", { value: "" }, t("defaultMic")));
   for (const d of state.devices?.inputs ?? []) micSel.append(h("option", { value: d.name, selected: d.name === voice.microphone }, d.name + (d.isDefault ? " (default)" : "")));
-  const speakChk = h("input", { type: "checkbox", checked: voice.speakResponses }) as HTMLInputElement;
-  const wakeChk = h("input", { type: "checkbox", checked: voice.wakeWordEnabled }) as HTMLInputElement;
+  let speakResponses = voice.speakResponses;
+  const pause = selectOf([
+    ["600", t("pauseQuick")], ["1100", t("pauseNormal")], ["1800", t("pauseLong")],
+  ], String(voice.endSilenceMs ?? 1100), () => undefined);
+  let wakeWordEnabled = voice.wakeWordEnabled;
   const save = h("button", { class: "btn btn-primary", onclick: async () => {
     const ok = await saveVoice({
       mode: modeSel.value as T.VoiceSettings["mode"], language: langInput.value.trim() || "en-US",
       asrEngine: asrEngine.value, asrBaseUrl: asrUrl.value.trim(), asrModel: asrModel.value.trim(),
       ttsEngine: ttsEngine.value, ttsBaseUrl: ttsUrl.value.trim(), ttsModel: ttsModel.value.trim(), ttsVoice: ttsVoice.value.trim(),
-      speechRate: Number(rate.value), microphone: micSel.value, speakResponses: speakChk.checked, wakeWordEnabled: wakeChk.checked,
+      endSilenceMs: Number(pause.value), speechRate: Number(rate.value), microphone: micSel.value, speakResponses, wakeWordEnabled,
     });
     if (ok) renderView();
   } }, t("save"));
@@ -2149,6 +2222,7 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
         field(t("mode") || "Mode", modeSel),
         field(t("languageVoice"), langInput),
         field(t("microphone"), micSel),
+        field(t("pauseLabel"), pause, t("pauseHint")),
       ),
       h("hr", { class: "divider" }),
       h("div", { class: "eyebrow" }, t("asrEngine")),
@@ -2166,8 +2240,8 @@ function settingsVoice(voice: T.VoiceSettings): HTMLElement[] {
         field(t("ttsVoice"), ttsVoice),
       ),
       field(t("speechRate"), h("div", { class: "scale-row" }, rate, rateOut)),
-      checkboxRow(t("speakResponses"), speakChk.checked, () => undefined),
-      checkboxRow("Wake word (\"hey opendive\")", wakeChk.checked, () => undefined),
+      checkboxRow(t("speakResponses"), speakResponses, value => { speakResponses = value; }),
+      checkboxRow(t("wakePhrase"), wakeWordEnabled, value => { wakeWordEnabled = value; }, t("wakeHint")),
       h("div", { class: "hint muted" }, t("voiceNote")),
       h("div", { class: "row" }, save),
     ),
@@ -2265,6 +2339,9 @@ function settingsAccessibility(exec: T.ExecutionSettings): HTMLElement[] {
       h("div", { class: "form-grid" },
         field(t("theme"), themeSel),
         field(t("language"), langSel),
+        field(t("cursorSpeed"), selectOf([
+          ["fast", t("cursorFast")], ["balanced", t("cursorBalanced")], ["deliberate", t("cursorDeliberate")],
+        ], exec.cursorSpeed ?? "balanced", (v) => void saveExecution({ cursorSpeed: v as T.ExecutionSettings["cursorSpeed"] }))),
         field(t("textScale"), h("div", { class: "scale-row" }, scale, scaleOut)),
       ),
       h("label", { class: "checkbox-row" }, motion, t("reduceMotion")),
@@ -2324,7 +2401,21 @@ async function initOverlay(): Promise<void> {
   state.snapshot = snap;
   state.models = snap.models;
   applyAppearance();
-  const messages = h("div", { class: "overlay-messages", id: "overlay-messages" });
+  const timings = new WeakMap<T.ChatMessage, string>();
+  let startedAt = 0;
+  let route = "";
+  let starting = false;
+  let sentInBackground = false;
+  let visualTask = false;
+  let stepNote = "";
+  let hexChecked = false;
+  let running: T.TaskInfo | null = null;
+  let cancelling = false;
+  // Tauri may publish the first token or even finish a local task before
+  // invoke resolves with the IDs. Only replay events for our own response.
+  let early: T.CompanionEventEnvelope[] = [];
+  const activity = h("div", { class: "overlay-activity hidden", role: "status", "aria-live": "polite" });
+  const messages: HTMLElement = h("div", { class: "overlay-messages", id: "overlay-messages", role: "log", tabindex: "0" });
   const textarea = h("textarea", { class: "textarea", rows: "1", placeholder: t("composerPlaceholder"), "aria-label": t("composerPlaceholder") }) as HTMLTextAreaElement;
   const modelSel = h("select", { class: "select composer-model", "aria-label": t("model") }) as HTMLSelectElement;
   modelOptions(modelSel, snap.settings.execution.defaultModel || preferredModelRef());
@@ -2337,6 +2428,97 @@ async function initOverlay(): Promise<void> {
   const listenBtn = makeVoiceToggleButton();
   const dictationEl = h("span", { class: "dictation-status hidden", "aria-live": "polite" });
   const strip = h("div", { class: "voice-strip hidden", id: "voice-strip", style: "margin:6px 8px 0" });
+  const visionHint = h("span", {}, t("overlayKeys"));
+  const previewHint = h("span", { class: "command-preview hidden", role: "status", "aria-live": "polite" });
+  let previewTimer: number | undefined;
+  let previewDraft = "";
+  let previewRevision = 0;
+  function previewDraftCommand(text: string): void {
+    if (text === previewDraft) return;
+    previewDraft = text;
+    const revision = ++previewRevision;
+    window.clearTimeout(previewTimer);
+    previewHint.classList.add("hidden");
+    previewHint.replaceChildren();
+    visionHint.hidden = false;
+    if (!text || text.length > 2048) return;
+    previewTimer = window.setTimeout(async () => {
+      const plan = await api.previewCommand(text).catch(() => null);
+      if (!plan || revision !== previewRevision || textarea.value.trim() !== text) return;
+      if (plan.kind === "search") {
+        previewHint.textContent = snap.settings.execution.profile === "offline"
+          ? t("previewOffline") : t("previewSearch", { engine: plan.engine });
+      } else {
+        previewHint.append(h("span", {}, t(plan.browser ? "previewBrowser" : "previewActive")));
+        plan.chords.forEach((keys, index) => {
+          if (index) previewHint.append(h("span", { "aria-hidden": "true" }, "→"));
+          previewHint.append(h("kbd", {}, keys.join(" + ").toUpperCase()));
+        });
+      }
+      visionHint.hidden = true;
+      previewHint.classList.remove("hidden");
+    }, 140);
+  }
+  const visionBtn = h("button", {
+    class: "vision-toggle", type: "button", title: t("visionHint"), "aria-label": t("visionHint"),
+    onclick: () => {
+      textarea.value = isVisualRequest(textarea.value)
+        ? textarea.value.trimStart().slice("/vision".length).trimStart()
+        : "/vision " + textarea.value;
+      textarea.focus();
+      updateOverlayChrome();
+    },
+  }, "/vision") as HTMLButtonElement;
+  // Keep the user's draft independent from a clarification. Sending a
+  // clarification must never submit a new objective or approve an action.
+  let questionId: string | null = null;
+  let questionRevision = 0;
+  const questionText = h("label", { for: "live-answer" });
+  const answer = h("input", {
+    id: "live-answer", type: "text", class: "input", autocomplete: "off",
+    placeholder: t("questionType"), maxlength: "1000",
+  }) as HTMLInputElement;
+  const answerBtn = h("button", { class: "btn btn-primary", type: "submit" }, t("questionReply")) as HTMLButtonElement;
+  const answerForm = h("form", { class: "live-answer hidden" },
+    questionText, h("div", { class: "row" }, answer, answerBtn));
+  function displayQuestion(ev: Record<string, unknown>): void {
+    const id = String(ev.questionId ?? "");
+    if (!id || (!ev.active && questionId !== id)) return;
+    questionRevision++;
+    if (ev.active && id === questionId) return;
+    questionId = ev.active ? id : null;
+    answer.value = "";
+    answerBtn.disabled = false;
+    questionText.textContent = questionId ? String(ev.question ?? "") : "";
+    answerForm.classList.toggle("hidden", !questionId);
+    shell.querySelector(".overlay-composer")?.classList.toggle("hidden", Boolean(questionId));
+    if (document.hasFocus() && !state.confirmation) (questionId ? answer : textarea).focus();
+  }
+  answerForm.addEventListener("submit", async (ev: SubmitEvent) => {
+    ev.preventDefault();
+    const id = questionId;
+    const value = answer.value.trim();
+    if (!id || !value || answerBtn.disabled || state.confirmation) return;
+    answerBtn.disabled = true;
+    try {
+      await releaseOverlayFocus();
+      if (id === questionId) await api.answerLiveQuestion(id, value);
+    } catch (err) {
+      if (questionId === id) {
+        answerBtn.disabled = false;
+        await reveal().catch(() => {});
+        toast(errorMessage(err), "error");
+      }
+    }
+  });
+  const stopBanner = h("div", { class: "emergency-banner hidden", role: "alert" },
+    h("span", { class: "spacer" }, t("emergencyActive")),
+    h("button", {
+      type: "button", class: "btn btn-sm", onclick: async () => {
+        try { await api.clearEmergency(); } catch (err) { toast(errorMessage(err), "error"); }
+      },
+    }, t("unlockActions")),
+  );
   const shell = h("div", { class: "overlay-shell" },
     h("div", { class: "overlay-bar", "data-tauri-drag-region": "" },
       cursorMarkSvg("brand-mark cursor-mark"),
@@ -2345,17 +2527,30 @@ async function initOverlay(): Promise<void> {
       newBtn, pinBtn, expandBtn, closeBtn,
     ),
     strip,
+    stopBanner,
     messages,
+    activity,
+    answerForm,
     h("div", { class: "overlay-composer" },
       textarea,
       h("div", { class: "row" },
         micBtn, listenBtn, modelSel, dictationEl,
         h("span", { class: "spacer" }),
         sendBtn),
-      h("div", { class: "overlay-hint" }, h("span", {}, t("enterHint")), h("span", {}, snap.settings.execution.profile)),
+      h("div", { class: "overlay-hint" }, visionHint, previewHint, visionBtn),
     ),
   );
-  $("#app")!.replaceChildren(shell);
+  $("#app")!.replaceChildren(shell, h("div", { id: "toast-stack", class: "toast-stack", "aria-live": "polite" }));
+  micBtn.setAttribute("aria-keyshortcuts", "Control+M");
+  textarea.setAttribute("aria-keyshortcuts", "Control+Enter");
+  const reveal = async () => {
+    const win = getCurrentWindow();
+    await win.show();
+    await win.setFocus();
+  };
+  window.addEventListener("focus", () => {
+    if (!state.confirmation) (questionId ? answer : textarea).focus();
+  });
   updateVoiceStrip();
   renderOverlayMessages();
 
@@ -2378,13 +2573,36 @@ async function initOverlay(): Promise<void> {
       dictationEl.className = "dictation-status hidden";
       dictationEl.replaceChildren();
     }
-    const streaming = Boolean(state.overlay.streaming);
-    sendBtn.classList.toggle("stop", streaming);
-    sendBtn.replaceChildren(icon(streaming ? "stop" : "send"));
-    const label = streaming ? t("stopTitle") : t("send");
-    sendBtn.title = label;
-    sendBtn.setAttribute("aria-label", label);
-    sendBtn.disabled = !streaming && !textarea.value.trim();
+    const stopping = Boolean(state.overlay.streaming || running);
+    const blocked = Boolean(state.snapshot?.emergencyActive);
+    stopBanner.classList.toggle("hidden", !blocked);
+    const busy = starting || stopping || cancelling || blocked;
+    listenBtn.disabled = blocked;
+    const label = running ? t("stop") : stopping ? t("stopTitle") : t("send");
+    if (sendBtn.title !== label || !sendBtn.firstChild) {
+      sendBtn.classList.toggle("stop", stopping);
+      sendBtn.replaceChildren(icon(stopping ? "stop" : "send"));
+      sendBtn.title = label;
+      sendBtn.setAttribute("aria-label", label);
+    }
+    sendBtn.disabled = blocked || cancelling || starting || (!stopping && (!textarea.value.trim() || d.active));
+    newBtn.disabled = busy || d.active;
+    micBtn.disabled = busy || d.busy;
+    micBtn.title = micLabel + " (Ctrl+M)";
+    const visual = isVisualRequest(textarea.value);
+    modelSel.hidden = d.active || visual;
+    visionBtn.disabled = busy || d.active;
+    visionBtn.setAttribute("aria-pressed", String(visual));
+    const windowsTyping = hexChecked && snap.platform.platform.toLowerCase().startsWith("win")
+      && !snap.hex.installed && !snap.hex.available;
+    previewDraftCommand(busy || d.active || visual || questionId ? "" : textarea.value.trim());
+    visionHint.textContent = t(visual ? "visionHint" : windowsTyping ? "windowsVoiceKeys" : "overlayKeys");
+    const status = cancelling ? t("stoppingTask") : starting ? t("startingTask") : running ? route + " · " + (stepNote || stateLabel(running.state)) : "";
+    activity.classList.toggle("hidden", !status);
+    if (activity.textContent !== status) activity.textContent = status;
+    for (const btn of messages.querySelectorAll<HTMLButtonElement>(".quick-action, .shortcut-sample")) {
+      btn.disabled = busy || d.active || !!textarea.value.trim();
+    }
     autoGrow(textarea);
   }
   state.composerCtl = {
@@ -2393,51 +2611,130 @@ async function initOverlay(): Promise<void> {
     focus: () => textarea.focus(),
     update: updateOverlayChrome,
   };
-  sendBtn.onclick = () => {
-    if (state.overlay.streaming && state.overlay.sessionId) {
-      void api.cancelGeneration(state.overlay.sessionId).catch((err) => toast(errorMessage(err), "error"));
-    } else {
-      void submit();
+  sendBtn.onclick = async () => {
+    if (starting || cancelling) return;
+    const task = running;
+    const generation = state.overlay.streaming;
+    if (!task && !generation) return submit();
+    cancelling = true;
+    updateOverlayChrome();
+    try {
+      if (task) await api.cancelLive(task.id);
+      else if (generation) await api.cancelGeneration(generation.sessionId);
+    } catch (err) {
+      toast(errorMessage(err), "error");
+    } finally {
+      cancelling = false;
+      updateOverlayChrome();
     }
   };
-  textarea.addEventListener("input", () => updateOverlayChrome());
-  let overlayLiveTaskId: string | null = null;
-  async function submit(): Promise<void> {
-    const text = textarea.value.trim();
-    if (!text) return;
-    sendBtn.disabled = true;
+  textarea.addEventListener("input", updateOverlayChrome);
+
+  async function submit(command?: string, background = false): Promise<void> {
+    const text = command ?? textarea.value.trim();
+    if (!text || state.snapshot?.emergencyActive || questionId || starting || running || cancelling || state.overlay.streaming || state.dictation.active || state.confirmation) return;
+    starting = true;
+    early = [];
+    const draft = textarea.value;
+    startedAt = performance.now();
+    stepNote = "";
+    sentInBackground = background;
+    updateOverlayChrome();
     try {
-      try {
-        const started = await api.startLive(text, state.overlay.sessionId);
-        overlayLiveTaskId = started.task.id;
-        state.overlay.sessionId = started.task.sessionId;
-        state.overlay.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
-        textarea.value = "";
-        renderOverlayMessages();
-        return;
-      } catch (liveErr) {
-        console.warn("Desktop agent unavailable, falling back to chat:", liveErr);
+      visualTask = isVisualRequest(text);
+      if (!background && (visualTask || await api.needsDesktopFocus(text))) {
+        background = true;
+        sentInBackground = true;
       }
-      const res = await api.sendChat({ sessionId: state.overlay.sessionId, content: text, model: modelSel.value || null, ephemeral: false });
-      state.overlay.sessionId = res.sessionId;
+      if (background) {
+        await releaseOverlayFocus();
+      }
+      try {
+        const started = await api.startLive(text, state.overlay.sessionId, command !== undefined);
+        route = started.direct ? t("localCommand") : t("live");
+        running = started.task;
+        state.overlay.sessionId = started.task.sessionId;
+      } catch (err) {
+        // Explicit local shortcuts must never turn into provider requests.
+        if (command || background || visualTask || !await api.allowsChatFallback(text)) throw err;
+        const response = await api.sendChat({
+          sessionId: state.overlay.sessionId, content: text, model: modelSel.value || null,
+          ephemeral: snap.settings.execution.ephemeralByDefault,
+        });
+        state.overlay.sessionId = response.sessionId;
+      }
       state.overlay.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
-      textarea.value = "";
-      renderOverlayMessages();
-    } catch (err) { toast(errorMessage(err), "error"); }
-    finally { updateOverlayChrome(); textarea.focus(); }
+      if (!command && textarea.value === draft) textarea.value = "";
+      renderOverlayMessages(true);
+      starting = false;
+      for (const event of early) receive(event);
+    } catch (err) {
+      if (background) await reveal().catch(() => {});
+      sentInBackground = false;
+      toast(errorMessage(err), "error");
+    } finally {
+      early = [];
+      starting = false;
+      updateOverlayChrome();
+      if (!state.confirmation && !background) textarea.focus();
+    }
   }
   textarea.addEventListener("keydown", (ev) => {
     if (isSendEnter(ev.key, ev.shiftKey, ev.isComposing)) {
       ev.preventDefault();
-      if (!state.overlay.streaming) void submit();
+      if (ev.repeat || state.confirmation) return;
+      if (state.dictation.active) void toggleHexDictation();
+      else void submit(undefined, ev.ctrlKey);
     }
-    if (ev.key === "Escape") { void api.hideOverlay(); }
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (state.confirmation || ev.defaultPrevented || ev.isComposing) return;
+    if (questionId && ev.key !== "Escape") return;
+    if (ev.ctrlKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === "m") {
+      ev.preventDefault();
+      if (!ev.repeat && !micBtn.disabled) void toggleHexDictation();
+    }
+    if (ev.key === "Escape" && !ev.repeat) {
+      if (state.dictation.active) {
+        if (!state.dictation.busy) void toggleHexDictation();
+      } else if (running || state.overlay.streaming) {
+        sendBtn.click();
+      } else if (!starting) void api.hideOverlay();
+    }
   });
   updateOverlayChrome();
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !state.confirmation) void api.hideOverlay(); });
-  await onEvent((envelope) => {
+  await onEvent(receive);
+  const initialRevision = questionRevision;
+  void api.getLastAgentQuestion().then(q => {
+    if (q?.active && questionRevision === initialRevision) displayQuestion(q);
+  }).catch(() => {});
+  void api.hexStatus().then((status) => {
+    snap.hex = status;
+    hexChecked = true;
+    updateOverlayChrome();
+  }).catch(() => {});
+  function receive(envelope: T.CompanionEventEnvelope): void {
     const ev = envelope.event as any;
-    if (ev.type === "message_started" && ev.sessionId === state.overlay.sessionId) {
+    if (ev.type === "settings_changed") {
+      void api.snapshot().then(({ settings }) => {
+        snap.settings = settings;
+        applyAppearance();
+        previewDraftCommand("");
+        updateOverlayChrome();
+      }).catch(() => {});
+      return;
+    }
+    if (starting && ["task_state_changed", "task_progress", "task_finished", "message_started", "message_delta", "message_completed", "message_failed", "generation_cancelled"].includes(ev.type)) {
+      if (ev.sessionId && state.overlay.sessionId && ev.sessionId !== state.overlay.sessionId) return;
+      const previous = early[early.length - 1]?.event;
+      if (ev.type === "message_delta" && previous?.type === "message_delta" && previous.messageId === ev.messageId) {
+        previous.delta = String(previous.delta) + ev.delta;
+        return;
+      }
+      early.push(envelope);
+      return;
+    }
+    if (ev.type === "message_started" && !running && ev.sessionId === state.overlay.sessionId) {
       state.overlay.messages.push({ id: ev.messageId, role: "assistant", content: "", attachments: [], toolCalls: [], createdAtUnixMs: Date.now(), model: ev.model ?? null });
       state.overlay.streaming = { messageId: ev.messageId, sessionId: ev.sessionId, text: "" };
       updateOverlayChrome();
@@ -2448,16 +2745,14 @@ async function initOverlay(): Promise<void> {
       streaming.text += ev.delta;
       const m = state.overlay.messages.find((x) => x.id === ev.messageId);
       if (m) m.content = streaming.text;
-      const node = document.querySelector(`[data-overlay-id="${ev.messageId}"] .markdown`);
-      if (node) node.textContent = streaming.text;
-      messages.scrollTop = messages.scrollHeight;
-    } else if (ev.type === "message_completed" && ev.sessionId === state.overlay.sessionId) {
+      paintOverlay();
+    } else if (ev.type === "message_completed" && ev.messageId === state.overlay.streaming?.messageId && ev.sessionId === state.overlay.sessionId) {
       const m = state.overlay.messages.find((x) => x.id === ev.messageId);
       if (m) m.content = ev.content;
       state.overlay.streaming = null;
       updateOverlayChrome();
       renderOverlayMessages();
-    } else if (ev.type === "message_failed" && ev.sessionId === state.overlay.sessionId) {
+    } else if (ev.type === "message_failed" && ev.messageId === state.overlay.streaming?.messageId && ev.sessionId === state.overlay.sessionId) {
       state.overlay.streaming = null;
       const m = state.overlay.messages.find((x) => x.id === ev.messageId);
       if (m) m.content = m.content || `⚠︎ ${ev.error}`;
@@ -2468,30 +2763,66 @@ async function initOverlay(): Promise<void> {
       updateOverlayChrome();
       renderOverlayMessages();
     } else if (ev.type === "dictation") {
-      if (!ev.scope || ev.scope === "composer") handleDictationEvent(ev);
-    } else if (ev.type === "agent_question" || ev.type === "agent_cursor") {
-      // rendered by the Live HUD overlay windows
+      if (ev.scope === "overlay") handleDictationEvent(ev);
+    } else if (ev.type === "agent_question") {
+      displayQuestion(ev);
     } else if (ev.type === "confirmation_requested") {
-      openConfirmation(ev.request as T.ConfirmationRequest);
+      const restore = sentInBackground && (starting || running?.id === ev.request.taskId);
+      if (restore) void reveal().catch(() => {});
+      openConfirmation(ev.request as T.ConfirmationRequest, restore);
     } else if (ev.type === "confirmation_resolved") {
       if (state.confirmation?.id === ev.id) { closeModal(); state.confirmation = null; }
-    } else if (ev.type === "task_finished" && overlayLiveTaskId && ev.taskId === overlayLiveTaskId) {
-      overlayLiveTaskId = null;
-      const summary = String(ev.summary || (ev.state === "completed" ? "Done." : "Task failed."));
-      state.overlay.messages.push({ id: crypto.randomUUID(), role: "assistant", content: summary, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() });
-      renderOverlayMessages();
+    } else if (running && ev.taskId === running.id && ev.type === "task_progress") {
+      stepNote = String(ev.note || "");
+      updateOverlayChrome();
+    } else if (running && ev.taskId === running.id && (ev.type === "task_state_changed" || ev.type === "task_finished")) {
+      running.state = ev.state;
+      if (ev.type === "task_finished" || ev.state === "cancelled" || ev.state === "interrupted") {
+        running = null;
+        if (sentInBackground && (visualTask || ev.state === "failed" || ev.state === "paused")) void reveal().catch(() => {});
+        sentInBackground = false;
+        const summary = String(ev.summary || stateLabel(ev.state));
+        const reply: T.ChatMessage = { id: crypto.randomUUID(), role: "assistant", content: summary, attachments: [], toolCalls: [], createdAtUnixMs: Date.now() };
+        const elapsed = performance.now() - startedAt;
+        const duration = elapsed < 1000 ? Math.round(elapsed) + " ms" : (elapsed / 1000).toFixed(1) + " s";
+        timings.set(reply, route + " · " + duration);
+        state.overlay.messages.push(reply);
+        renderOverlayMessages();
+      }
       updateOverlayChrome();
     } else if (ev.type === "voice") {
       void handleVoiceEvent(ev.event);
     } else if (ev.type === "emergency_stop") {
       if (state.snapshot) state.snapshot.emergencyActive = ev.active;
+      if (ev.active && questionId) displayQuestion({ active: false, questionId });
       updateVoiceStrip();
+      updateOverlayChrome();
     }
-  });
-  function renderOverlayMessages(): void {
+  }
+  function renderOverlayMessages(forceFollow = false): void {
+    const follow = forceFollow || nearBottom(messages);
     messages.replaceChildren();
     if (state.overlay.messages.length === 0) {
-      messages.append(h("div", { class: "empty-line" }, t("emptyChatBody")));
+      const shortcuts = [
+        ["window", "quickWindows"], ["live", "quickSystem"], ["code", "quickProcesses"],
+      ];
+      messages.append(h("div", { class: "quick-list" },
+        h("div", { class: "quick-title" }, t("localShortcuts"),
+          h("button", {
+            type: "button", class: "shortcut-sample",
+            onclick: () => {
+              if (textarea.value.trim() || starting || running || state.dictation.active || questionId) return;
+              textarea.value = t("shortcutSample");
+              updateOverlayChrome();
+              textarea.focus();
+            },
+          }, t("tryShortcut")),
+        ),
+        ...shortcuts.map(([glyph, key]) => h("button", {
+          type: "button", class: "quick-action",
+          onclick: () => void submit(t(key)),
+        }, icon(glyph), h("span", {}, t(key)), icon("arrow"))),
+      ));
       return;
     }
     for (const m of state.overlay.messages) {
@@ -2500,13 +2831,15 @@ async function initOverlay(): Promise<void> {
       } else {
         const streaming = state.overlay.streaming?.messageId === m.id;
         const body = h("div", { class: "markdown" });
-        if (streaming) body.textContent = m.content; else body.innerHTML = renderMarkdown(m.content || "");
-        messages.append(h("div", { class: "overlay-msg assistant", "data-overlay-id": m.id }, body));
+        if (streaming) body.textContent = m.content; else body.innerHTML = formattedReply(m);
+        const timing = timings.get(m);
+        messages.append(h("div", { class: "overlay-msg assistant", "data-overlay-id": m.id }, body,
+          timing ? h("div", { class: "overlay-timing" }, timing) : null));
       }
     }
-    messages.scrollTop = messages.scrollHeight;
+    if (follow) messages.scrollTop = messages.scrollHeight;
   }
-  setTimeout(() => { textarea.focus(); updateOverlayChrome(); }, 60);
+  setTimeout(() => { (questionId ? answer : textarea).focus(); updateOverlayChrome(); }, 60);
 }
 
 // ---------------------------------------------------------------------------
@@ -2519,7 +2852,7 @@ async function initLiveHud(): Promise<void> {
   document.documentElement.dataset.theme = "dark";
   document.documentElement.dataset.motion = "full";
   const m = { ...GUIDE_MONITOR, primary: HUD_PRIMARY };
-  const { width: W, height: H } = monitorCssSize(m);
+  let { width: W, height: H } = monitorCssSize(m);
   const canvas = h("div", { class: "hud-canvas" });
   const svgNS = "http://www.w3.org/2000/svg";
   const trailSvg = document.createElementNS(svgNS, "svg");
@@ -2532,17 +2865,23 @@ async function initLiveHud(): Promise<void> {
   trailSvg.append(trailLine);
   const halo = h("div", { class: "hud-halo" });
   const cursor = h("div", { class: "hud-cursor" });
-  cursor.innerHTML = `<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M4 2.5 19.5 11l-6.6 1.6L10.4 19z" fill="#9dbefe" stroke="#0b0b0b" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
+  const pointer = h("img", { src: pointerUrl, alt: "", draggable: "false" }) as HTMLImageElement;
+  cursor.append(pointer);
   const caption = h("div", { class: "hud-caption", role: "status", "aria-live": "polite" });
   const questionEl = h("div", { class: "hud-question", role: "alertdialog", "aria-live": "assertive" });
   const annotationLayer = h("div", { class: "hud-annotation-layer", "aria-hidden": "true" });
   canvas.append(trailSvg, annotationLayer, halo, cursor, caption, questionEl);
   $("#app")!.replaceChildren(canvas);
-  // HUD labels follow the app language when available.
-  try {
-    const snap = await snapshotWithRetry();
-    setLang(snap.settings.execution.language === "es" ? "es" : "en");
-  } catch { /* keep default */ }
+  const systemMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const reduced = () => systemMotion.matches || document.documentElement.dataset.motion === "reduce";
+  async function loadHudPreferences(): Promise<void> {
+    try {
+      const { execution } = (await snapshotWithRetry()).settings;
+      setLang(execution.language === "es" ? "es" : "en");
+      document.documentElement.dataset.motion = execution.reduceMotion ? "reduce" : "full";
+    } catch { /* The overlay remains available with the system preferences. */ }
+  }
+  await loadHudPreferences();
 
   const toLocal = (x: number, y: number) => toLocalPoint(m, x, y);
   const onMonitor = (p: { x: number; y: number }) => isOnMonitor(m, p);
@@ -2553,47 +2892,60 @@ async function initLiveHud(): Promise<void> {
   let questionPos: { x: number; y: number } | null = null;
   let questionHideTimer: number | null = null;
   let showTimer: number | null = null;
-  let trailTimer: number | null = null;
+  let pulse: HTMLElement | null = null;
+  let ownsTarget = m.primary;
+  const easing = "cubic-bezier(.22,.7,.21,1)";
 
-  function place(p: { x: number; y: number }): void {
-    pos = p;
+  function travel(node: HTMLElement, transform: string, duration: number): void {
+    // Animate from the currently displayed position, even if another step
+    // interrupts the previous movement. First placement is always instant.
+    const start = duration ? getComputedStyle(node).transform : "";
+    node.getAnimations().forEach((animation) => animation.cancel());
+    node.style.transform = transform;
+    if (duration && start && start !== "none") {
+      node.animate([{ transform: start }, { transform }], { duration, easing });
+    }
+  }
+  function place(p: { x: number; y: number }, duration = 0): void {
+    const ms = pos && !reduced() ? duration : 0;
     const transforms = cursorTransforms(p);
-    cursor.style.transform = transforms.cursor;
-    halo.style.transform = transforms.halo;
+    travel(cursor, transforms.cursor, ms);
+    travel(halo, transforms.halo, ms);
+    pos = p;
   }
   function showCursor(visible: boolean): void {
     cursor.classList.toggle("visible", visible);
-    halo.classList.toggle("visible", visible);
+    halo.classList.toggle("visible", visible && ["keys", "element", "type"].includes(lastKind));
   }
-  function ripple(p: { x: number; y: number }, kind: "action" | "ok" | "fail" = "action"): void {
-    const el = h("div", { class: `hud-ripple ${kind}` });
-    el.style.left = `${p.x}px`;
-    el.style.top = `${p.y}px`;
-    canvas.append(el);
-    window.setTimeout(() => el.remove(), 750);
+  function clickFeedback(): void {
+    if (!pos || reduced()) return;
+    pulse?.remove();
+    const ring = h("div", { class: "hud-ripple" }) as HTMLElement;
+    pulse = ring;
+    ring.style.left = pos.x + "px";
+    ring.style.top = pos.y + "px";
+    canvas.append(ring);
+    ring.addEventListener("animationend", () => ring.remove(), { once: true });
+    pointer.animate([{ transform: "scale(1)" }, { transform: "scale(.84)" }, { transform: "scale(1)" }],
+      { duration: 185, easing: "ease-out" });
   }
-  function clearTrail(): void {
-    if (trailTimer !== null) { window.clearTimeout(trailTimer); trailTimer = null; }
-    trailLine.setAttribute("opacity", "0");
-  }
-  function drawTrail(a: { x: number; y: number }, b: { x: number; y: number }): void {
+  function drawTrail(a: { x: number; y: number }, b: { x: number; y: number }, duration: number): void {
     trailLine.setAttribute("x1", String(a.x)); trailLine.setAttribute("y1", String(a.y));
-    trailLine.setAttribute("x2", String(a.x)); trailLine.setAttribute("y2", String(a.y));
-    trailLine.setAttribute("opacity", "0.8");
-    // Animate the line extending towards the drop point.
-    const started = performance.now();
-    const step = () => {
-      const p = Math.min(1, (performance.now() - started) / 420);
-      trailLine.setAttribute("x2", String(a.x + (b.x - a.x) * p));
-      trailLine.setAttribute("y2", String(a.y + (b.y - a.y) * p));
-      if (p < 1 && trailTimer !== null) window.requestAnimationFrame(step);
-    };
-    window.requestAnimationFrame(step);
-    trailTimer = window.setTimeout(() => { trailLine.setAttribute("opacity", "0"); trailTimer = null; }, 1400);
+    trailLine.setAttribute("x2", String(b.x)); trailLine.setAttribute("y2", String(b.y));
+    trailLine.setAttribute("opacity", "0.85");
+    if (duration) {
+      trailLine.setAttribute("pathLength", "1");
+      trailLine.setAttribute("stroke-dasharray", "1");
+      trailLine.animate([{ strokeDashoffset: "1" }, { strokeDashoffset: "0" }], { duration, easing });
+    }
   }
   function clearTimers(): void {
     if (showTimer !== null) { window.clearTimeout(showTimer); showTimer = null; }
-    clearTrail();
+    trailLine.getAnimations().forEach((animation) => animation.cancel());
+    trailLine.setAttribute("opacity", "0");
+    pointer.getAnimations().forEach((animation) => animation.cancel());
+    pulse?.remove();
+    pulse = null;
   }
   function hideQuestion(): void {
     if (questionHideTimer !== null) { window.clearTimeout(questionHideTimer); questionHideTimer = null; }
@@ -2646,6 +2998,7 @@ async function initLiveHud(): Promise<void> {
         return;
       }
       const anchor = decision.anchor;
+      currentActionId = null;
       if (decision.placeCursor) {
         place(anchor);
         showCursor(true);
@@ -2657,7 +3010,7 @@ async function initLiveHud(): Promise<void> {
       questionPos = anchor;
       caption.className = "hud-caption";
       showCursor(true);
-      renderQuestion(activeQuestionText, t("questionListening"), "listening");
+      renderQuestion(activeQuestionText, t(ev.error ? "questionType" : "questionListening"), ev.error ? "typing" : "listening");
     } else if (ev.questionId === activeQuestionId) {
       if (ev.answer) {
         updateQuestionStatus(t("questionYou") + ": " + ev.answer, "answer");
@@ -2685,21 +3038,25 @@ async function initLiveHud(): Promise<void> {
     caption.className = "hud-caption";
     hideQuestion();
     showCursor(false);
+    pos = null;
     currentActionId = null;
   }
-  function renderCaption(kind: string, label: string, result?: { ok: boolean }): void {
-    const kindText = normalizeHudKind(kind);
-    const resultEl = h("span", { class: `hud-result${result ? (result.ok ? " ok" : " fail") : ""}` }, result ? (result.ok ? "✓" : "✗") : "");
+  function renderCaption(kind: string, label: string, result?: { ok: boolean }, duration = 0): void {
+    const text = label || t("hud_" + kind);
+    const animate = caption.classList.contains("visible") && pos && !reduced();
     caption.replaceChildren(
-      h("span", { class: "hud-live-dot" }),
-      h("span", { class: "hud-brand" }, "OpenDive"),
-      h("span", { class: "hud-kind" }, kindText),
-      h("span", { class: "hud-label" }, label || ""),
-      resultEl,
-      h("span", { class: "hud-hint" }, "Live"),
+      h("span", { class: "hud-label" }, text),
+      result && h("span", {
+        class: "hud-result " + (result.ok ? "ok" : "fail"),
+        "aria-label": t(result.ok ? "hud_success" : "hud_failure"),
+      }, result.ok ? "✓" : "!"),
     );
     caption.className = "hud-caption visible";
+    const p = captionPosition(pos, caption.offsetWidth, caption.offsetHeight, W, H);
+    travel(caption, `translate3d(${Math.round(p.x)}px,${Math.round(p.y)}px,0)`, animate ? duration : 0);
   }
+  let hudTask: string | null = null;
+  let navigationStep = "";
   let lastKind = "action";
   let lastLabel = "";
 
@@ -2895,62 +3252,62 @@ async function initLiveHud(): Promise<void> {
     if (!ev || !ev.active) { hideAll(); return; }
     const hasPoint = typeof ev.x === "number" && typeof ev.y === "number";
     const hasTarget = typeof ev.toX === "number" && typeof ev.toY === "number";
-    const from = hasPoint ? toLocal(ev.x, ev.y) : pos;
-    // Only the HUD on the monitor that owns the action shows the cursor and
-    // caption; actions without coordinates show on the monitor with the
-    // cursor or on the primary monitor.
-    if (!shouldHandleCursorEvent(m, hasPoint, from, Boolean(pos))) {
-      if (activeQuestionId && !questionHideTimer) hideQuestion();
-      clearTimers();
-      caption.className = "hud-caption";
-      showCursor(false);
-      currentActionId = null;
-      return;
-    }
+    const from = hasPoint ? toLocal(ev.x, ev.y) : null;
+    const to = hasTarget ? toLocal(ev.toX, ev.toY) : null;
+    // Every display sees the event. Remember the same owner across actions
+    // without coordinates, including when a drag crosses a display boundary.
+    const target = ev.kind === "drag" && to ? to : from;
+    if (target) ownsTarget = shouldHandleCursorEvent(m, true, target, false);
+    if (!ownsTarget) { hideAll(); return; }
     if (questionHideTimer === null) hideQuestion();
     clearTimers();
     lastKind = String(ev.kind ?? "action");
-    lastLabel = String(ev.label ?? "");
+    // Never echo raw action summaries (paths, typed content, UIA IDs).
+    lastLabel = lastKind === "keys" || lastKind === "element" ? navigationStep : "";
     currentActionId = ev.actionId ?? null;
-    renderCaption(lastKind, lastLabel);
-    const to = hasTarget ? toLocal(ev.toX, ev.toY) : null;
-    if (from && onMonitor(from)) {
-      place(from);
-      showCursor(true);
-    } else if (!pos) {
-      // Action without coordinates (typing, opening an app…): pin the cursor
-      // at the monitor centre so the caption still has a visible anchor.
-      place({ x: W / 2, y: H / 2 });
+    const duration = reduced() ? 0 : Math.max(0, Number(ev.pacingMs ?? 120) - 25);
+    if (target) {
+      if (lastKind === "drag" && from && onMonitor(from)) {
+        place(from);
+        drawTrail(from, target, duration);
+      }
+      place(target, duration);
       showCursor(true);
     } else {
-      showCursor(true);
+      pos = null;
+      showCursor(false);
     }
-    if (lastKind === "drag" && from && to && onMonitor(to)) {
-      ripple(from, "action");
-      showTimer = window.setTimeout(() => {
-        place(to);
-        drawTrail(from, to);
-        window.setTimeout(() => ripple(to, "action"), 360);
-        showTimer = null;
-      }, 300);
-    } else if (from && (lastKind === "click" || lastKind === "scroll" || lastKind === "move")) {
-      if (lastKind !== "move") {
-        showTimer = window.setTimeout(() => { ripple(from, "action"); showTimer = null; }, 320);
-      }
-    }
+    renderCaption(lastKind, lastLabel, undefined, duration);
   }
   function applyResult(ev: any): void {
     if (!ev) return;
     const ok = resultMatchesAction(ev, currentActionId);
     if (ok === null) return;
     renderCaption(lastKind, lastLabel, { ok });
-    if (pos) ripple(pos, ok ? "ok" : "fail");
+    if (ok && (lastKind === "click" || lastKind === "drag")) clickFeedback();
   }
 
+  if (isTauri()) {
+    await getCurrentWindow().listen<{
+      id: number; bounds: { x: number; y: number; width: number; height: number };
+      scaleFactor: number; isPrimary: boolean;
+    }>("opendive://hud-monitor", ({ payload }) => {
+      if (payload.id !== m.id) return;
+      Object.assign(m, payload.bounds, { scale: payload.scaleFactor, primary: payload.isPrimary });
+      ({ width: W, height: H } = monitorCssSize(m));
+      trailSvg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    });
+  }
   await onEvent((envelope) => {
     const ev = envelope.event as any;
     if (!ev) return;
-    if (ev.type === "agent_cursor") {
+    // A previous task can finish after the next task has already begun.
+    if (hudTask && ev.taskId && ev.taskId !== hudTask) return;
+    if (ev.type === "settings_changed") {
+      void loadHudPreferences();
+    } else if (ev.type === "task_progress") {
+      navigationStep = String(ev.note ?? "");
+    } else if (ev.type === "agent_cursor") {
       applyCursor(ev);
     } else if (ev.type === "agent_question") {
       applyQuestion(ev);
@@ -2961,8 +3318,15 @@ async function initLiveHud(): Promise<void> {
     } else if (ev.type === "task_action_result") {
       applyResult(ev);
     } else if (ev.type === "task_created") {
-      // A new task starts with a clean overlay; previous drawings were transient.
+      hudTask = ev.task?.id ?? null;
+      ownsTarget = m.primary;
+      navigationStep = "";
+      hideAll();
       clearAnnotations();
+    } else if ((ev.type === "task_finished" || ev.type === "task_state_changed")
+      && ["completed", "failed"].includes(ev.state) && currentActionId) {
+      if (showTimer !== null) window.clearTimeout(showTimer);
+      showTimer = window.setTimeout(hideAll, ev.state === "failed" ? 1200 : 650);
     } else if (ev.type === "task_finished" || ev.type === "emergency_stop") {
       if (ev.type === "emergency_stop" && ev.active) clearAnnotations();
       hideAll();
@@ -2973,7 +3337,10 @@ async function initLiveHud(): Promise<void> {
   // Pick up an action that started before this HUD window finished loading.
   try {
     const last = await api.getLastAgentCursor();
-    if (last && (last as any).active) applyCursor(last);
+    if (last && (last as any).active && !hudTask && !currentActionId && !activeQuestionId) {
+      hudTask = (last as any).taskId ?? null;
+      applyCursor(last);
+    }
   } catch { /* ignore */ }
   try {
     const lastQ = await api.getLastAgentQuestion();
@@ -3184,7 +3551,12 @@ async function initStatusBar(): Promise<void> {
       applyMicLevel(Number(ev.event.rms || 0));
       return;
     }
-    tracker = reduceStatusEvent(tracker, ev);
+    // Keep raw paths, URL parameters and UI Automation IDs out of the
+    // always-on-top pill. Full details remain in permission requests.
+    const statusEvent = ev.type === "agent_cursor"
+      ? { ...ev, label: t("hud_" + ev.kind) }
+      : ev.type === "task_action_proposed" ? { ...ev, summary: "" } : ev;
+    tracker = reduceStatusEvent(tracker, statusEvent);
     render();
   });
   // Exposed for automated UI smoke checks (CDP) and debugging.
@@ -3302,6 +3674,18 @@ async function initGuideOverlay(): Promise<void> {
 // Global shortcuts & start
 // ---------------------------------------------------------------------------
 window.addEventListener("keydown", (ev) => {
+  if ((WINDOW_VIEW === "main" || WINDOW_VIEW === "overlay") && state.snapshot
+      && (ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && !ev.isComposing) {
+    const key = ev.key.toLowerCase();
+    if (key === "e" || (key === "v" && !state.confirmation)) {
+      ev.preventDefault();
+      if (!ev.repeat) {
+        if (key === "e") void stopAllActivity();
+        else void toggleContinuousVoice();
+      }
+      return;
+    }
+  }
   if (WINDOW_VIEW !== "main" || !state.snapshot) return;
   if (ev.key === "Escape" && !state.confirmation) {
     const modalRoot = $("#modal-root");
@@ -3320,17 +3704,9 @@ window.addEventListener("keydown", (ev) => {
     ev.preventDefault();
     newChat();
   }
-  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "e") {
-    ev.preventDefault();
-    void api.emergencyStop();
-  }
   if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "l") {
     ev.preventDefault();
     switchView("live");
-  }
-  if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "v") {
-    ev.preventDefault();
-    void toggleContinuousVoice();
   }
   if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "m") {
     ev.preventDefault();
@@ -3338,11 +3714,10 @@ window.addEventListener("keydown", (ev) => {
   }
 });
 let lastEscapeAt: number | null = null;
-async function doubleEscapeStop(): Promise<void> {
+async function stopAllActivity(): Promise<void> {
   try {
     await api.emergencyStop();
-    await Promise.allSettled([api.cancelLive(), api.stopGuide(), api.voiceStop(), api.dictationCancel()]);
-    toast(getLang() === "es" ? "Detenido: todo parado (Esc ×2)" : "Stopped: everything stopped (Esc ×2)", "ok");
+    toast(getLang() === "es" ? "Actividad detenida" : "Activity stopped", "ok");
   } catch (err) { toast(errorMessage(err), "error"); }
 }
 // Kill switch: pressing Esc twice within one second stops everything
@@ -3356,7 +3731,7 @@ window.addEventListener("keydown", (ev) => {
     lastEscapeAt = null;
     ev.preventDefault();
     ev.stopImmediatePropagation();
-    void doubleEscapeStop();
+    void stopAllActivity();
     return;
   }
   lastEscapeAt = now;

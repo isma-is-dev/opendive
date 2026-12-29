@@ -277,6 +277,15 @@ impl Storage {
         })
     }
 
+    /// Validate a saved voice session without deserializing its transcript.
+    pub fn session_exists(&self, id: &str) -> Result<bool> {
+        Ok(self.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Fetch a session summary together with its messages ordered oldest first
     /// (`created_at, id`). Returns `Ok(None)` when the session does not exist.
     pub fn get_session(&self, id: &str) -> Result<Option<SessionDetail>> {

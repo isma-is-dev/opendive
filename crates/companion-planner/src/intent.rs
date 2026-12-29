@@ -5,6 +5,7 @@
 //! returns `None` and goes to the planner. The router never executes anything:
 //! it only classifies the user's utterance into a [`DirectIntent`].
 
+use companion_protocol::SearchEngine;
 use companion_security::normalize_utterance;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -63,6 +64,10 @@ pub enum DirectIntent {
     OpenWebsite {
         url: String,
     },
+    SearchWeb {
+        engine: SearchEngine,
+        query: String,
+    },
     OpenKnownFolder {
         folder: KnownFolder,
     },
@@ -88,6 +93,16 @@ pub enum DirectIntent {
     FocusWindow {
         title_query: String,
     },
+    /// Focus a uniquely named control without invoking it or entering text.
+    FocusControl {
+        role: &'static str,
+        label: String,
+    },
+    /// Only exact, known navigation commands can produce a chord.
+    Navigate {
+        keys: Vec<String>,
+        browser_only: bool,
+    },
     /// Move the visible mouse pointer to physical screen coordinates.
     MovePointer {
         x: i32,
@@ -100,6 +115,7 @@ impl DirectIntent {
         match self {
             Self::OpenApplication { .. } => "open_application",
             Self::OpenWebsite { .. } => "open_website",
+            Self::SearchWeb { .. } => "search_web",
             Self::OpenKnownFolder { .. } => "open_known_folder",
             Self::SearchFiles { .. } => "search_files",
             Self::ListWindows => "list_windows",
@@ -111,6 +127,8 @@ impl DirectIntent {
             Self::MinimizeActiveWindow => "minimize_active_window",
             Self::MoveActiveWindow { .. } => "move_active_window",
             Self::FocusWindow { .. } => "focus_window",
+            Self::FocusControl { .. } => "focus_control",
+            Self::Navigate { .. } => "navigate",
             Self::MovePointer { .. } => "move_pointer",
         }
     }
@@ -121,7 +139,7 @@ impl DirectIntent {
 /// chat. Deterministic intents always count; otherwise common imperative verbs
 /// or screen-state questions do.
 pub fn is_desktop_action_request(text: &str) -> bool {
-    if IntentRouter::parse(text).is_some() {
+    if IntentRouter::parse_plan(text).is_some() {
         return true;
     }
     let folded = normalize_utterance(text);
@@ -239,14 +257,131 @@ pub fn is_desktop_action_request(text: &str) -> bool {
 pub struct IntentRouter;
 
 impl IntentRouter {
+    /// Only chain exact navigation phrases. Never split URLs, search terms,
+    /// arbitrary application names or model output into executable commands.
+    pub fn parse_plan(text: &str) -> Option<Vec<DirectIntent>> {
+        static JOIN: OnceLock<Regex> = OnceLock::new();
+        let join = JOIN.get_or_init(|| {
+            Regex::new(r" (?:y luego|y despues|y|luego|despues|and then|and|then) ")
+                .expect("valid navigation separator")
+        });
+        let folded = normalize_utterance(text);
+        if let Some(first) = join.find(&folded) {
+            if Self::navigation(&folded[..first.start()]).is_some() {
+                let mut plan = Vec::with_capacity(4);
+                for phrase in join.split(&folded) {
+                    if plan.len() == 4 {
+                        return None;
+                    }
+                    plan.push(Self::navigation(phrase)?);
+                }
+                return Some(plan);
+            }
+        }
+        Self::parse(text).map(|intent| vec![intent])
+    }
+
+    fn navigation(folded: &str) -> Option<DirectIntent> {
+        let navigation: Option<(&[&str], bool)> = match strip_politeness(folded) {
+            "siguiente campo" | "ve al siguiente campo" | "next field" => Some((&["tab"], false)),
+            "campo anterior" | "ve al campo anterior" | "previous field" => {
+                Some((&["shift", "tab"], false))
+            }
+            "nueva pestana" | "abre una pestana" | "abre una nueva pestana"
+            | "abre una pestana nueva" | "new tab" | "open a new tab" => Some((&["ctrl", "t"], true)),
+            "siguiente pestana" | "pestana siguiente" | "ve a la siguiente pestana"
+            | "next tab" | "switch to the next tab" => Some((&["ctrl", "tab"], true)),
+            "pestana anterior" | "ve a la pestana anterior" | "previous tab"
+            | "switch to the previous tab" => Some((&["ctrl", "shift", "tab"], true)),
+            "barra de direcciones" | "ve a la barra de direcciones" | "focus address bar"
+            | "address bar" => Some((&["ctrl", "l"], true)),
+            "buscar en la pagina" | "busca en esta pagina" | "find on page"
+            | "find in page" => Some((&["ctrl", "f"], true)),
+            "vuelve atras" | "ir atras" | "ve atras" | "go back" | "go back a page" => {
+                Some((&["alt", "left"], true))
+            }
+            "ve adelante" | "ir adelante" | "go forward" => Some((&["alt", "right"], true)),
+            "recarga la pagina" | "actualiza la pagina" | "reload this page"
+            | "reload page" | "refresh the page" => Some((&["ctrl", "r"], true)),
+            "aumenta el zoom" | "amplia la pagina" | "zoom in" => {
+                Some((&["ctrl", "+"], true))
+            }
+            "reduce el zoom" | "aleja la pagina" | "zoom out" => {
+                Some((&["ctrl", "-"], true))
+            }
+            "restablece el zoom" | "restaura el zoom" | "reset zoom" => {
+                Some((&["ctrl", "0"], true))
+            }
+            "baja una pagina" | "desplazate hacia abajo" | "scroll down"
+            | "page down" | "scroll down one page" => Some((&["pagedown"], true)),
+            "sube una pagina" | "desplazate hacia arriba" | "scroll up"
+            | "page up" | "scroll up one page" => Some((&["pageup"], true)),
+            "ve al principio de la pagina" | "scroll to the top" => {
+                Some((&["ctrl", "home"], true))
+            }
+            "ve al final de la pagina" | "scroll to the bottom" => {
+                Some((&["ctrl", "end"], true))
+            }
+            _ => None,
+        };
+        navigation.map(|(keys, browser_only)| DirectIntent::Navigate {
+            keys: keys.iter().map(|key| (*key).to_string()).collect(),
+            browser_only,
+        })
+    }
+
     /// Try to resolve an utterance deterministically. Returns `None` when the
     /// command is complex, ambiguous or not a direct command.
     pub fn parse(text: &str) -> Option<DirectIntent> {
+        // Preserve case and punctuation in search terms, including C++ and C#.
+        // A compound objective must reach the planner intact, never fall
+        // through to a local file search or a partial app launch.
+        if let Some(prefix) = web_prefix().captures(text.trim()) {
+            let query = text.trim()[prefix.get(0)?.end()..].trim();
+            let provider = prefix
+                .get(1)
+                .or_else(|| prefix.get(2))
+                .map(|m| m.as_str().to_ascii_lowercase());
+            let engine = match provider.as_deref() {
+                Some("duckduckgo") => SearchEngine::DuckDuckGo,
+                Some("bing") => SearchEngine::Bing,
+                _ => SearchEngine::Google,
+            };
+            if query.is_empty()
+                || query.contains([';', '\n', '\r'])
+                || web_followup().is_match(&normalize_utterance(query))
+            {
+                return None;
+            }
+            return Some(DirectIntent::SearchWeb {
+                engine,
+                query: query.to_string(),
+            });
+        }
         let clean = clean_utterance(text);
         if clean.is_empty() {
             return None;
         }
         let folded = normalize_utterance(&clean);
+        if let Some(navigation) = Self::navigation(&folded) {
+            return Some(navigation);
+        }
+        let phrase = strip_politeness(&folded);
+        for (prefix, role) in [
+            ("enfoca el campo ", "Edit"), ("ve al campo ", "Edit"),
+            ("enfoca el boton ", "Button"), ("ve al boton ", "Button"),
+            ("enfoca el enlace ", "Hyperlink"), ("ve al enlace ", "Hyperlink"),
+            ("focus field ", "Edit"), ("focus the field ", "Edit"),
+            ("focus button ", "Button"), ("focus the button ", "Button"),
+            ("focus link ", "Hyperlink"), ("focus the link ", "Hyperlink"),
+        ] {
+            if let Some(label) = phrase.strip_prefix(prefix) {
+                if label.is_empty() || label.chars().count() > 100 {
+                    return None;
+                }
+                return Some(DirectIntent::FocusControl { role, label: label.to_string() });
+            }
+        }
         // A bare known website name or URL ("LinkedIn", "infojobs.net",
         // "https://...") is an open-website request in this assistant.
         if let Some(url) = resolve_website(&clean) {
@@ -735,6 +870,38 @@ fn re_dims() -> &'static Regex {
 fn re_resize_with_dims() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^(?:cambia(?:r)?\s+el\s+tama[nñ]o\s+de\s+(?:esta|la)\s+ventana|redimensiona(?:r)?\s+(?:esta|la)\s+ventana|resize\s+(?:this|the)\s+window)(?:\s+a\s+|\s+to\s+)?\s*(\d{3,4})\s*(?:x|×|por|by)\s*(\d{3,4})$").expect("valid regex"))
+}
+
+/// Only an explicit web destination opts into sending terms to a search
+/// engine. "Search for ..." alone may refer to a local file.
+fn web_prefix() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?ix)^(?:",
+            r"(?:abre\s+(?:el\s+)?navegador|open\s+(?:the\s+)?browser)",
+            r"(?:\s*,\s*|\s+)(?:(?:y|and)\s+)?(?:busca|search)",
+            r"(?:\s+(?:(?:en|on)\s+)?(google|bing|duckduckgo))?(?:\s+for)?",
+            r"|(?:busca|b[uú]scame|buscar)\s+en\s+(?:la\s+web|internet)",
+            r"|search\s+(?:the\s+)?web\s+for",
+            r"|(?:(?:busca|b[uú]scame|buscar)\s+en|search(?:\s+on)?)\s+",
+            r"(google|bing|duckduckgo)(?:\s+for)?",
+            r")\s+",
+        ))
+        .expect("valid web search prefix")
+    })
+}
+
+fn web_followup() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"\b(?:y|luego|despues|dime|dinos|explica|explicame|resumeme|compara|",
+            r"elige|ensename|muestrame|abre|pulsa|compra|reserva|descarga|",
+            r"and|then|tell\s+me|explain|summarize|compare|choose|show\s+me|open|buy|book|download)\b",
+        ))
+        .expect("valid web follow-up")
+    })
 }
 
 fn re_search_es() -> &'static Regex {

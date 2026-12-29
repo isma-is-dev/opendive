@@ -5,6 +5,39 @@ use serde::{Deserialize, Serialize};
 use crate::permission::RiskLevel;
 use crate::platform::Rect;
 
+/// A direct browser search is an ordinary OpenPath action. The query
+/// can only become one encoded parameter on a fixed HTTPS endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchEngine {
+    DuckDuckGo,
+    Google,
+    Bing,
+}
+
+impl SearchEngine {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Google => "Google",
+            Self::Bing => "Bing",
+        }
+    }
+
+    pub fn open_query(self, query: &str) -> Action {
+        let endpoint = match self {
+            Self::DuckDuckGo => "https://duckduckgo.com/",
+            Self::Google => "https://www.google.com/search",
+            Self::Bing => "https://www.bing.com/search",
+        };
+        let params = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", query)
+            .finish();
+        Action::OpenPath {
+            path: format!("{endpoint}?{params}"),
+        }
+    }
+}
+
 /// Semantic category of an action. Policies and grants are expressed over
 /// categories so that a user never grants raw, unbounded power by accident.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

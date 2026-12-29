@@ -95,15 +95,25 @@ impl VoiceController {
         emergency: &EmergencyStop,
     ) -> Result<TurnOutcome, VoiceError> {
         let transcript = self.asr.transcribe(pcm, sample_rate, options).await?;
+        Ok(self.classify_transcript(transcript, emergency))
+    }
+
+    /// Apply the same emergency and wake-word policy to a local decode
+    /// prepared during silence. Only call after the turn has actually ended.
+    pub fn classify_transcript(
+        &self,
+        transcript: crate::Transcript,
+        emergency: &EmergencyStop,
+    ) -> TurnOutcome {
         let text = transcript.text.trim().to_string();
         if text.is_empty() {
-            return Ok(TurnOutcome::Empty);
+            return TurnOutcome::Empty;
         }
         if let Some(outcome) = emergency_outcome(&text, emergency) {
-            return Ok(outcome);
+            return outcome;
         }
         if let Some(wake) = &self.wake {
-            return Ok(match wake.detect(&text) {
+            return match wake.detect(&text) {
                 WakeWordResult::Detected { remainder } if !remainder.is_empty() => {
                     TurnOutcome::UserUtterance {
                         text: remainder,
@@ -112,12 +122,12 @@ impl VoiceController {
                 }
                 // Wake word alone (or no wake word): nothing to act on.
                 _ => TurnOutcome::Empty,
-            });
+            };
         }
-        Ok(TurnOutcome::UserUtterance {
+        TurnOutcome::UserUtterance {
             text,
             language: transcript.language,
-        })
+        }
     }
 }
 
@@ -376,7 +386,11 @@ pub async fn speak_with_barge_in(
     if cancel.is_cancelled() {
         return Ok(PlaybackOutcome::Interrupted);
     }
-    let clip = tts.synthesize(text, options).await?;
+    let clip = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Ok(PlaybackOutcome::Interrupted),
+        result = tts.synthesize(text, options) => result?,
+    };
     if cancel.is_cancelled() {
         return Ok(PlaybackOutcome::Interrupted);
     }
