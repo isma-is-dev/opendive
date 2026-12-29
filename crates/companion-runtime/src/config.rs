@@ -55,7 +55,7 @@ impl Default for ExecutionSettings {
             language: "en".into(),
             reduce_motion: false,
             cursor_speed: CursorSpeed::default(),
-            yield_on_pointer_movement: true,
+            yield_on_pointer_movement: false,
             text_scale: 1.0,
             ephemeral_by_default: false,
             memory_enabled: false,
@@ -182,7 +182,9 @@ fn legacy_settings_version() -> u32 {
 
 /// Current config migration version. Version 1 enables the built-in local
 /// OpenCode provider for configs created before it was enabled by default.
-pub const SETTINGS_VERSION: u32 = 1;
+/// Version 2 turns off pointer-move/takeover cancellation so the assistant
+/// can keep working while the person uses the mouse or keyboard.
+pub const SETTINGS_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -225,6 +227,10 @@ impl CompanionConfig {
         {
             p.enabled = true;
         }
+        // Version 2: concurrent work is the default. Old configs saved the
+        // previous cancellation default (true); reset it once so the new
+        // default applies, while future explicit opt-ins still stick.
+        self.execution.yield_on_pointer_movement = false;
         self.settings_version = SETTINGS_VERSION;
         true
     }
@@ -512,6 +518,7 @@ mod tests {
                 p.enabled = false;
             }
         }
+        legacy.execution.yield_on_pointer_movement = true;
         // Simulate an old config file without the settingsVersion field.
         let mut value = serde_json::to_value(&legacy).unwrap();
         value.as_object_mut().unwrap().remove("settingsVersion");
@@ -526,6 +533,10 @@ mod tests {
                 .any(|p| p.id == "opencode" && p.enabled),
             "legacy config should enable the built-in OpenCode provider once"
         );
+        assert!(
+            !migrated.execution.yield_on_pointer_movement,
+            "legacy config should stop yielding control on pointer movement once"
+        );
 
         // A disable made after migration must survive the next load.
         let mut disabled = migrated.clone();
@@ -534,12 +545,15 @@ mod tests {
                 p.enabled = false;
             }
         }
+        // An explicit opt-in after the migration must stick.
+        disabled.execution.yield_on_pointer_movement = true;
         disabled.save(&path).unwrap();
         let (reloaded, _) = CompanionConfig::load(dir.path()).unwrap();
         assert!(reloaded
             .providers
             .iter()
             .any(|p| p.id == "opencode" && !p.enabled));
+        assert!(reloaded.execution.yield_on_pointer_movement);
     }
 
     #[test]

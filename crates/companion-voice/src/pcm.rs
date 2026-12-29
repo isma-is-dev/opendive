@@ -136,6 +136,29 @@ pub fn rms(samples: &[f32]) -> f32 {
     mean_square.sqrt()
 }
 
+/// Raise a quiet captured utterance toward a healthy ASR input level.
+///
+/// This is applied only after the voice activity detector has already
+/// segmented an utterance, so it cannot amplify room noise into false
+/// speech. It only boosts (never attenuates) and caps the gain and samples.
+/// Returns the gain that was applied.
+pub fn boost_for_asr(samples: &mut [f32], target_rms: f32, max_gain: f32) -> f32 {
+    if samples.is_empty() || target_rms <= 0.0 || max_gain <= 1.0 {
+        return 1.0;
+    }
+    let level = rms(samples);
+    if level <= 1e-6 {
+        return 1.0;
+    }
+    let gain = (target_rms / level).clamp(1.0, max_gain);
+    if gain > 1.0 {
+        for sample in samples.iter_mut() {
+            *sample = (*sample * gain).clamp(-1.0, 1.0);
+        }
+    }
+    gain
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +242,27 @@ mod tests {
         assert_eq!(rms(&[]), 0.0);
         assert!((rms(&[0.5, -0.5, 0.5, -0.5]) - 0.5).abs() < 1e-6);
         assert!(rms(&sine(440.0, 16000, 0.5)) > 0.3);
+    }
+
+    #[test]
+    fn quiet_speech_is_boosted_for_asr_but_loud_or_silent_audio_is_not() {
+        let mut quiet = sine(440.0, 16000, 0.5);
+        for sample in &mut quiet {
+            *sample *= 0.012; // about 0.006 RMS
+        }
+        let before = rms(&quiet);
+        let gain = boost_for_asr(&mut quiet, 0.06, 8.0);
+        assert!(gain > 4.0 && gain <= 8.0);
+        assert!(rms(&quiet) > before * 3.0);
+        assert!(quiet.iter().all(|s| s.abs() <= 1.0));
+
+        let mut loud = sine(440.0, 16000, 0.5);
+        let unchanged = loud.clone();
+        assert_eq!(boost_for_asr(&mut loud, 0.06, 8.0), 1.0);
+        assert_eq!(loud, unchanged);
+
+        let mut silence = vec![0.0; 1600];
+        assert_eq!(boost_for_asr(&mut silence, 0.06, 8.0), 1.0);
     }
 
     #[test]

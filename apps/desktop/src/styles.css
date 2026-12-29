@@ -601,10 +601,10 @@ body.hud-body { background: transparent; overflow: hidden; }
 .hud-trail { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; }
 .hud-trail line { stroke: #668aff; stroke-width: 2; stroke-linecap: round; }
 .hud-caption {
-  position: absolute; left: 50%; bottom: 30px; transform: translateX(-50%);
-  display: none; align-items: center; gap: 8px; max-width: min(680px, 88vw);
+  position: absolute; left: 0; top: 0;
+  display: none; align-items: center; gap: 8px; max-width: min(460px, 82vw);
   background: rgba(18, 18, 18, 0.93); border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: var(--radius-xl); padding: 7px 11px; color: #ededed;
+  border-radius: 14px; padding: 8px 12px; color: #ededed;
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.5); backdrop-filter: blur(8px);
   font-size: 12.5px; line-height: 1.35; z-index: 4; pointer-events: none;
 }

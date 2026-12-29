@@ -318,6 +318,29 @@ fn apply_autostart(enabled: bool) {
     }
 }
 
+/// Keep OpenDive's own floating overlays out of OS screen captures. The
+/// planner and OCR must see the desktop underneath the orb, status pill, HUD
+/// cursor/caption and guide annotations; otherwise their moving pixels make
+/// every freshness check fail and pollute vision/OCR evidence.
+#[cfg(target_os = "windows")]
+fn exclude_from_capture(window: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowDisplayAffinity(hwnd: *mut c_void, affinity: u32) -> i32;
+    }
+    const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
+    match window.hwnd() {
+        Ok(hwnd)
+            if unsafe { SetWindowDisplayAffinity(hwnd.0, WDA_EXCLUDEFROMCAPTURE) } != 0 => {}
+        Ok(_) => tracing::warn!("could not exclude overlay window from screen capture"),
+        Err(err) => tracing::warn!(error = %err, "could not read overlay window handle"),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn exclude_from_capture(_window: &tauri::WebviewWindow) {}
+
 async fn sync_guide_windows(app: &AppHandle, guide: GuideSession) {
     let state = app.state::<AppState>();
     let companion = state.companion.clone();
@@ -367,6 +390,7 @@ async fn sync_guide_windows(app: &AppHandle, guide: GuideSession) {
                 .visible(false);
             match builder.build() {
                 Ok(w) => {
+                    exclude_from_capture(&w);
                     let _ =
                         w.set_position(PhysicalPosition::new(monitor.bounds.x, monitor.bounds.y));
                     let _ = w.set_size(PhysicalSize::new(
@@ -1293,6 +1317,7 @@ async fn ensure_hud_windows(app: &AppHandle) -> Vec<String> {
                 .visible(false);
             match builder.build() {
                 Ok(w) => {
+                    exclude_from_capture(&w);
                     let _ = w.set_position(PhysicalPosition::new(monitor.bounds.x, monitor.bounds.y));
                     let _ = w.set_size(PhysicalSize::new(
                         monitor.bounds.width.max(1) as u32,
@@ -1369,6 +1394,7 @@ async fn ensure_orb_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     .visible(false);
     match builder.build() {
         Ok(w) => {
+            exclude_from_capture(&w);
             let phys_w = (ORB_WINDOW_WIDTH * scale).round() as i32;
             let phys_h = (ORB_WINDOW_HEIGHT * scale).round() as i32;
             let (x, y) = orb_position(mx, my, mw, scale);
@@ -1522,6 +1548,7 @@ fn show_consent_window(app: &AppHandle) -> Result<(), String> {
         .build()
         .map_err(err_str)?,
     };
+    exclude_from_capture(&win);
     win.show().map_err(err_str)?;
     win.set_focus().map_err(err_str)
 }
@@ -1571,6 +1598,7 @@ async fn ensure_status_bar_window(app: &AppHandle) -> Option<tauri::WebviewWindo
     .visible(false);
     match builder.build() {
         Ok(w) => {
+            exclude_from_capture(&w);
             let phys_w = (STATUS_BAR_WIDTH * scale).round() as i32;
             let phys_h = (STATUS_BAR_HEIGHT * scale).round() as i32;
             let x = mx + ((mw - phys_w) / 2).max(0);
@@ -1910,6 +1938,9 @@ pub fn run() {
                 shutting_down: AtomicBool::new(false),
             };
             app.manage(state);
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                exclude_from_capture(&overlay);
+            }
             let handle = app.handle().clone();
             if let Err(error) = register_hotkey(&handle, &initial_hotkey) {
                 // A fallback is valid for this run only. Keep the saved preference.

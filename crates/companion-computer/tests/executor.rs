@@ -557,6 +557,7 @@ async fn cancelled_token_prevents_execution() {
                 timeout_ms: 5_000,
                 cancel: Some(token),
                 pacing_ms: 0,
+                ..Default::default()
             },
         )
         .await;

@@ -184,6 +184,10 @@ pub struct ExecuteOptions {
     /// Short deliberate pause before modifying actions so the Live Mode HUD
     /// (agent cursor) is visible and followable. 0 disables pacing (tests).
     pub pacing_ms: u64,
+    /// Opt-in: cancel an action when the person moves the pointer or types
+    /// during the pacing delay. Off by default so the agent can work while
+    /// the user keeps using the desktop.
+    pub yield_on_input: bool,
 }
 
 impl Default for ExecuteOptions {
@@ -192,6 +196,7 @@ impl Default for ExecuteOptions {
             timeout_ms: 15_000,
             cancel: None,
             pacing_ms: 0,
+            yield_on_input: false,
         }
     }
 }
@@ -711,11 +716,12 @@ impl Executor {
 
         // Sample only after authorization, so an approval click never
         // counts as taking over. Unsupported backends return Ok(None).
-        let initial_input = if requires_fresh_context(action) && options.pacing_ms > 0 {
-            self.backend.input_activity()
-        } else {
-            Ok(None)
-        };
+        let initial_input =
+            if options.yield_on_input && requires_fresh_context(action) && options.pacing_ms > 0 {
+                self.backend.input_activity()
+            } else {
+                Ok(None)
+            };
 
         // 6b. Publish the visible agent cursor / action caption and give the
         // user a moment to follow modifying actions on the Live HUD.
@@ -822,19 +828,23 @@ impl Executor {
         // The HUD is click-through. During its lead time we inject no input,
         // so a changed OS tick on an observed action invalidates the plan.
         // Direct keyboard commands may still see the launch key being released.
-        let interrupted = match initial_input {
-            Ok(None) => false,
-            Err(_) => true,
-            Ok(Some(before)) => match self.backend.input_activity() {
-                Ok(Some(now)) => {
-                    let dx = f64::from(now.pointer.0) - f64::from(before.pointer.0);
-                    let dy = f64::from(now.pointer.1) - f64::from(before.pointer.1);
-                    dx.hypot(dy) > 12.0
-                        || (envelope.observation.is_some()
-                            && now.last_input_tick != before.last_input_tick)
-                }
-                _ => true,
-            },
+        let interrupted = if options.yield_on_input {
+            match initial_input {
+                Ok(None) => false,
+                Err(_) => true,
+                Ok(Some(before)) => match self.backend.input_activity() {
+                    Ok(Some(now)) => {
+                        let dx = f64::from(now.pointer.0) - f64::from(before.pointer.0);
+                        let dy = f64::from(now.pointer.1) - f64::from(before.pointer.1);
+                        dx.hypot(dy) > 12.0
+                            || (envelope.observation.is_some()
+                                && now.last_input_tick != before.last_input_tick)
+                    }
+                    _ => true,
+                },
+            }
+        } else {
+            false
         };
         if interrupted {
             let reason = "Desktop input changed before the action. Give a new command.".to_string();
@@ -1146,12 +1156,23 @@ impl Executor {
                     return Err(ExecError::Platform(r.message));
                 }
                 // Verify the postcondition: the target window is foreground.
-                let now_active = self
-                    .freshness
-                    .current(false)
-                    .await
-                    .map_err(|e| ExecError::Verification(e.to_string()))?
-                    .active_window_id;
+                // Windows can briefly report no foreground window while the
+                // focus transition settles, so retry before failing.
+                let mut now_active = None;
+                for attempt in 0..6 {
+                    now_active = self
+                        .freshness
+                        .current(false)
+                        .await
+                        .map_err(|e| ExecError::Verification(e.to_string()))?
+                        .active_window_id;
+                    if now_active == Some(*window_id) {
+                        break;
+                    }
+                    if attempt < 5 {
+                        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    }
+                }
                 if now_active != Some(*window_id) {
                     return Err(ExecError::Verification(format!(
                         "window {window_id} did not become the foreground window (active: {now_active:?})"

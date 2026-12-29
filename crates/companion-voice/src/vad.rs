@@ -23,9 +23,10 @@
 use crate::pcm::rms;
 
 /// Detector configuration. See [`VadConfig::default`] for the defaults:
-/// 16 kHz, 20 ms frames, absolute threshold −38 dBFS, adaptive floor with a
-/// 12 dB margin, 100 ms minimum speech, 1200 ms hangover, 30 s maximum
-/// segment.
+/// 16 kHz, 20 ms frames, absolute threshold −44 dBFS, adaptive floor with a
+/// 6 dB margin, 100 ms minimum speech, 1200 ms hangover, 30 s maximum
+/// segment. The lower values keep soft, quiet speech visible without
+/// amplifying the background into false triggers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VadConfig {
     pub sample_rate: u32,
@@ -45,9 +46,9 @@ impl Default for VadConfig {
         Self {
             sample_rate: 16000,
             frame_ms: 20,
-            speech_threshold_db: -38.0,
+            speech_threshold_db: -44.0,
             adaptive_noise_floor: true,
-            noise_margin_db: 12.0,
+            noise_margin_db: 6.0,
             speech_start_ms: 100,
             hangover_ms: 1200,
             max_speech_ms: 30000,
@@ -393,9 +394,9 @@ mod tests {
         let c = VadConfig::default();
         assert_eq!(c.sample_rate, 16000);
         assert_eq!(c.frame_ms, 20);
-        assert_eq!(c.speech_threshold_db, -38.0);
+        assert_eq!(c.speech_threshold_db, -44.0);
         assert!(c.adaptive_noise_floor);
-        assert_eq!(c.noise_margin_db, 12.0);
+        assert_eq!(c.noise_margin_db, 6.0);
         assert_eq!(c.speech_start_ms, 100);
         assert_eq!(c.hangover_ms, 1200);
         assert_eq!(c.max_speech_ms, 30000);

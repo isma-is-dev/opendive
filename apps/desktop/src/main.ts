@@ -9,7 +9,7 @@ import { localVisionMarker } from "./localVisionCore";
 import { suggestAutomaticModel } from "./modelChoice";
 import {
   ANNOTATION_LIFETIME_MS, annotationColor, annotationVisibleOnMonitor,
-  clampQuestionPosition, cursorTransforms, deriveOrbState, deriveStatus,
+  captionPosition, clampQuestionPosition, cursorTransforms, deriveOrbState, deriveStatus,
   initialStatusTracker, isDoubleEscape, isOnMonitor, isOrbVoiceActive,
   isSendEnter, mergeDictation, monitorCssSize, normalizeHudKind, normalizeMicLevel,
   orbPrimaryAction, questionStatusFromDictation, reduceStatusEvent,
@@ -2184,8 +2184,8 @@ function settingsGeneral(exec: T.ExecutionSettings): HTMLElement[] {
       checkboxRow(t("ephemeralDefault"), exec.ephemeralByDefault, (v) => void saveExecution({ ephemeralByDefault: v }), t("ephemeralHint")),
       checkboxRow(t("memory"), exec.memoryEnabled, (v) => void saveExecution({ memoryEnabled: v }), t("memoryHint")),
       checkboxRow(t("autostart"), exec.autostart, (v) => void saveExecution({ autostart: v })),
-      checkboxRow(getLang() === "es" ? "Ceder control al mover el ratón" : "Yield control when the pointer moves", exec.yieldOnPointerMovement ?? true, (v) => void saveExecution({ yieldOnPointerMovement: v }),
-        getLang() === "es" ? "Experimental en Windows. Solo durante la planificación, no registra pulsaciones ni coordenadas." : "Experimental on Windows. During planning only; no keystrokes or coordinates are recorded."),
+      checkboxRow(getLang() === "es" ? "Interrumpir si uso el ratón o el teclado" : "Interrupt if I use the mouse or keyboard", exec.yieldOnPointerMovement ?? false, (v) => void saveExecution({ yieldOnPointerMovement: v }),
+        getLang() === "es" ? "Desactivado por defecto: el agente sigue trabajando mientras tú mueves el ratón o escribes. Si se activa, cancela la planificación al detectar entrada." : "Off by default: the agent keeps working while you move the mouse or type. When enabled, planning stops on detected input."),
       h("div", { class: "row" }, save),
     ),
     h("div", { class: "panel" },
@@ -3313,6 +3313,7 @@ async function initLiveHud(): Promise<void> {
     travel(cursor, transforms.cursor, ms);
     travel(halo, transforms.halo, ms);
     pos = p;
+    if (caption.classList.contains("visible")) positionCaption();
   }
   function showCursor(visible: boolean): void {
     cursor.classList.toggle("visible", visible);
@@ -3449,6 +3450,15 @@ async function initLiveHud(): Promise<void> {
     );
     caption.className = "hud-caption visible";
     caption.setAttribute("aria-label", ["OpenDive", kindText, label, mark].filter(Boolean).join(" "));
+    positionCaption();
+  }
+  function positionCaption(): void {
+    if (!caption.classList.contains("visible")) return;
+    const w = caption.offsetWidth || 220;
+    const hgt = caption.offsetHeight || 36;
+    const placed = captionPosition(pos && onMonitor(pos) ? pos : null, w, hgt, W, H);
+    caption.style.left = placed.x + "px";
+    caption.style.top = placed.y + "px";
   }
 
   const annotations = new Map<string, { item: HudAnnotation; timer: number | null }>();
@@ -3713,6 +3723,8 @@ async function initLiveHud(): Promise<void> {
         Object.assign(m, payload.bounds, { scale: payload.scaleFactor, primary: payload.isPrimary });
         ({ width: W, height: H } = monitorCssSize(m));
         trailSvg.setAttribute("viewBox", "0 0 " + W + " " + H);
+        positionQuestion();
+        positionCaption();
       });
     } catch { /* keep the initial geometry if this window cannot subscribe */ }
   }

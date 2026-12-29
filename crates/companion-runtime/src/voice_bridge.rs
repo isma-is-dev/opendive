@@ -1027,7 +1027,8 @@ impl QuietTail {
     }
 
     fn prepare(&mut self, asr: Arc<dyn AsrEngine>, segment: &[f32], language: &str) {
-        let audio = segment[..self.audio_len(segment.len())].to_vec();
+        let mut audio = segment[..self.audio_len(segment.len())].to_vec();
+        companion_voice::boost_for_asr(&mut audio, 0.06, 8.0);
         let options = AsrOptions {
             language: Some(language.to_string()).filter(|s| !s.trim().is_empty()),
             partial: false,
@@ -1322,6 +1323,8 @@ fn spawn_voice_segment(
         let owner = companion.clone();
         let language = settings.language.clone();
         let cancel = cancel.clone();
+        let mut segment = segment;
+        companion_voice::boost_for_asr(&mut segment, 0.06, 8.0);
         tokio::spawn(async move {
             let asr = {
                 let mut voice = owner.voice.lock().await;
@@ -1398,12 +1401,15 @@ async fn handle_voice_segment(
     events: &companion_events::EventBus,
     emergency: &companion_security::EmergencyStop,
     settings: &VoiceSettings,
-    segment: Vec<f32>,
+    mut segment: Vec<f32>,
     sample_rate: u32,
     cancel: &CancellationToken,
     turn_cancel: &CancellationToken,
     prepared: Option<LocalDecode>,
 ) {
+    // VAD works on the raw signal; once a segment is accepted, lift quiet
+    // speech so local/remote recognizers hear it as clearly as a loud take.
+    companion_voice::boost_for_asr(&mut segment, 0.06, 8.0);
     let cancelled = || cancel.is_cancelled() || turn_cancel.is_cancelled();
     let stale = || cancelled() || emergency.is_triggered();
     let asr = {

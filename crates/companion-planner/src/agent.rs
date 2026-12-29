@@ -153,7 +153,7 @@ impl Default for PlannerConfig {
             max_provider_retries: 1,
             retry_delay_ms: 250,
             pacing_ms: 160,
-            yield_on_pointer_movement: true,
+            yield_on_pointer_movement: false,
         }
     }
 }
@@ -896,6 +896,7 @@ impl AgentPlanner {
                         timeout_ms: 15_000,
                         cancel: Some(cancel.child_token()),
                         pacing_ms: self.config.pacing_ms,
+                        yield_on_input: self.config.yield_on_pointer_movement,
                     },
                 )
                 .await;

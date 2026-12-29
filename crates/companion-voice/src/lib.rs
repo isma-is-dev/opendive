@@ -42,7 +42,7 @@ pub use asr::{
 };
 pub use capture::{list_input_devices, start_capture, CaptureConfig, CaptureHandle};
 pub use echo_local::EchoLocalSpeech;
-pub use pcm::{decode_wav, encode_wav, resample_linear, rms, to_16k_mono};
+pub use pcm::{boost_for_asr, decode_wav, encode_wav, resample_linear, rms, to_16k_mono};
 pub use playback::{MockPlayback, Playback, PlaybackOutcome, RodioPlayback};
 pub use session::{
     speak_with_barge_in, StreamEvent, StreamingTranscriber, TurnOutcome, VoiceController,

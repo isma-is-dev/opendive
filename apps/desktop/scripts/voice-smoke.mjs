@@ -628,6 +628,24 @@ try {
   console.log("PASS Guide capability warnings are passive, in EN/ES; unavailable Guide never starts");
 
   const hud = await open("livehud", { language: "en" });
+  await emit(hud, { type: "task_created", task: { id: "task-hud" } });
+  await emit(hud, { type: "agent_cursor", active: true, taskId: "task-hud", pacingMs: 0, kind: "click", label: "Click", x: 500, y: 300, toX: null, toY: null, actionId: "act-hud-1" });
+  const hudCursor = hud.locator(".hud-cursor.visible");
+  await hudCursor.waitFor();
+  const cursorBox = await hudCursor.boundingBox();
+  assert.ok(cursorBox && Math.abs(cursorBox.x - 495.7) < 12 && Math.abs(cursorBox.y - 297.3) < 12, "agent cursor appears at the action target");
+  const hudCaption = hud.locator(".hud-caption.visible");
+  await hudCaption.waitFor();
+  assert.match(await hudCaption.innerText(), /click/i);
+  const captionBox = await hudCaption.boundingBox();
+  assert.ok(captionBox && captionBox.x > 500 && captionBox.x < 1000 && captionBox.y > 300 && captionBox.y < 700, "action caption is a bubble beside the agent cursor");
+  await emit(hud, { type: "agent_cursor", active: true, taskId: "task-hud", pacingMs: 0, kind: "click", label: "Click", x: 760, y: 460, toX: null, toY: null, actionId: "act-hud-2" });
+  await hud.waitForFunction(() => (document.querySelector(".hud-cursor")?.style.transform || "").includes("755.7"));
+  const movedBox = await hudCursor.boundingBox();
+  assert.ok(movedBox && movedBox.x > 740 && movedBox.y > 440, "agent cursor moves to the next action target");
+  await hud.waitForFunction(() => Number.parseFloat(document.querySelector(".hud-caption")?.style.left || "0") > 760);
+  const movedCaption = await hudCaption.boundingBox();
+  assert.ok(movedCaption && movedCaption.x > 760 && movedCaption.y > 460, "caption follows the cursor");
   await emit(hud, { type: "agent_question", active: true, questionId: "q-hud", question: "Which label?", x: 120, y: 120 });
   await hud.getByText("Waiting for your answer", { exact: true }).waitFor();
   assert.equal(await hud.getByText("Listening…", { exact: true }).count(), 0);

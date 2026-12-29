@@ -1080,6 +1080,7 @@ impl Companion {
                             timeout_ms: 15_000,
                             cancel: Some(task.cancellation()),
                             pacing_ms,
+                            yield_on_input: self.config().execution.yield_on_pointer_movement,
                         },
                     )
                     .await;
